@@ -1,14 +1,16 @@
 // OpenAI Chat Completions 的请求组装、响应映射与流式事件映射
 // 创建日期：2026-11-16
-// 修改日期：2026-11-16
+// 修改日期：2026-11-30
 
 package openai
 
 import (
 	"context"
 	"encoding/json"
+	"strings"
 
 	sdk "github.com/openai/openai-go/v3"
+	"github.com/openai/openai-go/v3/packages/respjson"
 	"github.com/openai/openai-go/v3/shared"
 
 	"github.com/CharlesHYF/common-llm/golang/core"
@@ -26,6 +28,12 @@ var chatMappedKeys = []string{
 	"stream",
 	"stream_options",
 }
+
+// chatReasoningKey 请求设置 reasoning 时由适配器映射的思考参数字段
+const chatReasoningKey = "reasoning_effort"
+
+// chatReasoningContentKey 兼容端点（如 DeepSeek）在消息与增量上返回思考文本的字段，SDK 没有对应类型字段
+const chatReasoningContentKey = "reasoning_content"
 
 // buildChatParams 把统一请求映射为 Chat Completions 参数，system 消息保留为 system 角色
 func buildChatParams(request *core.ModelRequest, model string, isStream bool) sdk.ChatCompletionNewParams {
@@ -66,6 +74,10 @@ func buildChatParams(request *core.ModelRequest, model string, isStream bool) sd
 
 	if request.ResponseFormat != nil {
 		params.ResponseFormat = buildChatResponseFormat(request.ResponseFormat)
+	}
+
+	if request.Reasoning != nil && request.Reasoning.Effort != "" {
+		params.ReasoningEffort = shared.ReasoningEffort(request.Reasoning.Effort)
 	}
 
 	if isStream {
@@ -115,6 +127,11 @@ func buildChatMessages(message core.Message) []sdk.ChatCompletionMessageParamUni
 
 		if text != "" {
 			assistant.Content = sdk.ChatCompletionAssistantMessageParamContentUnion{OfString: sdk.String(text)}
+		}
+
+		reasoningContent := joinReasoningTexts(message.Content)
+		if reasoningContent != "" {
+			assistant.SetExtraFields(map[string]any{chatReasoningContentKey: reasoningContent})
 		}
 
 		for _, part := range message.Content {
@@ -202,6 +219,11 @@ func (c *Client) generateChat(ctx context.Context, request *core.ModelRequest, p
 
 	choice := completion.Choices[0]
 	contentParts := []core.ContentPart{}
+	reasoningContent := readExtraString(choice.Message.JSON.ExtraFields, chatReasoningContentKey)
+
+	if reasoningContent != "" {
+		contentParts = append(contentParts, core.ReasoningPart("", core.StringPtr(reasoningContent), nil, false))
+	}
 
 	if choice.Message.Content != "" {
 		contentParts = append(contentParts, core.TextPart(choice.Message.Content))
@@ -242,6 +264,7 @@ func (c *Client) streamChat(ctx context.Context, request *core.ModelRequest, pre
 	var model *string
 	var responseID *string
 	text := ""
+	reasoningContent := ""
 	toolOrdinals := map[int64]int{}
 	tools := []*chatToolAccumulator{}
 	finishReason := ""
@@ -266,6 +289,16 @@ func (c *Client) streamChat(ctx context.Context, request *core.ModelRequest, pre
 		}
 
 		for _, choice := range chunk.Choices {
+			reasoningDelta := readExtraString(choice.Delta.JSON.ExtraFields, chatReasoningContentKey)
+
+			if reasoningDelta != "" {
+				reasoningContent += reasoningDelta
+
+				if !yield(builder.ReasoningDelta(reasoningDelta)) {
+					return
+				}
+			}
+
 			if choice.Delta.Content != "" {
 				text += choice.Delta.Content
 
@@ -311,6 +344,10 @@ func (c *Client) streamChat(ctx context.Context, request *core.ModelRequest, pre
 	}
 
 	contentParts := []core.ContentPart{}
+	if reasoningContent != "" {
+		contentParts = append(contentParts, core.ReasoningPart("", core.StringPtr(reasoningContent), nil, false))
+	}
+
 	if text != "" {
 		contentParts = append(contentParts, core.TextPart(text))
 	}
@@ -365,6 +402,36 @@ func mapChatUsage(raw sdk.CompletionUsage) core.Usage {
 	}
 
 	return usage
+}
+
+// joinReasoningTexts 按顺序拼接消息中 text 非空的 reasoning 片段，用于回传 reasoning_content
+func joinReasoningTexts(parts []core.ContentPart) string {
+	var builder strings.Builder
+
+	for _, part := range parts {
+		if part.Type != core.PartReasoning || part.ReasoningText == nil {
+			continue
+		}
+
+		builder.WriteString(*part.ReasoningText)
+	}
+
+	return builder.String()
+}
+
+// readExtraString 读取 SDK 未声明的字符串字段，字段缺失、为 null 或不是字符串时返回空字符串
+func readExtraString(fields map[string]respjson.Field, key string) string {
+	field, exists := fields[key]
+	if !exists {
+		return ""
+	}
+
+	var value string
+	if err := json.Unmarshal([]byte(field.Raw()), &value); err != nil {
+		return ""
+	}
+
+	return value
 }
 
 // stringValue 读取可空字符串，nil 返回空字符串

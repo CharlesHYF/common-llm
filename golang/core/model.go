@@ -1,6 +1,6 @@
 // 模型调用的请求、响应、内容片段与用量结构
 // 创建日期：2026-11-16
-// 修改日期：2026-11-16
+// 修改日期：2026-11-30
 
 package core
 
@@ -26,6 +26,7 @@ const (
 	PartImage      ContentPartType = "image"
 	PartToolCall   ContentPartType = "tool_call"
 	PartToolResult ContentPartType = "tool_result"
+	PartReasoning  ContentPartType = "reasoning"
 )
 
 // ToolChoiceType 工具选择方式。
@@ -44,6 +45,17 @@ type ResponseFormatType string
 const (
 	ResponseFormatText       ResponseFormatType = "text"
 	ResponseFormatJSONSchema ResponseFormatType = "json_schema"
+)
+
+// ReasoningEffort 统一的思考强度档位，Provider 不支持的档位报 SDK_UNSUPPORTED_FEATURE。
+type ReasoningEffort string
+
+const (
+	ReasoningEffortNone    ReasoningEffort = "none"
+	ReasoningEffortMinimal ReasoningEffort = "minimal"
+	ReasoningEffortLow     ReasoningEffort = "low"
+	ReasoningEffortMedium  ReasoningEffort = "medium"
+	ReasoningEffortHigh    ReasoningEffort = "high"
 )
 
 // FinishReason 统一的结束原因。
@@ -68,11 +80,24 @@ type ModelRequest struct {
 	Tools              []ToolDefinition  `json:"tools,omitempty"`
 	ToolChoice         *ToolChoice       `json:"toolChoice,omitempty"`
 	ResponseFormat     *ResponseFormat   `json:"responseFormat,omitempty"`
+	Reasoning          *Reasoning        `json:"reasoning,omitempty"`
 	ProviderOptions    map[string]any    `json:"providerOptions,omitempty"`
 	IncludeRawResponse bool              `json:"includeRawResponse,omitempty"`
 	TraceID            string            `json:"traceId,omitempty"`
 	RequestID          string            `json:"requestId,omitempty"`
 	Metadata           map[string]string `json:"metadata,omitempty"`
+}
+
+// Reasoning 思考参数，Effort 与 BudgetTokens 互斥，IncludeContent 为 false 时不发送对应参数。
+type Reasoning struct {
+	Effort         ReasoningEffort `json:"effort,omitempty"`
+	BudgetTokens   *int64          `json:"budgetTokens,omitempty"`
+	IncludeContent bool            `json:"includeContent,omitempty"`
+}
+
+// IsEmpty 判断思考参数是否为空，为空时不发送任何思考参数。
+func (r *Reasoning) IsEmpty() bool {
+	return r == nil || (r.Effort == "" && r.BudgetTokens == nil && !r.IncludeContent)
 }
 
 // Message 一条对话消息。
@@ -81,7 +106,7 @@ type Message struct {
 	Content []ContentPart `json:"content"`
 }
 
-// ContentPart 内容片段，按 Type 决定哪些字段有效。
+// ContentPart 内容片段，按 Type 决定哪些字段有效；reasoning 片段的 ID 为空表示厂商未提供条目 ID。
 type ContentPart struct {
 	Type       ContentPartType
 	Text       string
@@ -94,6 +119,12 @@ type ContentPart struct {
 	ToolCallID string
 	Content    string
 	IsError    bool
+	// ReasoningText reasoning 片段的思考摘要或思考文本，nil 表示厂商未返回
+	ReasoningText *string
+	// Signature reasoning 片段的厂商签名或加密内容，nil 表示厂商未返回
+	Signature *string
+	// Redacted reasoning 片段是否为厂商脱敏的思考块
+	Redacted bool
 }
 
 // contentPartJSON 内容片段的序列化形态，可选字段为空时不输出
@@ -109,10 +140,31 @@ type contentPartJSON struct {
 	ToolCallID *string         `json:"toolCallId,omitempty"`
 	Content    *string         `json:"content,omitempty"`
 	IsError    *bool           `json:"isError,omitempty"`
+	Signature  *string         `json:"signature,omitempty"`
+	Redacted   *bool           `json:"redacted,omitempty"`
+}
+
+// reasoningPartJSON reasoning 片段的序列化形态，五个键固定输出
+type reasoningPartJSON struct {
+	Type      ContentPartType `json:"type"`
+	ID        *string         `json:"id"`
+	Text      *string         `json:"text"`
+	Signature *string         `json:"signature"`
+	Redacted  bool            `json:"redacted"`
 }
 
 // MarshalJSON 按片段类型输出契约字段。
 func (p ContentPart) MarshalJSON() ([]byte, error) {
+	if p.Type == PartReasoning {
+		return json.Marshal(reasoningPartJSON{
+			Type:      p.Type,
+			ID:        NonEmptyStringPtr(p.ID),
+			Text:      p.ReasoningText,
+			Signature: p.Signature,
+			Redacted:  p.Redacted,
+		})
+	}
+
 	encoded := contentPartJSON{Type: p.Type}
 
 	switch p.Type {
@@ -143,6 +195,15 @@ func (p *ContentPart) UnmarshalJSON(raw []byte) error {
 	}
 
 	*p = ContentPart{Type: decoded.Type}
+
+	if decoded.Type == PartReasoning {
+		p.ID = derefString(decoded.ID)
+		p.ReasoningText = decoded.Text
+		p.Signature = decoded.Signature
+		p.Redacted = decoded.Redacted != nil && *decoded.Redacted
+		return nil
+	}
+
 	p.Text = derefString(decoded.Text)
 	p.URL = derefString(decoded.URL)
 	p.Base64 = derefString(decoded.Base64)
@@ -211,6 +272,17 @@ func ToolResultPart(toolCallID string, content string, isError bool) ContentPart
 		ToolCallID: toolCallID,
 		Content:    content,
 		IsError:    isError,
+	}
+}
+
+// ReasoningPart 创建 reasoning 片段，itemID 为空或 text、signature 为 nil 表示厂商未返回。
+func ReasoningPart(itemID string, text *string, signature *string, isRedacted bool) ContentPart {
+	return ContentPart{
+		Type:          PartReasoning,
+		ID:            itemID,
+		ReasoningText: text,
+		Signature:     signature,
+		Redacted:      isRedacted,
 	}
 }
 

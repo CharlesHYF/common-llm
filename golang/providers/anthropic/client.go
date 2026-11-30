@@ -1,6 +1,6 @@
 // Anthropic Provider 适配器：经官方 anthropic-sdk-go 的 Messages API 调用
 // 创建日期：2026-11-16
-// 修改日期：2026-11-16
+// 修改日期：2026-11-30
 
 package anthropic
 
@@ -25,7 +25,7 @@ import (
 // nativeMaxTokensKey 配置 native_options 中作为 maxOutputTokens 默认值的键
 const nativeMaxTokensKey = "max_tokens"
 
-// mappedKeys 由适配器映射的请求体字段，providerOptions 不得重名
+// mappedKeys 由适配器映射的请求体字段，providerOptions 不得重名；output_config 按子键合并，见 outputConfigKey
 var mappedKeys = []string{
 	"model",
 	"messages",
@@ -33,9 +33,14 @@ var mappedKeys = []string{
 	"max_tokens",
 	"tools",
 	"tool_choice",
-	"output_config",
 	"stream",
 }
+
+// thinkingKey 请求设置 reasoning 时由适配器映射的思考参数字段
+const thinkingKey = "thinking"
+
+// outputConfigKey providerOptions 中按子键与适配器写入的 output_config 合并的字段
+const outputConfigKey = "output_config"
 
 // capabilityFeatures Anthropic 支持的能力
 var capabilityFeatures = []string{
@@ -120,13 +125,15 @@ func (c *Client) Generate(ctx context.Context, request *core.ModelRequest) (*cor
 
 	contentParts := []core.ContentPart{}
 	for _, block := range message.Content {
-		if block.Type == "text" {
+		switch block.Type {
+		case "text":
 			contentParts = append(contentParts, core.TextPart(block.Text))
-			continue
-		}
-
-		if block.Type == "tool_use" {
+		case "tool_use":
 			contentParts = append(contentParts, core.ToolCallPart(block.ID, block.Name, compactArguments(block.Input)))
+		case "thinking":
+			contentParts = append(contentParts, core.ReasoningPart("", core.NonEmptyStringPtr(block.Thinking), core.NonEmptyStringPtr(block.Signature), false))
+		case "redacted_thinking":
+			contentParts = append(contentParts, core.ReasoningPart("", nil, core.NonEmptyStringPtr(block.Data), true))
 		}
 	}
 
@@ -135,6 +142,7 @@ func (c *Client) Generate(ctx context.Context, request *core.ModelRequest) (*cor
 		cacheCreation: validCount(message.Usage.JSON.CacheCreationInputTokens.Valid(), message.Usage.CacheCreationInputTokens),
 		cacheRead:     validCount(message.Usage.JSON.CacheReadInputTokens.Valid(), message.Usage.CacheReadInputTokens),
 		output:        validCount(message.Usage.JSON.OutputTokens.Valid(), message.Usage.OutputTokens),
+		thinking:      thinkingCount(message.Usage.JSON.OutputTokensDetails.Valid(), message.Usage.OutputTokensDetails),
 	})
 
 	stopReason := string(message.StopReason)
@@ -169,10 +177,12 @@ func (c *Client) Stream(ctx context.Context, request *core.ModelRequest) iter.Se
 	}
 }
 
-// streamBlock 流式累积中的一个内容块
+// streamBlock 流式累积中的一个内容块，thinking 块的文本与签名在 message_stop 时写入片段
 type streamBlock struct {
-	part      core.ContentPart
-	toolIndex int
+	part          core.ContentPart
+	toolIndex     int
+	reasoningText string
+	signature     string
 }
 
 // stream 逐个映射 Messages 流式事件
@@ -201,6 +211,7 @@ func (c *Client) stream(ctx context.Context, request *core.ModelRequest, prepare
 				cacheCreation: validCount(startUsage.JSON.CacheCreationInputTokens.Valid(), startUsage.CacheCreationInputTokens),
 				cacheRead:     validCount(startUsage.JSON.CacheReadInputTokens.Valid(), startUsage.CacheReadInputTokens),
 				output:        validCount(startUsage.JSON.OutputTokens.Valid(), startUsage.OutputTokens),
+				thinking:      thinkingCount(startUsage.JSON.OutputTokensDetails.Valid(), startUsage.OutputTokensDetails),
 			}
 
 			if !yield(builder.Started(model, messageID)) {
@@ -217,6 +228,28 @@ func (c *Client) stream(ctx context.Context, request *core.ModelRequest, prepare
 					return
 				}
 
+				continue
+			}
+
+			if block.Type == "thinking" {
+				blocks[event.Index] = &streamBlock{
+					part:          core.ReasoningPart("", nil, nil, false),
+					reasoningText: block.Thinking,
+					signature:     block.Signature,
+				}
+				blockOrder = append(blockOrder, event.Index)
+
+				if block.Thinking != "" && !yield(builder.ReasoningDelta(block.Thinking)) {
+					return
+				}
+
+				continue
+			}
+
+			// redacted_thinking 在 content_block_start 中整块给出，不发增量
+			if block.Type == "redacted_thinking" {
+				blocks[event.Index] = &streamBlock{part: core.ReasoningPart("", nil, core.NonEmptyStringPtr(block.Data), true)}
+				blockOrder = append(blockOrder, event.Index)
 				continue
 			}
 
@@ -248,6 +281,21 @@ func (c *Client) stream(ctx context.Context, request *core.ModelRequest, prepare
 				continue
 			}
 
+			if event.Delta.Type == "thinking_delta" && event.Delta.Thinking != "" {
+				block.reasoningText += event.Delta.Thinking
+
+				if !yield(builder.ReasoningDelta(event.Delta.Thinking)) {
+					return
+				}
+
+				continue
+			}
+
+			if event.Delta.Type == "signature_delta" {
+				block.signature += event.Delta.Signature
+				continue
+			}
+
 			if event.Delta.Type == "input_json_delta" && event.Delta.PartialJSON != "" {
 				block.part.Arguments += event.Delta.PartialJSON
 
@@ -263,6 +311,7 @@ func (c *Client) stream(ctx context.Context, request *core.ModelRequest, prepare
 				cacheCreation: validCount(deltaUsage.JSON.CacheCreationInputTokens.Valid(), deltaUsage.CacheCreationInputTokens),
 				cacheRead:     validCount(deltaUsage.JSON.CacheReadInputTokens.Valid(), deltaUsage.CacheReadInputTokens),
 				output:        validCount(deltaUsage.JSON.OutputTokens.Valid(), deltaUsage.OutputTokens),
+				thinking:      thinkingCount(deltaUsage.JSON.OutputTokensDetails.Valid(), deltaUsage.OutputTokensDetails),
 			})
 		case "message_stop":
 			contentParts := []core.ContentPart{}
@@ -271,6 +320,11 @@ func (c *Client) stream(ctx context.Context, request *core.ModelRequest, prepare
 				part := blocks[index].part
 				if part.Type == core.PartToolCall && part.Arguments == "" {
 					part.Arguments = "{}"
+				}
+
+				if part.Type == core.PartReasoning && !part.Redacted {
+					part.ReasoningText = core.NonEmptyStringPtr(blocks[index].reasoningText)
+					part.Signature = core.NonEmptyStringPtr(blocks[index].signature)
 				}
 
 				contentParts = append(contentParts, part)
@@ -341,8 +395,26 @@ func (c *Client) prepare(request *core.ModelRequest, traceID string) (*preparedR
 		}
 	}
 
+	if request.Reasoning != nil && request.Reasoning.Effort == core.ReasoningEffortMinimal {
+		return nil, core.NewUnsupportedReasoningError("effort=minimal", c.config.Name)
+	}
+
 	extraOptions := core.MergeProviderOptions(configOptions, request.ProviderOptions)
-	conflicts := core.FindConflictingKeys(extraOptions, mappedKeys)
+	requestMappedKeys := slices.Clone(mappedKeys)
+
+	// 只有请求设置了 reasoning 时 thinking 才算已映射字段
+	if !request.Reasoning.IsEmpty() {
+		requestMappedKeys = append(requestMappedKeys, thinkingKey)
+	}
+
+	conflicts := core.FindConflictingKeys(extraOptions, requestMappedKeys)
+	outputConfigOptions, outputConflicts, err := c.splitOutputConfigOptions(extraOptions, request)
+
+	if err != nil {
+		return nil, err
+	}
+
+	conflicts = append(conflicts, outputConflicts...)
 
 	if len(conflicts) > 0 {
 		return nil, core.NewOptionConflictError(conflicts, c.config.Name)
@@ -369,10 +441,54 @@ func (c *Client) prepare(request *core.ModelRequest, traceID string) (*preparedR
 	}
 
 	for _, key := range providerkit.SortedKeys(extraOptions) {
+		if key == outputConfigKey && outputConfigOptions != nil {
+			continue
+		}
+
 		prepared.callOptions = append(prepared.callOptions, option.WithJSONSet(providerkit.EscapeJSONPathKey(key), extraOptions[key]))
 	}
 
+	for _, key := range providerkit.SortedKeys(outputConfigOptions) {
+		path := outputConfigKey + "." + providerkit.EscapeJSONPathKey(key)
+		prepared.callOptions = append(prepared.callOptions, option.WithJSONSet(path, outputConfigOptions[key]))
+	}
+
 	return prepared, nil
+}
+
+// splitOutputConfigOptions 取出 providerOptions.output_config 的子键；effort 在请求设置 reasoning.effort 时、format 在请求设置 responseFormat 时由适配器写入，重名视为冲突
+func (c *Client) splitOutputConfigOptions(extraOptions map[string]any, request *core.ModelRequest) (map[string]any, []string, error) {
+	rawOptions, exists := extraOptions[outputConfigKey]
+	if !exists || rawOptions == nil {
+		return map[string]any{}, nil, nil
+	}
+
+	ownedKeys := []string{}
+	if request.Reasoning != nil && request.Reasoning.Effort != "" {
+		ownedKeys = append(ownedKeys, "effort")
+	}
+
+	if request.ResponseFormat != nil {
+		ownedKeys = append(ownedKeys, "format")
+	}
+
+	outputOptions, isMap := rawOptions.(map[string]any)
+
+	// 适配器不写入任何子键时，非对象的 output_config 原样透传
+	if !isMap && len(ownedKeys) == 0 {
+		return nil, nil, nil
+	}
+
+	if !isMap {
+		return nil, nil, core.NewError(core.CategoryConfigInvalid, "providerOptions.output_config 必须是对象", c.config.Name)
+	}
+
+	conflicts := []string{}
+	for _, conflict := range core.FindConflictingKeys(outputOptions, ownedKeys) {
+		conflicts = append(conflicts, outputConfigKey+"."+conflict)
+	}
+
+	return outputOptions, conflicts, nil
 }
 
 // resolveMaxTokens 请求 maxOutputTokens 优先，其次配置 native_options.max_tokens，都没有报 CONFIG_INVALID
@@ -429,6 +545,7 @@ type usageCounts struct {
 	cacheCreation *int64
 	cacheRead     *int64
 	output        *int64
+	thinking      *int64
 }
 
 // overrideWith 用非空字段覆盖当前值
@@ -448,9 +565,13 @@ func (u *usageCounts) overrideWith(other usageCounts) {
 	if other.output != nil {
 		u.output = other.output
 	}
+
+	if other.thinking != nil {
+		u.thinking = other.thinking
+	}
 }
 
-// buildUsage inputTokens 为 input、缓存创建与缓存命中之和，Anthropic 不单独返回推理用量
+// buildUsage inputTokens 为 input、缓存创建与缓存命中之和，reasoningTokens 取 output_tokens_details.thinking_tokens
 func buildUsage(counts usageCounts) core.Usage {
 	var totalInput *int64
 
@@ -471,6 +592,7 @@ func buildUsage(counts usageCounts) core.Usage {
 		InputTokens:       totalInput,
 		OutputTokens:      counts.output,
 		CachedInputTokens: counts.cacheRead,
+		ReasoningTokens:   counts.thinking,
 		TotalTokens:       core.SumCounts(totalInput, counts.output),
 	}
 }
@@ -498,6 +620,15 @@ func validCount(isValid bool, value int64) *int64 {
 	}
 
 	return core.Int64Ptr(value)
+}
+
+// thinkingCount output_tokens_details 与其中的 thinking_tokens 都存在时返回计数指针，否则返回 nil
+func thinkingCount(hasDetails bool, details sdk.OutputTokensDetails) *int64 {
+	if !hasDetails {
+		return nil
+	}
+
+	return validCount(details.JSON.ThinkingTokens.Valid(), details.ThinkingTokens)
 }
 
 // compactArguments 把工具输入对象序列化为紧凑 JSON，空输入为 {}

@@ -1,6 +1,6 @@
 // 模型流式事件结构与按序号递增的事件组装器
 // 创建日期：2026-11-16
-// 修改日期：2026-11-16
+// 修改日期：2026-11-30
 
 package core
 
@@ -12,12 +12,13 @@ import (
 type ModelEventType string
 
 const (
-	ModelEventStarted       ModelEventType = "started"
-	ModelEventTextDelta     ModelEventType = "text_delta"
-	ModelEventToolCallDelta ModelEventType = "tool_call_delta"
-	ModelEventUsage         ModelEventType = "usage"
-	ModelEventCompleted     ModelEventType = "completed"
-	ModelEventError         ModelEventType = "error"
+	ModelEventStarted        ModelEventType = "started"
+	ModelEventTextDelta      ModelEventType = "text_delta"
+	ModelEventReasoningDelta ModelEventType = "reasoning_delta"
+	ModelEventToolCallDelta  ModelEventType = "tool_call_delta"
+	ModelEventUsage          ModelEventType = "usage"
+	ModelEventCompleted      ModelEventType = "completed"
+	ModelEventError          ModelEventType = "error"
 )
 
 // ModelEvent 模型流式事件，按 Type 决定哪些字段有效。
@@ -55,7 +56,7 @@ func (e ModelEvent) MarshalJSON() ([]byte, error) {
 	case ModelEventStarted:
 		fields["model"] = e.Model
 		fields["id"] = e.ID
-	case ModelEventTextDelta:
+	case ModelEventTextDelta, ModelEventReasoningDelta:
 		fields["text"] = e.Text
 	case ModelEventToolCallDelta:
 		fields["index"] = e.Index
@@ -118,6 +119,14 @@ func (b *ModelEventBuilder) Started(model *string, responseID *string) ModelEven
 // TextDelta 组装 text_delta 事件。
 func (b *ModelEventBuilder) TextDelta(text string) ModelEvent {
 	event := b.newEvent(ModelEventTextDelta)
+	event.Text = text
+
+	return event
+}
+
+// ReasoningDelta 组装 reasoning_delta 事件，调用方负责跳过空字符串。
+func (b *ModelEventBuilder) ReasoningDelta(text string) ModelEvent {
+	event := b.newEvent(ModelEventReasoningDelta)
 	event.Text = text
 
 	return event

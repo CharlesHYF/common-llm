@@ -1,6 +1,6 @@
 // Gemini Provider 适配器：经官方 google.golang.org/genai 的 generateContent 调用
 // 创建日期：2026-11-16
-// 修改日期：2026-11-16
+// 修改日期：2026-11-30
 
 package gemini
 
@@ -39,6 +39,9 @@ var mappedGenerationKeys = []string{
 	"responseJsonSchema",
 	"responseSchema",
 }
+
+// thinkingConfigKey 请求设置 reasoning 时 generationConfig 中由适配器映射的思考参数字段
+const thinkingConfigKey = "thinkingConfig"
 
 // contentFilterReasons 映射为 content_filter 的 finishReason
 var contentFilterReasons = []string{
@@ -150,7 +153,13 @@ func (c *Client) Generate(ctx context.Context, request *core.ModelRequest) (*cor
 		return nil, commonErr
 	}
 
-	contentParts, finishReason := collectParts(response, 0)
+	collected, finishReason := collectParts(response, 0)
+	contentParts := []core.ContentPart{}
+
+	for _, collectedPart := range collected {
+		contentParts = append(contentParts, collectedPart.part)
+	}
+
 	mapped := core.BuildModelResponse(c.config.Name, core.NonEmptyStringPtr(response.ModelVersion), core.NonEmptyStringPtr(response.ResponseID), contentParts, mapFinishReason(finishReason, hasToolCall(contentParts)), core.NonEmptyStringPtr(finishReason), mapUsage(response.UsageMetadata), prepared.traceID, nil)
 
 	if request.IncludeRawResponse {
@@ -164,7 +173,7 @@ func (c *Client) Generate(ctx context.Context, request *core.ModelRequest) (*cor
 	return mapped, nil
 }
 
-// Stream 发起流式调用，只取第一个候选，跳过 thought 部分。
+// Stream 发起流式调用，只取第一个候选，各片段按出现顺序累积。
 func (c *Client) Stream(ctx context.Context, request *core.ModelRequest) iter.Seq[core.ModelEvent] {
 	return func(yield func(core.ModelEvent) bool) {
 		traceID := ""
@@ -184,8 +193,8 @@ func (c *Client) Stream(ctx context.Context, request *core.ModelRequest) iter.Se
 		hasStarted := false
 		var model *string
 		var responseID *string
-		text := ""
-		toolParts := []core.ContentPart{}
+		accumulated := []collectedPart{}
+		toolCount := 0
 		finishReason := ""
 		var lastUsage *genai.GenerateContentResponseUsageMetadata
 
@@ -206,27 +215,18 @@ func (c *Client) Stream(ctx context.Context, request *core.ModelRequest) iter.Se
 				}
 			}
 
-			chunkParts, chunkFinish := collectParts(chunk, len(toolParts))
+			chunkParts, chunkFinish := collectParts(chunk, toolCount)
 
-			for _, part := range chunkParts {
-				if part.Type == core.PartText {
-					if part.Text == "" {
-						continue
-					}
+			for _, chunkPart := range chunkParts {
+				event, hasEvent := buildStreamEvent(builder, chunkPart.part, toolCount)
 
-					text += part.Text
-
-					if !yield(builder.TextDelta(part.Text)) {
-						return
-					}
-
-					continue
+				if chunkPart.part.Type == core.PartToolCall {
+					toolCount++
 				}
 
-				toolIndex := len(toolParts)
-				toolParts = append(toolParts, part)
+				accumulated = accumulateStreamPart(accumulated, chunkPart)
 
-				if !yield(builder.ToolCallDelta(toolIndex, core.StringPtr(part.ID), core.StringPtr(part.Name), part.Arguments)) {
+				if hasEvent && !yield(event) {
 					return
 				}
 			}
@@ -241,20 +241,76 @@ func (c *Client) Stream(ctx context.Context, request *core.ModelRequest) iter.Se
 		}
 
 		finalParts := []core.ContentPart{}
-		if text != "" {
-			finalParts = append(finalParts, core.TextPart(text))
+		for _, accumulatedPart := range accumulated {
+			finalParts = append(finalParts, accumulatedPart.part)
 		}
 
-		finalParts = append(finalParts, toolParts...)
 		usage := mapUsage(lastUsage)
 
 		if lastUsage != nil && !yield(builder.UsageEvent(usage)) {
 			return
 		}
 
-		response := core.BuildModelResponse(c.config.Name, model, responseID, finalParts, mapFinishReason(finishReason, len(toolParts) > 0), core.NonEmptyStringPtr(finishReason), usage, builder.TraceID(), nil)
+		response := core.BuildModelResponse(c.config.Name, model, responseID, finalParts, mapFinishReason(finishReason, toolCount > 0), core.NonEmptyStringPtr(finishReason), usage, builder.TraceID(), nil)
 		yield(builder.Completed(response))
 	}
+}
+
+// buildStreamEvent 按片段类型组装增量事件，空文本与只有签名的 reasoning 片段不发事件
+func buildStreamEvent(builder *core.ModelEventBuilder, part core.ContentPart, toolIndex int) (core.ModelEvent, bool) {
+	switch part.Type {
+	case core.PartText:
+		if part.Text == "" {
+			return core.ModelEvent{}, false
+		}
+
+		return builder.TextDelta(part.Text), true
+	case core.PartReasoning:
+		if part.ReasoningText == nil || *part.ReasoningText == "" {
+			return core.ModelEvent{}, false
+		}
+
+		return builder.ReasoningDelta(*part.ReasoningText), true
+	case core.PartToolCall:
+		return builder.ToolCallDelta(toolIndex, core.StringPtr(part.ID), core.StringPtr(part.Name), part.Arguments), true
+	default:
+		return core.ModelEvent{}, false
+	}
+}
+
+// accumulateStreamPart 把片段累积到已有结果：同类文本且两侧厂商片段都不带签名时合并，否则追加新片段
+func accumulateStreamPart(accumulated []collectedPart, incoming collectedPart) []collectedPart {
+	part := incoming.part
+
+	if part.Type == core.PartText && part.Text == "" {
+		return accumulated
+	}
+
+	isThoughtText := part.Type == core.PartReasoning && part.ReasoningText != nil
+	if isThoughtText && *part.ReasoningText == "" && part.Signature == nil {
+		return accumulated
+	}
+
+	if len(accumulated) == 0 || incoming.hasSignature {
+		return append(accumulated, incoming)
+	}
+
+	last := &accumulated[len(accumulated)-1]
+	if last.hasSignature {
+		return append(accumulated, incoming)
+	}
+
+	if part.Type == core.PartText && last.part.Type == core.PartText {
+		last.part.Text += part.Text
+		return accumulated
+	}
+
+	if isThoughtText && last.part.Type == core.PartReasoning && last.part.ReasoningText != nil {
+		last.part.ReasoningText = core.StringPtr(*last.part.ReasoningText + *part.ReasoningText)
+		return accumulated
+	}
+
+	return append(accumulated, incoming)
 }
 
 // Supports 判断是否支持指定能力，未知能力返回 false。
@@ -298,9 +354,15 @@ func (c *Client) prepare(ctx context.Context, request *core.ModelRequest, traceI
 
 	extraOptions := core.MergeProviderOptions(c.config.NativeOptions, request.ProviderOptions)
 	conflicts := core.FindConflictingKeys(extraOptions, mappedTopLevelKeys)
+	generationKeys := slices.Clone(mappedGenerationKeys)
+
+	// 只有请求设置了 reasoning 时 thinkingConfig 才算已映射字段
+	if !request.Reasoning.IsEmpty() {
+		generationKeys = append(generationKeys, thinkingConfigKey)
+	}
 
 	if generationOptions, isMap := extraOptions["generationConfig"].(map[string]any); isMap {
-		for _, conflict := range core.FindConflictingKeys(generationOptions, mappedGenerationKeys) {
+		for _, conflict := range core.FindConflictingKeys(generationOptions, generationKeys) {
 			conflicts = append(conflicts, "generationConfig."+conflict)
 		}
 	}
@@ -322,6 +384,11 @@ func (c *Client) prepare(ctx context.Context, request *core.ModelRequest, traceI
 
 	if len(extraOptions) > 0 {
 		generateConfig.HTTPOptions.ExtraBody = extraOptions
+	}
+
+	// SDK 的 Part.Text 带 omitempty，只携带签名的片段需在请求体中补回空文本
+	if hasReasoningParts(request.Messages) {
+		generateConfig.HTTPOptions.ExtrasRequestProvider = fillSignatureOnlyParts
 	}
 
 	applyGenerationOptions(generateConfig, request)
@@ -385,6 +452,27 @@ func applyGenerationOptions(generateConfig *genai.GenerateContentConfig, request
 		generateConfig.ResponseMIMEType = "application/json"
 		generateConfig.ResponseJsonSchema = request.ResponseFormat.Schema
 	}
+
+	if !request.Reasoning.IsEmpty() {
+		generateConfig.ThinkingConfig = buildThinkingConfig(request.Reasoning)
+	}
+}
+
+// buildThinkingConfig 映射思考参数：none 映射为预算 0，其余档位映射为大写的 thinkingLevel
+func buildThinkingConfig(reasoning *core.Reasoning) *genai.ThinkingConfig {
+	thinkingConfig := &genai.ThinkingConfig{IncludeThoughts: reasoning.IncludeContent}
+
+	if reasoning.Effort == core.ReasoningEffortNone {
+		thinkingConfig.ThinkingBudget = genai.Ptr[int32](0)
+	} else if reasoning.Effort != "" {
+		thinkingConfig.ThinkingLevel = genai.ThinkingLevel(strings.ToUpper(string(reasoning.Effort)))
+	}
+
+	if reasoning.BudgetTokens != nil {
+		thinkingConfig.ThinkingBudget = genai.Ptr(int32(*reasoning.BudgetTokens))
+	}
+
+	return thinkingConfig
 }
 
 // buildContents 把消息映射为 Content，assistant 映射为 model 角色，tool 结果映射为 functionResponse
@@ -409,27 +497,9 @@ func buildContents(messages []core.Message) ([]*genai.Content, *genai.Content, e
 
 			contents = append(contents, &genai.Content{Role: genai.RoleUser, Parts: parts})
 		case core.RoleAssistant:
-			parts := []*genai.Part{}
-
-			for _, part := range message.Content {
-				if part.Type == core.PartText {
-					parts = append(parts, &genai.Part{Text: part.Text})
-					continue
-				}
-
-				if part.Type != core.PartToolCall {
-					continue
-				}
-
-				args := map[string]any{}
-				if strings.TrimSpace(part.Arguments) != "" {
-					if err := json.Unmarshal([]byte(part.Arguments), &args); err != nil {
-						return nil, nil, core.WrapError(core.CategoryConfigInvalid, "tool_call.arguments 不是合法 JSON 对象："+part.ID, "", err)
-					}
-				}
-
-				toolNames[part.ID] = part.Name
-				parts = append(parts, &genai.Part{FunctionCall: &genai.FunctionCall{ID: part.ID, Name: part.Name, Args: args}})
+			parts, err := buildModelParts(message.Content, toolNames)
+			if err != nil {
+				return nil, nil, err
 			}
 
 			contents = append(contents, &genai.Content{Role: genai.RoleModel, Parts: parts})
@@ -464,6 +534,145 @@ func buildContents(messages []core.Message) ([]*genai.Content, *genai.Content, e
 	return contents, &genai.Content{Parts: systemParts}, nil
 }
 
+// buildModelParts 按片段顺序映射 assistant 文本、思考片段与历史函数调用，只有签名的 reasoning 片段把签名挂到紧随其后的文本或函数调用上
+func buildModelParts(contentParts []core.ContentPart, toolNames map[string]string) ([]*genai.Part, error) {
+	parts := []*genai.Part{}
+	var pendingSignature []byte
+
+	for _, part := range contentParts {
+		switch part.Type {
+		case core.PartText:
+			parts = append(parts, &genai.Part{Text: part.Text, ThoughtSignature: pendingSignature})
+			pendingSignature = nil
+		case core.PartToolCall:
+			args := map[string]any{}
+			if strings.TrimSpace(part.Arguments) != "" {
+				if err := json.Unmarshal([]byte(part.Arguments), &args); err != nil {
+					return nil, core.WrapError(core.CategoryConfigInvalid, "tool_call.arguments 不是合法 JSON 对象："+part.ID, "", err)
+				}
+			}
+
+			toolNames[part.ID] = part.Name
+			parts = append(parts, &genai.Part{
+				FunctionCall:     &genai.FunctionCall{ID: part.ID, Name: part.Name, Args: args},
+				ThoughtSignature: pendingSignature,
+			})
+			pendingSignature = nil
+		case core.PartReasoning:
+			parts = appendPendingSignature(parts, pendingSignature)
+			pendingSignature = nil
+
+			signature, err := decodeSignature(part.Signature)
+			if err != nil {
+				return nil, err
+			}
+
+			if part.ReasoningText != nil {
+				parts = append(parts, &genai.Part{Text: *part.ReasoningText, Thought: true, ThoughtSignature: signature})
+				continue
+			}
+
+			pendingSignature = signature
+		}
+	}
+
+	return appendPendingSignature(parts, pendingSignature), nil
+}
+
+// appendPendingSignature 后面没有可挂签名的片段时，以空文本片段单独发送签名
+func appendPendingSignature(parts []*genai.Part, signature []byte) []*genai.Part {
+	if signature == nil {
+		return parts
+	}
+
+	return append(parts, &genai.Part{Text: "", ThoughtSignature: signature})
+}
+
+// hasReasoningParts 判断消息中是否含 reasoning 片段
+func hasReasoningParts(messages []core.Message) bool {
+	for _, message := range messages {
+		for _, part := range message.Content {
+			if part.Type == core.PartReasoning {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+// partDataKeys Gemini 片段的数据字段，片段只有 thoughtSignature 而没有这些字段时补空文本
+var partDataKeys = []string{
+	"text",
+	"functionCall",
+	"functionResponse",
+	"inlineData",
+	"fileData",
+	"executableCode",
+	"codeExecutionResult",
+}
+
+// fillSignatureOnlyParts 为请求体中只带 thoughtSignature 的片段补上 text 为空字符串
+func fillSignatureOnlyParts(body map[string]any) map[string]any {
+	for _, content := range toMapList(body["contents"]) {
+		for _, part := range toMapList(content["parts"]) {
+			if part["thoughtSignature"] == nil || hasAnyKey(part, partDataKeys) {
+				continue
+			}
+
+			part["text"] = ""
+		}
+	}
+
+	return body
+}
+
+// toMapList 把 SDK 转换后的对象数组统一为 []map[string]any，跳过非对象元素
+func toMapList(value any) []map[string]any {
+	switch typed := value.(type) {
+	case []map[string]any:
+		return typed
+	case []any:
+		result := []map[string]any{}
+
+		for _, element := range typed {
+			elementMap, isMap := element.(map[string]any)
+			if isMap {
+				result = append(result, elementMap)
+			}
+		}
+
+		return result
+	default:
+		return nil
+	}
+}
+
+// hasAnyKey 判断对象是否含任一指定键
+func hasAnyKey(values map[string]any, keys []string) bool {
+	for _, key := range keys {
+		if _, exists := values[key]; exists {
+			return true
+		}
+	}
+
+	return false
+}
+
+// decodeSignature 把标准 base64 编码的签名解码为 SDK 使用的 bytes，nil 表示没有签名
+func decodeSignature(signature *string) ([]byte, error) {
+	if signature == nil {
+		return nil, nil
+	}
+
+	decoded, err := base64.StdEncoding.DecodeString(*signature)
+	if err != nil {
+		return nil, core.WrapError(core.CategoryConfigInvalid, "reasoning.signature 不是合法的 base64", "", err)
+	}
+
+	return decoded, nil
+}
+
 // buildUserParts 映射文本与图片，base64 图片解码为 inlineData，URL 图片映射为 fileData
 func buildUserParts(contentParts []core.ContentPart) ([]*genai.Part, error) {
 	parts := []*genai.Part{}
@@ -494,44 +703,80 @@ func buildUserParts(contentParts []core.ContentPart) ([]*genai.Part, error) {
 	return parts, nil
 }
 
-// collectParts 提取首个候选的文本与函数调用，缺少 id 的函数调用按出现顺序生成 gemini_call_<序号>
-func collectParts(response *genai.GenerateContentResponse, toolOffset int) ([]core.ContentPart, string) {
-	contentParts := []core.ContentPart{}
+// collectedPart 一个厂商片段映射出的内容片段，hasSignature 表示对应厂商片段带 thoughtSignature
+type collectedPart struct {
+	part         core.ContentPart
+	hasSignature bool
+}
+
+// collectParts 按顺序提取首个候选的思考、文本与函数调用片段，缺少 id 的函数调用按出现顺序生成 gemini_call_<序号>
+func collectParts(response *genai.GenerateContentResponse, toolOffset int) ([]collectedPart, string) {
+	collected := []collectedPart{}
 
 	if response == nil || len(response.Candidates) == 0 || response.Candidates[0] == nil {
-		return contentParts, ""
+		return collected, ""
 	}
 
 	candidate := response.Candidates[0]
 	toolCount := toolOffset
 
-	if candidate.Content != nil {
-		for _, part := range candidate.Content.Parts {
-			if part == nil || part.Thought {
-				continue
-			}
-
-			if part.FunctionCall != nil {
-				callID := core.FirstNonEmpty(part.FunctionCall.ID, "gemini_call_"+strconv.Itoa(toolCount))
-				toolCount++
-				arguments := "{}"
-
-				if part.FunctionCall.Args != nil {
-					encoded, err := core.CompactJSON(part.FunctionCall.Args)
-					if err == nil {
-						arguments = encoded
-					}
-				}
-
-				contentParts = append(contentParts, core.ToolCallPart(callID, part.FunctionCall.Name, arguments))
-				continue
-			}
-
-			contentParts = append(contentParts, core.TextPart(part.Text))
-		}
+	if candidate.Content == nil {
+		return collected, string(candidate.FinishReason)
 	}
 
-	return contentParts, string(candidate.FinishReason)
+	for _, part := range candidate.Content.Parts {
+		if part == nil {
+			continue
+		}
+
+		signature := encodeSignature(part.ThoughtSignature)
+		hasSignature := signature != nil
+
+		if part.Thought {
+			reasoning := core.ReasoningPart("", core.StringPtr(part.Text), signature, false)
+			collected = append(collected, collectedPart{part: reasoning, hasSignature: hasSignature})
+			continue
+		}
+
+		// 非 thought 片段带签名时，先产生只含签名的 reasoning 片段，再产生片段本身
+		if hasSignature {
+			collected = append(collected, collectedPart{part: core.ReasoningPart("", nil, signature, false), hasSignature: true})
+		}
+
+		if part.FunctionCall != nil {
+			callID := core.FirstNonEmpty(part.FunctionCall.ID, "gemini_call_"+strconv.Itoa(toolCount))
+			toolCount++
+			arguments := "{}"
+
+			if part.FunctionCall.Args != nil {
+				encoded, err := core.CompactJSON(part.FunctionCall.Args)
+				if err == nil {
+					arguments = encoded
+				}
+			}
+
+			collected = append(collected, collectedPart{part: core.ToolCallPart(callID, part.FunctionCall.Name, arguments), hasSignature: hasSignature})
+			continue
+		}
+
+		// 只带签名的空文本片段只产生 reasoning 片段
+		if hasSignature && part.Text == "" {
+			continue
+		}
+
+		collected = append(collected, collectedPart{part: core.TextPart(part.Text), hasSignature: hasSignature})
+	}
+
+	return collected, string(candidate.FinishReason)
+}
+
+// encodeSignature 把 SDK 解码后的签名按标准 base64 重新编码，没有签名时返回 nil
+func encodeSignature(signature []byte) *string {
+	if len(signature) == 0 {
+		return nil
+	}
+
+	return core.StringPtr(base64.StdEncoding.EncodeToString(signature))
 }
 
 // mapUsage 映射用量；SDK 的计数字段为 omitempty 整数，缓存与推理用量为 0 时视为厂商未返回

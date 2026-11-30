@@ -1,6 +1,6 @@
 // 把统一模型请求映射为 Anthropic Messages API 参数
 // 创建日期：2026-11-16
-// 修改日期：2026-11-16
+// 修改日期：2026-11-30
 
 package anthropic
 
@@ -64,7 +64,39 @@ func buildParams(request *core.ModelRequest, model string, maxTokens int64) (sdk
 		}
 	}
 
+	if !request.Reasoning.IsEmpty() {
+		applyReasoning(&params, request.Reasoning)
+	}
+
 	return params, nil
+}
+
+// applyReasoning 映射思考参数：none 关闭思考，low、medium、high 写入 output_config.effort，budgetTokens 开启固定预算思考
+func applyReasoning(params *sdk.MessageNewParams, reasoning *core.Reasoning) {
+	switch reasoning.Effort {
+	case core.ReasoningEffortNone:
+		params.Thinking = sdk.ThinkingConfigParamUnion{OfDisabled: &sdk.ThinkingConfigDisabledParam{}}
+	case core.ReasoningEffortLow, core.ReasoningEffortMedium, core.ReasoningEffortHigh:
+		params.OutputConfig.Effort = sdk.OutputConfigEffort(reasoning.Effort)
+	}
+
+	if reasoning.BudgetTokens != nil {
+		enabled := &sdk.ThinkingConfigEnabledParam{BudgetTokens: *reasoning.BudgetTokens}
+
+		if reasoning.IncludeContent {
+			enabled.Display = sdk.ThinkingConfigEnabledDisplaySummarized
+		}
+
+		params.Thinking = sdk.ThinkingConfigParamUnion{OfEnabled: enabled}
+		return
+	}
+
+	// 没有 thinking 对象时要求返回思考摘要需开启 adaptive thinking
+	if reasoning.IncludeContent {
+		params.Thinking = sdk.ThinkingConfigParamUnion{
+			OfAdaptive: &sdk.ThinkingConfigAdaptiveParam{Display: sdk.ThinkingConfigAdaptiveDisplaySummarized},
+		}
+	}
 }
 
 // buildUserBlocks 映射文本与图片块
@@ -97,13 +129,23 @@ func buildUserBlocks(parts []core.ContentPart) []sdk.ContentBlockParamUnion {
 	return blocks
 }
 
-// buildAssistantBlocks 映射 assistant 文本与历史工具调用，工具参数解析为对象
+// buildAssistantBlocks 按片段顺序映射 assistant 文本、思考块与历史工具调用，工具参数解析为对象
 func buildAssistantBlocks(parts []core.ContentPart) ([]sdk.ContentBlockParamUnion, error) {
 	blocks := []sdk.ContentBlockParamUnion{}
 
 	for _, part := range parts {
 		if part.Type == core.PartText {
 			blocks = append(blocks, sdk.ContentBlockParamUnion{OfText: &sdk.TextBlockParam{Text: part.Text}})
+			continue
+		}
+
+		if part.Type == core.PartReasoning {
+			// 回传思考块必须带签名，没有签名的片段跳过
+			if part.Signature == nil {
+				continue
+			}
+
+			blocks = append(blocks, buildThinkingBlock(part))
 			continue
 		}
 
@@ -128,6 +170,25 @@ func buildAssistantBlocks(parts []core.ContentPart) ([]sdk.ContentBlockParamUnio
 	}
 
 	return blocks, nil
+}
+
+// buildThinkingBlock 脱敏片段回传为 redacted_thinking，其余回传为带签名的 thinking 块
+func buildThinkingBlock(part core.ContentPart) sdk.ContentBlockParamUnion {
+	if part.Redacted {
+		return sdk.ContentBlockParamUnion{OfRedactedThinking: &sdk.RedactedThinkingBlockParam{Data: *part.Signature}}
+	}
+
+	thinking := ""
+	if part.ReasoningText != nil {
+		thinking = *part.ReasoningText
+	}
+
+	return sdk.ContentBlockParamUnion{
+		OfThinking: &sdk.ThinkingBlockParam{
+			Thinking:  thinking,
+			Signature: *part.Signature,
+		},
+	}
 }
 
 // buildToolResultBlocks 映射工具结果块

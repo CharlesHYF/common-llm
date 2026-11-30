@@ -1,6 +1,6 @@
 // 模型与 Agent 请求的公共校验与 providerOptions 合并
 // 创建日期：2026-11-16
-// 修改日期：2026-11-16
+// 修改日期：2026-11-30
 
 package core
 
@@ -46,6 +46,35 @@ func ValidateModelRequest(request *ModelRequest, provider string) error {
 
 	if request.TimeoutSeconds != nil && *request.TimeoutSeconds <= 0 {
 		return NewError(CategoryConfigInvalid, "timeoutSeconds 必须大于 0", provider)
+	}
+
+	if request.Reasoning != nil {
+		if err := validateReasoning(request.Reasoning, provider); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// validateReasoning 校验思考参数的取值与字段组合，在 Provider 映射之前执行
+func validateReasoning(reasoning *Reasoning, provider string) error {
+	switch reasoning.Effort {
+	case "", ReasoningEffortNone, ReasoningEffortMinimal, ReasoningEffortLow, ReasoningEffortMedium, ReasoningEffortHigh:
+	default:
+		return NewError(CategoryConfigInvalid, "reasoning.effort 取值非法："+string(reasoning.Effort), provider)
+	}
+
+	if reasoning.Effort != "" && reasoning.BudgetTokens != nil {
+		return NewError(CategoryConfigInvalid, "reasoning.effort 与 reasoning.budgetTokens 不能同时传入", provider)
+	}
+
+	if reasoning.Effort == ReasoningEffortNone && reasoning.IncludeContent {
+		return NewError(CategoryConfigInvalid, "reasoning.effort 为 none 时 includeContent 不能为 true", provider)
+	}
+
+	if reasoning.BudgetTokens != nil && *reasoning.BudgetTokens < 0 {
+		return NewError(CategoryConfigInvalid, "reasoning.budgetTokens 不能小于 0", provider)
 	}
 
 	return nil
@@ -99,6 +128,12 @@ func validateContentPart(role MessageRole, part ContentPart, messageIndex int, p
 	case PartToolResult:
 		if role != RoleTool {
 			return NewError(CategoryConfigInvalid, fmt.Sprintf("messages[%d] 的 tool_result 片段只能出现在 tool 消息中", messageIndex), provider)
+		}
+
+		return nil
+	case PartReasoning:
+		if role != RoleAssistant {
+			return NewError(CategoryConfigInvalid, fmt.Sprintf("messages[%d] 的 reasoning 片段只能出现在 assistant 消息中", messageIndex), provider)
 		}
 
 		return nil
@@ -171,6 +206,11 @@ func FindConflictingKeys(options map[string]any, mappedKeys []string) []string {
 // NewOptionConflictError 组装 providerOptions 键冲突错误。
 func NewOptionConflictError(conflicts []string, provider string) *Error {
 	return NewError(CategoryConfigInvalid, "providerOptions 与已映射字段重名："+strings.Join(conflicts, ", "), provider)
+}
+
+// NewUnsupportedReasoningError 组装 Provider 不支持某个思考参数的错误。
+func NewUnsupportedReasoningError(field string, provider string) *Error {
+	return NewError(CategorySDKUnsupportedFeature, "当前 Provider 不支持 reasoning 参数："+field, provider)
 }
 
 // FirstNonEmpty 返回第一个非空字符串。

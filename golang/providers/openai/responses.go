@@ -1,16 +1,18 @@
 // OpenAI Responses API 的请求组装、响应映射与流式事件映射
 // 创建日期：2026-11-16
-// 修改日期：2026-11-16
+// 修改日期：2026-11-30
 
 package openai
 
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 	"strings"
 
 	sdk "github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/responses"
+	"github.com/openai/openai-go/v3/shared"
 
 	"github.com/CharlesHYF/common-llm/golang/core"
 )
@@ -27,6 +29,12 @@ var responsesMappedKeys = []string{
 	"text",
 	"stream",
 }
+
+// responsesReasoningKey 请求设置 reasoning 时由适配器映射的思考参数字段
+const responsesReasoningKey = "reasoning"
+
+// responsesSummarySeparator 多段 reasoning summary 合并为一段文本时的分隔符
+const responsesSummarySeparator = "\n\n"
 
 // buildResponsesParams 把统一请求映射为 Responses API 参数，system 消息映射为 instructions
 func buildResponsesParams(request *core.ModelRequest, model string) responses.ResponseNewParams {
@@ -86,7 +94,24 @@ func buildResponsesParams(request *core.ModelRequest, model string) responses.Re
 		params.Text = buildResponsesTextConfig(request.ResponseFormat)
 	}
 
+	if !request.Reasoning.IsEmpty() {
+		params.Reasoning = buildResponsesReasoning(request.Reasoning)
+	}
+
 	return params
+}
+
+// buildResponsesReasoning 映射思考参数，includeContent 为 true 时请求自动生成的思考摘要
+func buildResponsesReasoning(reasoning *core.Reasoning) shared.ReasoningParam {
+	reasoningParam := shared.ReasoningParam{
+		Effort: shared.ReasoningEffort(reasoning.Effort),
+	}
+
+	if reasoning.IncludeContent {
+		reasoningParam.Summary = shared.ReasoningSummaryAuto
+	}
+
+	return reasoningParam
 }
 
 // buildResponsesUserItem 组装 user 消息，文本与图片保持原顺序
@@ -119,35 +144,76 @@ func buildResponsesUserItem(message core.Message) responses.ResponseInputItemUni
 	}
 }
 
-// buildResponsesAssistantItems 组装 assistant 文本与历史工具调用
+// buildResponsesAssistantItems 按片段顺序组装 assistant 文本、reasoning 条目与历史工具调用，相邻文本合并为一条消息
 func buildResponsesAssistantItems(message core.Message) []responses.ResponseInputItemUnionParam {
 	items := []responses.ResponseInputItemUnionParam{}
-	text := joinTextParts(message.Content)
-
-	if text != "" {
-		items = append(items, responses.ResponseInputItemUnionParam{
-			OfMessage: &responses.EasyInputMessageParam{
-				Role:    responses.EasyInputMessageRoleAssistant,
-				Content: responses.EasyInputMessageContentUnionParam{OfString: sdk.String(text)},
-			},
-		})
-	}
+	var pendingText strings.Builder
 
 	for _, part := range message.Content {
-		if part.Type != core.PartToolCall {
+		if part.Type == core.PartText {
+			pendingText.WriteString(part.Text)
 			continue
 		}
 
-		items = append(items, responses.ResponseInputItemUnionParam{
-			OfFunctionCall: &responses.ResponseFunctionToolCallParam{
-				CallID:    part.ID,
-				Name:      part.Name,
-				Arguments: part.Arguments,
-			},
-		})
+		if part.Type != core.PartReasoning && part.Type != core.PartToolCall {
+			continue
+		}
+
+		items = appendResponsesAssistantText(items, pendingText.String())
+		pendingText.Reset()
+
+		if part.Type == core.PartToolCall {
+			items = append(items, responses.ResponseInputItemUnionParam{
+				OfFunctionCall: &responses.ResponseFunctionToolCallParam{
+					CallID:    part.ID,
+					Name:      part.Name,
+					Arguments: part.Arguments,
+				},
+			})
+			continue
+		}
+
+		// 回传 reasoning 条目时 id 必填，缺少 id 的片段跳过
+		if part.ID == "" {
+			continue
+		}
+
+		items = append(items, responses.ResponseInputItemUnionParam{OfReasoning: buildResponsesReasoningItem(part)})
 	}
 
-	return items
+	return appendResponsesAssistantText(items, pendingText.String())
+}
+
+// appendResponsesAssistantText 文本非空时追加一条 assistant 消息
+func appendResponsesAssistantText(items []responses.ResponseInputItemUnionParam, text string) []responses.ResponseInputItemUnionParam {
+	if text == "" {
+		return items
+	}
+
+	return append(items, responses.ResponseInputItemUnionParam{
+		OfMessage: &responses.EasyInputMessageParam{
+			Role:    responses.EasyInputMessageRoleAssistant,
+			Content: responses.EasyInputMessageContentUnionParam{OfString: sdk.String(text)},
+		},
+	})
+}
+
+// buildResponsesReasoningItem 把 reasoning 片段转为输入条目，text 为 nil 时 summary 为空数组，signature 为 nil 时不带 encrypted_content
+func buildResponsesReasoningItem(part core.ContentPart) *responses.ResponseReasoningItemParam {
+	item := &responses.ResponseReasoningItemParam{
+		ID:      part.ID,
+		Summary: []responses.ResponseReasoningItemSummaryParam{},
+	}
+
+	if part.ReasoningText != nil {
+		item.Summary = append(item.Summary, responses.ResponseReasoningItemSummaryParam{Text: *part.ReasoningText})
+	}
+
+	if part.Signature != nil {
+		item.EncryptedContent = sdk.String(*part.Signature)
+	}
+
+	return item
 }
 
 // buildResponsesToolItems 组装工具结果
@@ -230,6 +296,7 @@ func (c *Client) streamResponses(ctx context.Context, request *core.ModelRequest
 	defer stream.Close()
 
 	toolIndexes := map[string]int{}
+	emittedSummaries := map[string]bool{}
 
 	for stream.Next() {
 		event := stream.Current()
@@ -245,6 +312,24 @@ func (c *Client) streamResponses(ctx context.Context, request *core.ModelRequest
 			}
 
 			if !yield(builder.TextDelta(event.Delta)) {
+				return
+			}
+		case "response.reasoning_summary_text.delta":
+			if event.Delta == "" {
+				continue
+			}
+
+			delta := event.Delta
+			summaryKey := event.ItemID + "#" + strconv.FormatInt(event.SummaryIndex, 10)
+
+			// 同一条目第二段起的 summary 在首个增量前补分隔符，与完整响应的合并文本一致
+			if event.SummaryIndex >= 1 && !emittedSummaries[summaryKey] {
+				delta = responsesSummarySeparator + delta
+			}
+
+			emittedSummaries[summaryKey] = true
+
+			if !yield(builder.ReasoningDelta(delta)) {
 				return
 			}
 		case "response.output_item.added":
@@ -310,6 +395,11 @@ func mapResponsesResponse(provider string, response *responses.Response, traceID
 			continue
 		}
 
+		if item.Type == "reasoning" {
+			contentParts = append(contentParts, mapResponsesReasoningItem(item))
+			continue
+		}
+
 		if item.Type == "function_call" {
 			hasToolCall = true
 			contentParts = append(contentParts, core.ToolCallPart(item.CallID, item.Name, item.Arguments.OfString))
@@ -337,6 +427,28 @@ func mapResponsesResponse(provider string, response *responses.Response, traceID
 	}
 
 	return core.BuildModelResponse(provider, core.NonEmptyStringPtr(response.Model), core.NonEmptyStringPtr(response.ID), contentParts, finishReason, vendorFinishReason, mapResponsesUsage(response), traceID, requestID)
+}
+
+// mapResponsesReasoningItem 把 reasoning 输出条目映射为 reasoning 片段，多段 summary 以空行连接，summary 为空时 text 为 nil
+func mapResponsesReasoningItem(item responses.ResponseOutputItemUnion) core.ContentPart {
+	var text *string
+
+	if len(item.Summary) > 0 {
+		summaryTexts := []string{}
+
+		for _, summary := range item.Summary {
+			summaryTexts = append(summaryTexts, summary.Text)
+		}
+
+		text = core.StringPtr(strings.Join(summaryTexts, responsesSummarySeparator))
+	}
+
+	var signature *string
+	if item.JSON.EncryptedContent.Valid() {
+		signature = core.StringPtr(item.EncryptedContent)
+	}
+
+	return core.ReasoningPart(item.ID, text, signature, false)
 }
 
 // mapResponsesUsage 映射用量，响应中缺失的字段为 nil

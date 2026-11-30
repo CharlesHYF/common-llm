@@ -1,6 +1,6 @@
 // OpenAI Provider 适配器：按配置选择 Responses API 或 Chat Completions，经官方 openai-go SDK 调用
 // 创建日期：2026-11-16
-// 修改日期：2026-11-16
+// 修改日期：2026-11-30
 
 package openai
 
@@ -180,9 +180,21 @@ func (c *Client) prepare(request *core.ModelRequest) (*preparedRequest, error) {
 		return nil, err
 	}
 
-	mappedKeys := responsesMappedKeys
+	if err := c.validateReasoningSupport(request.Reasoning); err != nil {
+		return nil, err
+	}
+
+	mappedKeys := slices.Clone(responsesMappedKeys)
+	reasoningKey := responsesReasoningKey
+
 	if c.config.API == config.OpenAIAPIChatCompletions {
-		mappedKeys = chatMappedKeys
+		mappedKeys = slices.Clone(chatMappedKeys)
+		reasoningKey = chatReasoningKey
+	}
+
+	// 只有请求设置了 reasoning 时思考参数键才算已映射字段，否则允许经 providerOptions 传入其他档位
+	if !request.Reasoning.IsEmpty() {
+		mappedKeys = append(mappedKeys, reasoningKey)
 	}
 
 	extraOptions := core.MergeProviderOptions(c.config.NativeOptions, request.ProviderOptions)
@@ -207,6 +219,23 @@ func (c *Client) prepare(request *core.ModelRequest) (*preparedRequest, error) {
 	}
 
 	return prepared, nil
+}
+
+// validateReasoningSupport 两种协议都不支持 budgetTokens，Chat Completions 没有请求思考内容的参数
+func (c *Client) validateReasoningSupport(reasoning *core.Reasoning) error {
+	if reasoning.IsEmpty() {
+		return nil
+	}
+
+	if reasoning.BudgetTokens != nil {
+		return core.NewUnsupportedReasoningError("budgetTokens", c.config.Name)
+	}
+
+	if reasoning.IncludeContent && c.config.API == config.OpenAIAPIChatCompletions {
+		return core.NewUnsupportedReasoningError("includeContent", c.config.Name)
+	}
+
+	return nil
 }
 
 // requestID 读取响应头中的厂商请求 ID

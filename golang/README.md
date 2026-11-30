@@ -13,7 +13,7 @@ common-llm for Go 把三家模型 API 与两个 Coding Agent 封装成统一的 
 它不是 HTTP 网关，不做自动模型路由、成本优化、Agent 编排或 RAG，也不绕过厂商的登录、沙箱与审批。
 
 ## 特性
-- 模型 API：OpenAI（Responses API 与 Chat Completions）、Anthropic（Messages API）、Gemini（generateContent），支持非流式、流式、工具调用、结构化输出、图片输入与厂商原生参数透传。
+- 模型 API：OpenAI（Responses API 与 Chat Completions）、Anthropic（Messages API）、Gemini（generateContent），支持非流式、流式、工具调用、结构化输出、图片输入、思考参数（reasoning）与厂商原生参数透传。
 - 图片生成：OpenAI（Images API 与 Responses API `image_generation` 工具两条路径，可配置）与 Gemini（`generateContent` 原生出图），支持文生图、图生图、蒙版、流式部分图片与多张生成。
 - Coding Agent：Claude Code（`claude -p` stream-json）与 Codex（`codex app-server` JSON-RPC），支持 run、流式事件、resume、interrupt，Codex 支持审批处理器。
 - 配置：YAML / JSON 文件、`${ENV}` 引用、运行时覆盖、可注入的 `ConfigProvider`（例如数据库），按字段合并，`Reload` 失败时保留旧配置。
@@ -139,6 +139,8 @@ for event := range client.Stream(ctx, request) {
 		}
 	case core.ModelEventTextDelta:
 		fmt.Print(event.Text)
+	case core.ModelEventReasoningDelta:
+		fmt.Print("[思考] ", event.Text)
 	case core.ModelEventError:
 		return fmt.Errorf("流式调用失败：%s %s", event.Error.Category, event.Error.Message)
 	case core.ModelEventCompleted:
@@ -245,8 +247,43 @@ if err != nil {
 fmt.Println(response.Text)
 ```
 
+### 思考参数（reasoning）
+`ModelRequest.Reasoning` 统一设置思考强度、思考预算与是否返回思考内容；`Effort` 与 `BudgetTokens` 互斥，`Effort` 为 `none` 时 `IncludeContent` 不能为 true，`BudgetTokens` 不能小于 0，违反时报 `CONFIG_INVALID`。`Reasoning` 为空或只含 `IncludeContent: false` 时视为未设置，不发送任何思考参数：
+```go
+response, err := client.Generate(ctx, &core.ModelRequest{
+	Provider: "anthropic",
+	Messages: []core.Message{core.TextMessage(core.RoleUser, "上海今天天气如何")},
+	Tools:    tools,
+	Reasoning: &core.Reasoning{
+		Effort:         core.ReasoningEffortHigh,
+		IncludeContent: true,
+	},
+})
+if err != nil {
+	return err
+}
+
+// 多轮工具调用时把 assistant 片段（含 reasoning 片段）原样放回历史，适配器按原顺序回传给同一 Provider
+history = append(history, core.Message{Role: core.RoleAssistant, Content: response.ContentParts})
+```
+
+| 参数 | OpenAI Responses | OpenAI Chat Completions | Anthropic | Gemini |
+|---|---|---|---|---|
+| `Effort: none` | `reasoning.effort` | `reasoning_effort` | `thinking.type = disabled` | `thinkingBudget = 0` |
+| `Effort: minimal` | `reasoning.effort` | `reasoning_effort` | 不支持 | `thinkingLevel = MINIMAL` |
+| `Effort: low` / `medium` / `high` | `reasoning.effort` | `reasoning_effort` | `output_config.effort` | `thinkingLevel` 大写同名值 |
+| `BudgetTokens` | 不支持 | 不支持 | `thinking.type = enabled` + `budget_tokens` | `thinkingBudget` |
+| `IncludeContent: true` | `reasoning.summary = auto` | 不支持 | `thinking.display = summarized`，没有 thinking 对象时用 `adaptive` | `includeThoughts = true` |
+
+"不支持" 时报 `SDK_UNSUPPORTED_FEATURE`，不就近替换档位；其他厂商档位（如 `xhigh`、`max`）在 `Reasoning` 未设置时经 `ProviderOptions` 传入。
+
+- 响应：`ContentParts` 按厂商原始顺序包含 `core.PartReasoning` 片段，字段为 `ID`（仅 OpenAI Responses 非空）、`ReasoningText`（思考摘要或思考文本，厂商未返回为 `nil`）、`Signature`（Anthropic 签名或 `redacted_thinking.data`、OpenAI `encrypted_content`、Gemini `thoughtSignature` 的标准 base64）与 `Redacted`；`Text` 与 `ToolCalls` 不包含思考内容。
+- 流式：思考文本以 `reasoning_delta` 事件发出，签名与 `ID` 只出现在 `completed` 事件的 `Response` 中。
+- 用量：`Usage.ReasoningTokens` 取厂商推理 token 数，Anthropic 为 `output_tokens_details.thinking_tokens`。
+- 冲突键：`Reasoning` 已设置时，OpenAI Responses 的 `reasoning`、Chat Completions 的 `reasoning_effort`、Anthropic 的 `thinking`、Gemini 的 `generationConfig.thinkingConfig` 不能再出现在 `ProviderOptions` 中。Anthropic `ProviderOptions["output_config"]` 按子键合并：`effort`（请求设置了 `Reasoning.Effort` 时）与 `format`（请求设置了 `ResponseFormat` 时）由本库写入，重名报 `CONFIG_INVALID`，其余子键原样合并。
+
 ### 厂商原生参数
-配置中的 `native_options` 与请求的 `ProviderOptions` 合并（请求级优先）后，经 SDK 官方 extra body 机制写入请求体：OpenAI 与 Anthropic 为 `option.WithJSONSet`，Gemini 为 `HTTPOptions.ExtraBody`。键名与适配器已映射的字段（如 `model`、`messages`、`tools`）重名时报 `CONFIG_INVALID`：
+配置中的 `native_options` 与请求的 `ProviderOptions` 合并（请求级优先）后，经 SDK 官方 extra body 机制写入请求体：OpenAI 与 Anthropic 为 `option.WithJSONSet`，Gemini 为 `HTTPOptions.ExtraBody`。键名与适配器已映射的字段（如 `model`、`messages`、`tools`）重名时报 `CONFIG_INVALID`；下例的 `reasoning` 只在请求未设置 `Reasoning` 时允许：
 ```go
 response, err := client.Generate(ctx, &core.ModelRequest{
 	Provider: "openai",
@@ -729,6 +766,8 @@ if errors.As(err, &commonErr) {
 - Codex 只走 `codex app-server`，不实现 `codex exec` 路径；App Server 不返回成本，`costUsd` 为 `nil`。
 - Anthropic 已弃用 temperature（anthropic-sdk-go v2.9.0 的 `MessageNewParams` 已移除该字段）：请求 `Temperature` 非空时报 `SDK_UNSUPPORTED_FEATURE`，确需传递时写入 `ProviderOptions`（例如 `{"temperature": 0.2}`）。
 - Gemini Go SDK 的用量字段是带 `omitempty` 的整数，无法区分 0 与缺失：`cachedInputTokens`、`reasoningTokens` 为 0 时返回 `nil`。
+- openai-go 的 Chat Completions 类型没有 `reasoning_content` 字段：响应与流式增量从 SDK 的 `ExtraFields` 读取，回传时经 `SetExtraFields` 写入 assistant 消息；官方 OpenAI 端点不返回该字段，只有 DeepSeek 等兼容端点返回。
+- genai 的 `Part.Text` 带 `omitempty`：回传只携带签名的 Gemini 片段时，经 `HTTPOptions.ExtrasRequestProvider` 在请求体中补上 `"text": ""`。
 - Gemini 没有请求 ID，`RequestID` 为 `nil`；`IncludeRawResponse` 返回的是 SDK 响应结构重新序列化的 JSON，不是原始响应体。
 - Gemini 图片生成不支持蒙版、部分图片、`Size`、`Quality`、`OutputFormat`、`OutputCompression`、`Background` 与 URL 输入图片，也不支持原生多张（库内循环）；只提供 `AspectRatio` 与 `ImageSize`。OpenAI 两条路径不支持 `AspectRatio` 与 `ImageSize`；Images 路径不支持 URL 输入图片。
 - 图片生成的库内循环在流式时按顺序逐次请求，不使用 `image_concurrency` 并发。
