@@ -1,7 +1,7 @@
 /**
  * 在统一契约与 OpenAI Responses API 的请求、响应、流式事件之间转换
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-11-30
  */
 
 import { createError } from "../../core/errors.js";
@@ -13,7 +13,7 @@ import {
 	readString,
 	toPlainRecord,
 } from "../../core/json.js";
-import { buildModelResponse, collectSystemText } from "../../core/model-support.js";
+import { buildModelResponse, collectSystemText, hasReasoningSettings } from "../../core/model-support.js";
 
 import type { JsonRecord } from "../../core/json.js";
 import type { ModelEventSequencer } from "../../core/model-support.js";
@@ -23,6 +23,7 @@ import type {
 	ModelEvent,
 	ModelRequest,
 	ModelResponse,
+	ReasoningPart,
 	ResponseContentPart,
 	Usage,
 } from "../../core/types.js";
@@ -53,6 +54,13 @@ export const RESPONSES_MAPPED_KEYS: ReadonlySet<string> = new Set([
 	"text",
 
 	"stream",
+]);
+
+// 请求设置了 reasoning 时 reasoning 也是已映射字段，未设置时调用方可经 providerOptions 传入其他档位
+export const RESPONSES_REASONING_MAPPED_KEYS: ReadonlySet<string> = new Set([
+	...RESPONSES_MAPPED_KEYS,
+
+	"reasoning",
 ]);
 
 /**
@@ -115,7 +123,34 @@ export function buildResponsesBody(request: ModelRequest, model: string, extraBo
 		};
 	}
 
+	if (hasReasoningSettings(request.reasoning)) {
+		body.reasoning = buildResponsesReasoning(request.reasoning, request.provider);
+	}
+
 	return body;
+}
+
+/**
+ * 映射 reasoning 参数，Responses API 没有思考预算参数
+ */
+function buildResponsesReasoning(reasoning: NonNullable<ModelRequest["reasoning"]>, provider: string): JsonRecord {
+	if (reasoning.budgetTokens !== undefined && reasoning.budgetTokens !== null) {
+		throw createError("SDK_UNSUPPORTED_FEATURE", "OpenAI Responses 不支持 reasoning.budgetTokens", {
+			provider,
+		});
+	}
+
+	const vendorReasoning: JsonRecord = {};
+
+	if (reasoning.effort !== undefined && reasoning.effort !== null) {
+		vendorReasoning.effort = reasoning.effort;
+	}
+
+	if (reasoning.includeContent === true) {
+		vendorReasoning.summary = "auto";
+	}
+
+	return vendorReasoning;
 }
 
 function buildResponsesToolChoice(toolChoice: NonNullable<ModelRequest["toolChoice"]>): unknown {
@@ -190,34 +225,84 @@ function buildUserContent(parts: readonly ContentPart[]): JsonRecord[] {
 	return content;
 }
 
+/**
+ * 按 part 顺序把 assistant 消息转为输入条目，相邻文本合并为一条 assistant 消息
+ */
 function appendAssistantItems(parts: readonly ContentPart[], items: JsonRecord[]): void {
-	const texts: string[] = [];
+	const pendingTexts: string[] = [];
 
 	for (const part of parts) {
 		if (part.type === "text") {
-			texts.push(part.text);
-		}
-	}
-
-	if (texts.length > 0) {
-		items.push({
-			role: "assistant",
-			content: texts.join(""),
-		});
-	}
-
-	for (const part of parts) {
-		if (part.type !== "tool_call") {
+			pendingTexts.push(part.text);
 			continue;
 		}
 
-		items.push({
-			type: "function_call",
-			call_id: part.id,
-			name: part.name,
-			arguments: part.arguments,
+		if (part.type !== "tool_call" && part.type !== "reasoning") {
+			continue;
+		}
+
+		appendAssistantText(pendingTexts, items);
+
+		if (part.type === "tool_call") {
+			items.push({
+				type: "function_call",
+				call_id: part.id,
+				name: part.name,
+				arguments: part.arguments,
+			});
+			continue;
+		}
+
+		const reasoningItem = buildReasoningInputItem(part);
+
+		if (reasoningItem !== null) {
+			items.push(reasoningItem);
+		}
+	}
+
+	appendAssistantText(pendingTexts, items);
+}
+
+function appendAssistantText(pendingTexts: string[], items: JsonRecord[]): void {
+	if (pendingTexts.length === 0) {
+		return;
+	}
+
+	items.push({
+		role: "assistant",
+		content: pendingTexts.join(""),
+	});
+	pendingTexts.length = 0;
+}
+
+/**
+ * 把 reasoning part 转为 reasoning 输入条目，缺少条目 id 时无法回传，返回 null
+ */
+function buildReasoningInputItem(part: ReasoningPart): JsonRecord | null {
+	if (part.id === null || part.id === undefined || part.id === "") {
+		return null;
+	}
+
+	const summary: JsonRecord[] = [];
+
+	if (part.text !== null && part.text !== undefined) {
+		summary.push({
+			type: "summary_text",
+			text: part.text,
 		});
 	}
+
+	const item: JsonRecord = {
+		type: "reasoning",
+		id: part.id,
+		summary,
+	};
+
+	if (part.signature !== null && part.signature !== undefined) {
+		item.encrypted_content = part.signature;
+	}
+
+	return item;
 }
 
 export function buildImageUrl(url: string | undefined, base64: string | undefined, mimeType: string | undefined): string {
@@ -261,6 +346,11 @@ export function convertResponsesResponse(response: unknown, context: ResponseCon
 				}
 			}
 
+			continue;
+		}
+
+		if (itemType === "reasoning") {
+			contentParts.push(convertReasoningItem(outputItem));
 			continue;
 		}
 
@@ -309,6 +399,27 @@ export function convertResponsesResponse(response: unknown, context: ResponseCon
 	});
 }
 
+/**
+ * 把 reasoning 输出条目转为 reasoning part，多段 summary 以空行连接
+ */
+function convertReasoningItem(outputItem: unknown): ReasoningPart {
+	const summaryTexts: string[] = [];
+
+	for (const summary of readArray(outputItem, "summary")) {
+		if (readString(summary, "type") === "summary_text") {
+			summaryTexts.push(readString(summary, "text") ?? "");
+		}
+	}
+
+	return {
+		type: "reasoning",
+		id: readString(outputItem, "id"),
+		text: summaryTexts.length > 0 ? summaryTexts.join("\n\n") : null,
+		signature: readString(outputItem, "encrypted_content"),
+		redacted: false,
+	};
+}
+
 function convertIncompleteReason(reason: string | null): FinishReason {
 	if (reason === "max_output_tokens") {
 		return "length";
@@ -330,6 +441,7 @@ export async function* convertResponsesStream(
 	context: ResponseConversionContext,
 ): AsyncGenerator<ModelEvent> {
 	const toolIndexes: Map<string, number> = new Map();
+	const startedSummaries: Set<string> = new Set();
 
 	for await (const event of events) {
 		const eventType = readString(event, "type");
@@ -351,6 +463,29 @@ export async function* convertResponsesStream(
 				yield sequencer.textDelta(delta);
 			}
 
+			continue;
+		}
+
+		if (eventType === "response.reasoning_summary_text.delta") {
+			let delta = readString(event, "delta") ?? "";
+
+			if (delta === "") {
+				continue;
+			}
+
+			const summaryIndex = readNumber(event, "summary_index") ?? 0;
+			const summaryKey = `${readString(event, "item_id") ?? ""}:${summaryIndex}`;
+
+			// 第二段起的 summary 在首个增量前补空行，与 completed 中按空行连接的文本一致
+			if (!startedSummaries.has(summaryKey)) {
+				startedSummaries.add(summaryKey);
+
+				if (summaryIndex > 0) {
+					delta = `\n\n${delta}`;
+				}
+			}
+
+			yield sequencer.reasoningDelta(delta);
 			continue;
 		}
 

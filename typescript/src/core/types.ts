@@ -1,7 +1,7 @@
 /**
  * 定义模型调用与 Agent 调用的跨语言契约类型
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-11-30
  */
 
 import type { ErrorInfo } from "./errors.js";
@@ -34,9 +34,17 @@ export interface ToolResultPart {
 	isError?: boolean;
 }
 
-export type ContentPart = TextPart | ImagePart | ToolCallPart | ToolResultPart;
+export interface ReasoningPart {
+	type: "reasoning";
+	id: string | null;
+	text: string | null;
+	signature: string | null;
+	redacted: boolean;
+}
 
-export type ResponseContentPart = TextPart | ToolCallPart;
+export type ContentPart = TextPart | ImagePart | ToolCallPart | ToolResultPart | ReasoningPart;
+
+export type ResponseContentPart = TextPart | ToolCallPart | ReasoningPart;
 
 export interface Message {
 	role: MessageRole;
@@ -69,6 +77,14 @@ export type ResponseFormat =
 		strict?: boolean | null;
 	};
 
+export type ReasoningEffort = "none" | "minimal" | "low" | "medium" | "high";
+
+export interface Reasoning {
+	effort?: ReasoningEffort | null;
+	budgetTokens?: number | null;
+	includeContent?: boolean | null;
+}
+
 export interface ModelRequest {
 	provider: string;
 	model?: string | null;
@@ -79,6 +95,7 @@ export interface ModelRequest {
 	tools?: ToolDefinition[] | null;
 	toolChoice?: ToolChoice | null;
 	responseFormat?: ResponseFormat | null;
+	reasoning?: Reasoning | null;
 	providerOptions?: Record<string, unknown> | null;
 	includeRawResponse?: boolean | null;
 	traceId?: string | null;
@@ -134,6 +151,11 @@ export interface ModelTextDeltaEvent extends ModelEventBase {
 	text: string;
 }
 
+export interface ModelReasoningDeltaEvent extends ModelEventBase {
+	type: "reasoning_delta";
+	text: string;
+}
+
 export interface ModelToolCallDeltaEvent extends ModelEventBase {
 	type: "tool_call_delta";
 	index: number;
@@ -160,6 +182,7 @@ export interface ModelErrorEvent extends ModelEventBase {
 export type ModelEvent =
 	| ModelStartedEvent
 	| ModelTextDeltaEvent
+	| ModelReasoningDeltaEvent
 	| ModelToolCallDeltaEvent
 	| ModelUsageEvent
 	| ModelCompletedEvent

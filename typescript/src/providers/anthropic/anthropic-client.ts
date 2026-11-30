@@ -1,7 +1,7 @@
 /**
  * 基于官方 Anthropic SDK 的 Messages API 实现 ModelClient
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-11-30
  */
 
 import Anthropic from "@anthropic-ai/sdk";
@@ -10,6 +10,7 @@ import { hasFeature } from "../../core/capabilities.js";
 import { createError } from "../../core/errors.js";
 import {
 	assertRequestFeatures,
+	hasReasoningSettings,
 	mergeProviderOptions,
 	resolveModelName,
 	resolveTimeoutMilliseconds,
@@ -20,6 +21,7 @@ import {
 import { convertAnthropicError } from "./anthropic-errors.js";
 import {
 	ANTHROPIC_MAPPED_KEYS,
+	ANTHROPIC_REASONING_MAPPED_KEYS,
 	buildAnthropicBody,
 	convertAnthropicMessage,
 	convertAnthropicStream,
@@ -175,7 +177,8 @@ export class AnthropicModelClient implements ModelClient {
 			});
 		}
 
-		const extraBody = mergeProviderOptions(nativeOptions, request.providerOptions, ANTHROPIC_MAPPED_KEYS, this.provider);
+		const mappedKeys = hasReasoningSettings(request.reasoning) ? ANTHROPIC_REASONING_MAPPED_KEYS : ANTHROPIC_MAPPED_KEYS;
+		const extraBody = mergeProviderOptions(nativeOptions, request.providerOptions, mappedKeys, this.provider);
 
 		return buildAnthropicBody(request, model, maxTokens, extraBody);
 	}

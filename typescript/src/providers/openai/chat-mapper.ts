@@ -1,9 +1,10 @@
 /**
  * 在统一契约与 OpenAI Chat Completions 的请求、响应、流式分片之间转换
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-11-30
  */
 
+import { createError } from "../../core/errors.js";
 import {
 	readArray,
 	readNumber,
@@ -11,7 +12,7 @@ import {
 	readString,
 	toPlainRecord,
 } from "../../core/json.js";
-import { buildModelResponse } from "../../core/model-support.js";
+import { buildModelResponse, hasReasoningSettings } from "../../core/model-support.js";
 import { buildImageUrl } from "./responses-mapper.js";
 
 import type { JsonRecord } from "../../core/json.js";
@@ -52,6 +53,13 @@ export const CHAT_MAPPED_KEYS: ReadonlySet<string> = new Set([
 	"stream",
 
 	"stream_options",
+]);
+
+// 请求设置了 reasoning 时 reasoning_effort 也是已映射字段
+export const CHAT_REASONING_MAPPED_KEYS: ReadonlySet<string> = new Set([
+	...CHAT_MAPPED_KEYS,
+
+	"reasoning_effort",
 ]);
 
 /**
@@ -115,7 +123,32 @@ export function buildChatBody(request: ModelRequest, model: string, extraBody: J
 		};
 	}
 
+	if (hasReasoningSettings(request.reasoning)) {
+		applyChatReasoning(request.reasoning, body, request.provider);
+	}
+
 	return body;
+}
+
+/**
+ * 映射 reasoning 参数，Chat Completions 只有 reasoning_effort，没有思考预算与返回思考内容的参数
+ */
+function applyChatReasoning(reasoning: NonNullable<ModelRequest["reasoning"]>, body: JsonRecord, provider: string): void {
+	if (reasoning.budgetTokens !== undefined && reasoning.budgetTokens !== null) {
+		throw createError("SDK_UNSUPPORTED_FEATURE", "OpenAI Chat Completions 不支持 reasoning.budgetTokens", {
+			provider,
+		});
+	}
+
+	if (reasoning.includeContent === true) {
+		throw createError("SDK_UNSUPPORTED_FEATURE", "OpenAI Chat Completions 不支持 reasoning.includeContent", {
+			provider,
+		});
+	}
+
+	if (reasoning.effort !== undefined && reasoning.effort !== null) {
+		body.reasoning_effort = reasoning.effort;
+	}
 }
 
 function buildChatMessages(messages: readonly Message[]): JsonRecord[] {
@@ -191,13 +224,25 @@ function buildChatContent(message: Message): string | JsonRecord[] {
 	return content;
 }
 
+/**
+ * 组装 assistant 消息，text 非空的 reasoning part 按顺序拼接为 reasoning_content
+ */
 function buildAssistantMessage(message: Message): JsonRecord {
 	const texts: string[] = [];
+	const reasoningTexts: string[] = [];
 	const toolCalls: JsonRecord[] = [];
 
 	for (const part of message.content) {
 		if (part.type === "text") {
 			texts.push(part.text);
+			continue;
+		}
+
+		if (part.type === "reasoning") {
+			if (part.text !== null && part.text !== undefined) {
+				reasoningTexts.push(part.text);
+			}
+
 			continue;
 		}
 
@@ -217,6 +262,10 @@ function buildAssistantMessage(message: Message): JsonRecord {
 		role: "assistant",
 		content: texts.length > 0 ? texts.join("") : null,
 	};
+
+	if (reasoningTexts.length > 0) {
+		assistantMessage.reasoning_content = reasoningTexts.join("");
+	}
 
 	if (toolCalls.length > 0) {
 		assistantMessage.tool_calls = toolCalls;
@@ -265,7 +314,19 @@ export function convertChatCompletion(completion: unknown, context: ResponseConv
 	const choice = readArray(completion, "choices")[0];
 	const message = readRecord(choice, "message");
 	const contentParts: ResponseContentPart[] = [];
+	const reasoningContent = readString(message, "reasoning_content");
 	const content = readString(message, "content");
+
+	// reasoning_content 是 DeepSeek 等兼容端点的扩展字段，放在 text 与 tool_call 之前
+	if (reasoningContent) {
+		contentParts.push({
+			type: "reasoning",
+			id: null,
+			text: reasoningContent,
+			signature: null,
+			redacted: false,
+		});
+	}
 
 	if (content) {
 		contentParts.push({
@@ -318,6 +379,7 @@ export async function* convertChatStream(
 	let finishReason: string | null = null;
 	let usage: Usage | null = null;
 	const textParts: string[] = [];
+	const reasoningParts: string[] = [];
 	const toolCalls: Map<number, ToolCallAccumulator> = new Map();
 	const toolIndexes: Map<number, number> = new Map();
 
@@ -336,7 +398,13 @@ export async function* convertChatStream(
 
 		for (const choice of readArray(chunk, "choices")) {
 			const delta = readRecord(choice, "delta");
+			const reasoningContent = readString(delta, "reasoning_content");
 			const content = readString(delta, "content");
+
+			if (reasoningContent) {
+				reasoningParts.push(reasoningContent);
+				yield sequencer.reasoningDelta(reasoningContent);
+			}
 
 			if (content) {
 				textParts.push(content);
@@ -385,7 +453,18 @@ export async function* convertChatStream(
 	}
 
 	const contentParts: ResponseContentPart[] = [];
+	const fullReasoning = reasoningParts.join("");
 	const fullText = textParts.join("");
+
+	if (fullReasoning !== "") {
+		contentParts.push({
+			type: "reasoning",
+			id: null,
+			text: fullReasoning,
+			signature: null,
+			redacted: false,
+		});
+	}
 
 	if (fullText !== "") {
 		contentParts.push({

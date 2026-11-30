@@ -1,11 +1,13 @@
 /**
  * 在统一契约与 Anthropic Messages API 的请求、响应、流式事件之间转换
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-11-30
  */
 
+import { createError } from "../../core/errors.js";
 import {
 	compactJson,
+	isRecord,
 	readArray,
 	readNumber,
 	readRecord,
@@ -15,6 +17,7 @@ import {
 import {
 	buildModelResponse,
 	collectSystemText,
+	hasReasoningSettings,
 	parseToolArguments,
 	sumNullableCounts,
 } from "../../core/model-support.js";
@@ -28,6 +31,7 @@ import type {
 	ModelEvent,
 	ModelRequest,
 	ModelResponse,
+	ReasoningPart,
 	ResponseContentPart,
 	Usage,
 } from "../../core/types.js";
@@ -44,7 +48,7 @@ interface StreamBlock {
 	toolIndex: number | null;
 }
 
-// 这些字段由本库映射，providerOptions 不能重复指定
+// 这些字段由本库映射，providerOptions 不能重复指定；output_config 按子键合并，见 mergeOutputConfig
 export const ANTHROPIC_MAPPED_KEYS: ReadonlySet<string> = new Set([
 	"model",
 
@@ -58,9 +62,14 @@ export const ANTHROPIC_MAPPED_KEYS: ReadonlySet<string> = new Set([
 
 	"tool_choice",
 
-	"output_config",
-
 	"stream",
+]);
+
+// 请求设置了 reasoning 时 thinking 也是已映射字段
+export const ANTHROPIC_REASONING_MAPPED_KEYS: ReadonlySet<string> = new Set([
+	...ANTHROPIC_MAPPED_KEYS,
+
+	"thinking",
 ]);
 
 /**
@@ -97,16 +106,102 @@ export function buildAnthropicBody(request: ModelRequest, model: string, maxToke
 		body.tool_choice = buildAnthropicToolChoice(request.toolChoice);
 	}
 
+	const outputConfig: JsonRecord = {};
+
 	if (request.responseFormat && request.responseFormat.type === "json_schema") {
-		body.output_config = {
-			format: {
-				type: "json_schema",
-				schema: request.responseFormat.schema,
-			},
+		outputConfig.format = {
+			type: "json_schema",
+			schema: request.responseFormat.schema,
 		};
 	}
 
+	if (hasReasoningSettings(request.reasoning)) {
+		applyAnthropicReasoning(request.reasoning, body, outputConfig, request.provider);
+	}
+
+	mergeOutputConfig(body, outputConfig, request.provider);
+
 	return body;
+}
+
+/**
+ * 映射 reasoning 参数：effort 写入 output_config.effort，none 与 budgetTokens 写入 thinking
+ */
+function applyAnthropicReasoning(reasoning: NonNullable<ModelRequest["reasoning"]>, body: JsonRecord, outputConfig: JsonRecord, provider: string): void {
+	let thinking: JsonRecord | null = null;
+
+	if (reasoning.effort === "minimal") {
+		throw createError("SDK_UNSUPPORTED_FEATURE", "Anthropic 不支持 reasoning.effort=minimal", {
+			provider,
+		});
+	}
+
+	if (reasoning.effort === "none") {
+		thinking = {
+			type: "disabled",
+		};
+	} else if (reasoning.effort !== undefined && reasoning.effort !== null) {
+		outputConfig.effort = reasoning.effort;
+	}
+
+	if (reasoning.budgetTokens !== undefined && reasoning.budgetTokens !== null) {
+		thinking = {
+			type: "enabled",
+			budget_tokens: reasoning.budgetTokens,
+		};
+	}
+
+	// 没有 thinking 对象时要求返回思考摘要需要开启 adaptive thinking
+	if (reasoning.includeContent === true && thinking === null) {
+		thinking = {
+			type: "adaptive",
+		};
+	}
+
+	if (reasoning.includeContent === true && thinking !== null) {
+		thinking.display = "summarized";
+	}
+
+	if (thinking !== null) {
+		body.thinking = thinking;
+	}
+}
+
+/**
+ * 按子键合并 output_config：本库写入的子键与 providerOptions 重名时报 CONFIG_INVALID，其余子键原样保留
+ */
+function mergeOutputConfig(body: JsonRecord, outputConfig: JsonRecord, provider: string): void {
+	const mappedSubKeys = Object.keys(outputConfig);
+
+	if (mappedSubKeys.length === 0) {
+		return;
+	}
+
+	const passthrough = body.output_config;
+
+	if (passthrough === undefined || passthrough === null) {
+		body.output_config = outputConfig;
+		return;
+	}
+
+	if (!isRecord(passthrough)) {
+		throw createError("CONFIG_INVALID", "providerOptions 的 output_config 必须是对象", {
+			provider,
+		});
+	}
+
+	for (const subKey of mappedSubKeys) {
+		if (subKey in passthrough) {
+			throw createError("CONFIG_INVALID", `providerOptions 的键 output_config.${subKey} 与已映射字段重名`, {
+				provider,
+			});
+		}
+	}
+
+	body.output_config = {
+		...passthrough,
+		...outputConfig,
+	};
 }
 
 function buildAnthropicToolChoice(toolChoice: NonNullable<ModelRequest["toolChoice"]>): JsonRecord {
@@ -176,6 +271,16 @@ function buildAnthropicContent(parts: readonly ContentPart[], provider: string):
 			continue;
 		}
 
+		if (part.type === "reasoning") {
+			const thinkingBlock = buildThinkingBlock(part);
+
+			if (thinkingBlock !== null) {
+				blocks.push(thinkingBlock);
+			}
+
+			continue;
+		}
+
 		blocks.push({
 			type: "tool_result",
 			tool_use_id: part.toolCallId,
@@ -185,6 +290,28 @@ function buildAnthropicContent(parts: readonly ContentPart[], provider: string):
 	}
 
 	return blocks;
+}
+
+/**
+ * 把 reasoning part 还原为 thinking 或 redacted_thinking 块，没有签名时无法回传，返回 null
+ */
+function buildThinkingBlock(part: ReasoningPart): JsonRecord | null {
+	if (part.signature === null || part.signature === undefined || part.signature === "") {
+		return null;
+	}
+
+	if (part.redacted === true) {
+		return {
+			type: "redacted_thinking",
+			data: part.signature,
+		};
+	}
+
+	return {
+		type: "thinking",
+		thinking: part.text ?? "",
+		signature: part.signature,
+	};
 }
 
 function buildImageSource(url: string | undefined, base64: string | undefined, mimeType: string | undefined): JsonRecord {
@@ -224,6 +351,7 @@ export function convertAnthropicFinishReason(stopReason: string | null): FinishR
 
 /**
  * inputTokens 统一为含缓存的总输入量：input + cache_creation + cache_read
+ * reasoningTokens 取 output_tokens_details.thinking_tokens，缺失时为 null
  */
 export function convertAnthropicUsage(rawUsage: unknown): Usage {
 	const inputTokens = readNumber(rawUsage, "input_tokens");
@@ -238,7 +366,7 @@ export function convertAnthropicUsage(rawUsage: unknown): Usage {
 		inputTokens: totalInput,
 		outputTokens,
 		cachedInputTokens: readNumber(rawUsage, "cache_read_input_tokens"),
-		reasoningTokens: null,
+		reasoningTokens: readNumber(readRecord(rawUsage, "output_tokens_details"), "thinking_tokens"),
 		totalTokens: sumNullableCounts(totalInput, outputTokens),
 	};
 }
@@ -267,6 +395,16 @@ export function convertAnthropicMessage(message: unknown, context: AnthropicConv
 				name: readString(block, "name") ?? "",
 				arguments: compactJson(readRecord(block, "input")),
 			});
+			continue;
+		}
+
+		if (blockType === "thinking") {
+			contentParts.push(buildThinkingPart(readString(block, "thinking"), readString(block, "signature")));
+			continue;
+		}
+
+		if (blockType === "redacted_thinking") {
+			contentParts.push(buildRedactedThinkingPart(block));
 		}
 	}
 
@@ -289,6 +427,29 @@ export function convertAnthropicMessage(message: unknown, context: AnthropicConv
 		requestId: context.requestId,
 		rawResponse,
 	});
+}
+
+/**
+ * 组装 thinking 块对应的 reasoning part，空字符串（display 为 omitted 或缺少签名）统一为 null
+ */
+function buildThinkingPart(thinking: string | null, signature: string | null): ReasoningPart {
+	return {
+		type: "reasoning",
+		id: null,
+		text: thinking === "" ? null : thinking,
+		signature: signature === "" ? null : signature,
+		redacted: false,
+	};
+}
+
+function buildRedactedThinkingPart(block: unknown): ReasoningPart {
+	return {
+		type: "reasoning",
+		id: null,
+		text: null,
+		signature: readString(block, "data"),
+		redacted: true,
+	};
 }
 
 /**
@@ -348,6 +509,27 @@ export async function* convertAnthropicStream(
 					toolIndex,
 				});
 				yield sequencer.toolCallDelta(toolIndex, callId, name, "");
+			} else if (blockType === "thinking") {
+				const thinking = readString(block, "thinking") ?? "";
+				blocks.set(blockIndex, {
+					part: {
+						type: "reasoning",
+						id: null,
+						text: thinking,
+						signature: readString(block, "signature") ?? "",
+						redacted: false,
+					},
+					toolIndex: null,
+				});
+
+				if (thinking !== "") {
+					yield sequencer.reasoningDelta(thinking);
+				}
+			} else if (blockType === "redacted_thinking") {
+				blocks.set(blockIndex, {
+					part: buildRedactedThinkingPart(block),
+					toolIndex: null,
+				});
 			}
 
 			continue;
@@ -373,6 +555,15 @@ export async function* convertAnthropicStream(
 				if (partialJson !== "" && stored.toolIndex !== null) {
 					yield sequencer.toolCallDelta(stored.toolIndex, null, null, partialJson);
 				}
+			} else if (stored && stored.part.type === "reasoning" && deltaType === "thinking_delta") {
+				const thinking = readString(delta, "thinking") ?? "";
+				stored.part.text = (stored.part.text ?? "") + thinking;
+
+				if (thinking !== "") {
+					yield sequencer.reasoningDelta(thinking);
+				}
+			} else if (stored && stored.part.type === "reasoning" && deltaType === "signature_delta") {
+				stored.part.signature = (stored.part.signature ?? "") + (readString(delta, "signature") ?? "");
 			}
 
 			continue;
@@ -399,6 +590,11 @@ export async function* convertAnthropicStream(
 
 				if (stored.part.type === "tool_call" && stored.part.arguments === "") {
 					stored.part.arguments = "{}";
+				}
+
+				if (stored.part.type === "reasoning" && !stored.part.redacted) {
+					contentParts.push(buildThinkingPart(stored.part.text, stored.part.signature));
+					continue;
 				}
 
 				contentParts.push(stored.part);

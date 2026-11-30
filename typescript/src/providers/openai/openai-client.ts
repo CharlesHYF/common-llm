@@ -1,7 +1,7 @@
 /**
  * 基于官方 OpenAI SDK 实现 Responses 与 Chat Completions 两种协议的 ModelClient
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-11-30
  */
 
 import OpenAI from "openai";
@@ -9,6 +9,7 @@ import OpenAI from "openai";
 import { hasFeature } from "../../core/capabilities.js";
 import {
 	assertRequestFeatures,
+	hasReasoningSettings,
 	mergeProviderOptions,
 	resolveModelName,
 	resolveTimeoutMilliseconds,
@@ -19,6 +20,7 @@ import {
 import {
 	buildChatBody,
 	CHAT_MAPPED_KEYS,
+	CHAT_REASONING_MAPPED_KEYS,
 	convertChatCompletion,
 	convertChatStream,
 } from "./chat-mapper.js";
@@ -28,6 +30,7 @@ import {
 	convertResponsesResponse,
 	convertResponsesStream,
 	RESPONSES_MAPPED_KEYS,
+	RESPONSES_REASONING_MAPPED_KEYS,
 } from "./responses-mapper.js";
 
 import type { ChatCompletionCreateParamsNonStreaming, ChatCompletionCreateParamsStreaming } from "openai/resources/chat/completions";
@@ -69,6 +72,8 @@ const CHAT_FEATURES: readonly ProviderFeature[] = [
 	"structured_output",
 
 	"vision",
+
+	"reasoning",
 ];
 
 export class OpenAiModelClient implements ModelClient {
@@ -196,12 +201,25 @@ export class OpenAiModelClient implements ModelClient {
 	} {
 		validateModelRequest(request, this.provider);
 		assertRequestFeatures(request, this.features, this.provider);
-		const mappedKeys = this.config.api === "chat_completions" ? CHAT_MAPPED_KEYS : RESPONSES_MAPPED_KEYS;
+		const mappedKeys = this.selectMappedKeys(request);
 
 		return {
 			model: resolveModelName(request, this.config.default_model, this.provider),
 			extraBody: mergeProviderOptions(this.config.native_options, request.providerOptions, mappedKeys, this.provider),
 		};
+	}
+
+	/**
+	 * 请求设置了 reasoning 时，对应的厂商参数键也计入已映射字段
+	 */
+	private selectMappedKeys(request: ModelRequest): ReadonlySet<string> {
+		const hasReasoning = hasReasoningSettings(request.reasoning);
+
+		if (this.config.api === "chat_completions") {
+			return hasReasoning ? CHAT_REASONING_MAPPED_KEYS : CHAT_MAPPED_KEYS;
+		}
+
+		return hasReasoning ? RESPONSES_REASONING_MAPPED_KEYS : RESPONSES_MAPPED_KEYS;
 	}
 
 	private buildContext(traceId: string, requestId: string | null, request: ModelRequest): ResponseConversionContext {

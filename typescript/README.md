@@ -11,7 +11,7 @@
 `@charleshyf/common-llm` 用同一套请求、响应、事件与错误结构调用 OpenAI、Anthropic、Gemini 三家模型 API，以及 Claude Code、Codex 两个 Coding Agent，底层全部走官方 SDK。业务代码只依赖统一的 `ModelRequest` / `AgentRequest` 契约，切换厂商或实例只改配置。它是一个嵌入业务进程的库，不是 HTTP 网关，也不做自动模型路由、成本优化或 Agent 编排。
 
 ## 特性
-- 模型 API：OpenAI Responses 与 Chat Completions、Anthropic Messages、Gemini generateContent；支持非流式与流式、工具调用、结构化输出、图片输入。
+- 模型 API：OpenAI Responses 与 Chat Completions、Anthropic Messages、Gemini generateContent；支持非流式与流式、工具调用、结构化输出、图片输入、思考（reasoning）参数与思考内容回传。
 - 图片生成：OpenAI（Images API 或 Responses `image_generation` 工具，可配置）与 Gemini（generateContent 原生出图）；支持文生图、图生图、蒙版、流式部分图片与多张生成。
 - Coding Agent：Claude Code（`@anthropic-ai/claude-agent-sdk`）与 Codex（`@openai/codex-sdk`）；支持 run、流式事件、会话恢复、中断、审批回调（Claude Code）。
 - 配置：YAML / JSON 文件、`${ENV}` 引用、注入 `ConfigProvider`、运行时覆盖，按字段合并；`reload()` 失败时保留旧配置。
@@ -141,7 +141,7 @@ await llm.close();
 Anthropic 的 `max_tokens` 是必填参数：请求未传 `maxOutputTokens` 时取配置 `native_options.max_tokens`，两者都没有报 `CONFIG_INVALID`。
 
 ### 流式输出
-`stream()` 返回 `AsyncIterable<ModelEvent>`，事件依次为 `started`、`text_delta` / `tool_call_delta`、`usage`（厂商返回过用量时才有），最后以 `completed` 或 `error` 中的一个结束。提前 `break` 会关闭底层流；传入 `AbortSignal` 可取消，取消后以 `CANCELLED` 错误事件结束。
+`stream()` 返回 `AsyncIterable<ModelEvent>`，事件依次为 `started`、`text_delta` / `reasoning_delta` / `tool_call_delta`、`usage`（厂商返回过用量时才有），最后以 `completed` 或 `error` 中的一个结束。提前 `break` 会关闭底层流；传入 `AbortSignal` 可取消，取消后以 `CANCELLED` 错误事件结束。
 
 ```ts
 import { CommonLlm } from "@charleshyf/common-llm";
@@ -315,6 +315,108 @@ console.log(person.name, person.age);
 await llm.close();
 ```
 
+### 思考（reasoning）
+`reasoning` 控制模型的思考强度与是否返回思考内容，三个字段都可选：`effort`（`none` / `minimal` / `low` / `medium` / `high`）、`budgetTokens`（思考 token 预算）、`includeContent`（要求厂商返回思考摘要或思考文本）。`effort` 与 `budgetTokens` 只能二选一；`effort: "none"` 不能与 `includeContent: true` 同时使用；`budgetTokens` 不能小于 0；以上情况报 `CONFIG_INVALID`。未设置任何字段时不发送思考参数，由厂商默认决定。
+
+| 字段 | OpenAI Responses | OpenAI Chat Completions | Anthropic | Gemini |
+|---|---|---|---|---|
+| `effort` | `reasoning.effort` | `reasoning_effort` | `none` 为 `thinking.type=disabled`；`low` / `medium` / `high` 写入 `output_config.effort`；`minimal` 不支持 | `none` 为 `thinkingBudget=0`；其余为大写的 `thinkingLevel` |
+| `budgetTokens` | 不支持 | 不支持 | `thinking.type=enabled` + `budget_tokens` | `thinkingConfig.thinkingBudget` |
+| `includeContent: true` | `reasoning.summary=auto` | 不支持 | `thinking.display=summarized`，没有 `thinking` 时使用 `adaptive` | `thinkingConfig.includeThoughts=true` |
+
+"不支持" 的组合报 `SDK_UNSUPPORTED_FEATURE`，不会就近替换为其他取值。`xhigh`、`max` 等其他档位不设置 `reasoning`，改用 `providerOptions` 传入（例如 OpenAI 的 `reasoning`、Anthropic 的 `output_config.effort`）。
+
+厂商返回的思考内容以 `reasoning` 片段出现在 `response.contentParts` 中，按厂商原始顺序排列，字段为 `id`（只有 OpenAI Responses 非空）、`text`（思考摘要或思考文本，厂商不返回时为 `null`）、`signature`（厂商签名或加密内容）、`redacted`（Anthropic 已脱敏的思考块为 `true`）。`response.text` 与 `response.toolCalls` 不包含思考内容；流式时思考文本以 `reasoning_delta` 事件发出，签名与 `id` 只在 `completed.response` 中。
+
+开启思考后做多轮工具调用时，把上一轮的 `contentParts` 原样作为 assistant 消息传回，本库按原顺序把 `reasoning` 片段还原为厂商需要的格式；缺少回传所需数据（如 OpenAI Responses 缺 `id`、Anthropic 缺 `signature`）的片段会被跳过：
+
+```ts
+import { CommonLlm } from "@charleshyf/common-llm";
+
+import type { Message, ToolDefinition } from "@charleshyf/common-llm";
+
+const llm = await CommonLlm.create();
+const tools: ToolDefinition[] = [
+	{
+		name: "get_weather",
+		description: "查询城市天气",
+		parameters: {
+			type: "object",
+			properties: {
+				city: {
+					type: "string",
+				},
+			},
+			required: [
+				"city",
+			],
+		},
+	},
+];
+const messages: Message[] = [
+	{
+		role: "user",
+		content: [
+			{
+				type: "text",
+				text: "上海今天天气如何",
+			},
+		],
+	},
+];
+
+const first = await llm.generate({
+	provider: "anthropic",
+	maxOutputTokens: 4096,
+	messages,
+	tools,
+	reasoning: {
+		effort: "medium",
+		includeContent: true,
+	},
+});
+
+for (const part of first.contentParts) {
+	if (part.type === "reasoning" && part.text !== null) {
+		console.log("思考摘要：", part.text);
+	}
+}
+
+messages.push({
+	role: "assistant",
+	content: first.contentParts,
+});
+
+for (const toolCall of first.toolCalls) {
+	messages.push({
+		role: "tool",
+		content: [
+			{
+				type: "tool_result",
+				toolCallId: toolCall.id,
+				content: "晴，18 到 25 度",
+			},
+		],
+	});
+}
+
+const final = await llm.generate({
+	provider: "anthropic",
+	maxOutputTokens: 4096,
+	messages,
+	tools,
+	reasoning: {
+		effort: "medium",
+		includeContent: true,
+	},
+});
+
+console.log(final.text, final.usage.reasoningTokens);
+await llm.close();
+```
+
+`usage.reasoningTokens` 取厂商的思考 token 数：OpenAI 为 `reasoning_tokens`，Anthropic 为 `output_tokens_details.thinking_tokens`，Gemini 为 `thoughtsTokenCount`，厂商未返回时为 `null`。四个 Provider 的 `supports("reasoning")` 均为 `true`。
+
 ### 图片输入
 `image` 片段二选一：`url`，或 `base64` 加 `mimeType`。
 
@@ -481,7 +583,7 @@ await llm.close();
 需要契约 JSON（图片字节为 base64）时使用 `serializeImageResponse(response)` 与 `serializeImageEvent(event)`。
 
 ### 厂商原生参数
-未统一的厂商参数用请求级 `providerOptions` 或配置级 `native_options` 透传，两者合并且请求级优先。OpenAI 与 Anthropic 作为请求体的额外字段发送，Gemini 经 `httpOptions.extraBody` 合并进请求体。与本库已映射的字段（如 `model`、`messages`、`tools`）重名时报 `CONFIG_INVALID`，不会静默覆盖。
+未统一的厂商参数用请求级 `providerOptions` 或配置级 `native_options` 透传，两者合并且请求级优先。OpenAI 与 Anthropic 作为请求体的额外字段发送，Gemini 经 `httpOptions.extraBody` 合并进请求体。与本库已映射的字段（如 `model`、`messages`、`tools`）重名时报 `CONFIG_INVALID`，不会静默覆盖。请求设置了 `reasoning` 时，对应的厂商参数（OpenAI Responses 的 `reasoning`、Chat Completions 的 `reasoning_effort`、Anthropic 的 `thinking`）也算已映射字段；未设置时可经 `providerOptions` 自由传入。Anthropic 的 `output_config` 按子键合并：本库写入的 `effort`（来自 `reasoning.effort`）与 `format`（来自 `responseFormat`）与 `providerOptions.output_config` 中的同名子键冲突时报 `CONFIG_INVALID`，其余子键原样合并。
 
 ```ts
 import { CommonLlm } from "@charleshyf/common-llm";
@@ -893,6 +995,8 @@ await llm.close();
 
 ## 已知限制
 - Anthropic 已弃用 `temperature`，`@anthropic-ai/sdk` 1.8.0 的 Messages 参数已移除该字段：`ModelRequest.temperature` 非空时报 `SDK_UNSUPPORTED_FEATURE`（流式以 `error` 事件结束），需要时通过 `providerOptions` 透传。
+- `reasoning` 的厂商差异：OpenAI 两种协议都不支持 `budgetTokens`，Chat Completions 没有请求思考内容的参数，`includeContent: true` 报 `SDK_UNSUPPORTED_FEATURE`（兼容端点是否返回 `reasoning_content` 由端点自行决定）；Anthropic 不支持 `effort: "minimal"`。某个模型不接受的取值（如 Anthropic 新模型拒绝 `thinking.type=enabled`）由厂商返回错误，本地不拦截。
+- OpenAI Responses 的多段思考摘要合并为一段文本（以空行连接），回传时作为一段 summary 发送；`reasoning_text` 类型的思考内容本版不映射。Chat Completions 的 `reasoning_content` 是 DeepSeek 等兼容端点的扩展字段，响应中的 `reasoning` 片段 `signature` 恒为 `null`。
 - `@anthropic-ai/sdk` 1.8.0 以 `Authorization: Bearer` 发送 API key，而不是 `x-api-key` 请求头，经代理转发时需注意。
 - `common.connect_timeout_seconds` 在本实现中不生效，三个模型 SDK 都不支持单独设置连接超时。
 - Codex TypeScript SDK 没有审批回调：`approvalPolicy` 固定为 `never`，`capabilities().features` 不含 `approvals`，传入 `approvalHandler` 报 `SDK_UNSUPPORTED_FEATURE`。

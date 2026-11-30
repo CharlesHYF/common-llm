@@ -1,7 +1,7 @@
 /**
  * 在统一契约与 Gemini generateContent 的请求、响应、流式分片之间转换
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-11-30
  */
 
 import {
@@ -13,7 +13,12 @@ import {
 	readString,
 	toPlainRecord,
 } from "../../core/json.js";
-import { buildModelResponse, collectSystemText, parseToolArguments } from "../../core/model-support.js";
+import {
+	buildModelResponse,
+	collectSystemText,
+	hasReasoningSettings,
+	parseToolArguments,
+} from "../../core/model-support.js";
 
 import type { JsonRecord } from "../../core/json.js";
 import type { ModelEventSequencer } from "../../core/model-support.js";
@@ -23,6 +28,7 @@ import type {
 	ModelEvent,
 	ModelRequest,
 	ModelResponse,
+	ReasoningPart,
 	ResponseContentPart,
 	ToolCallPart,
 	Usage,
@@ -40,7 +46,7 @@ export interface GeminiRequestParts {
 }
 
 interface CandidateParts {
-	contentParts: ResponseContentPart[];
+	vendorParts: JsonRecord[];
 	finishReason: string | null;
 }
 
@@ -123,10 +129,37 @@ export function buildGeminiRequest(request: ModelRequest, provider: string): Gem
 		config.responseMimeType = "text/plain";
 	}
 
+	if (hasReasoningSettings(request.reasoning)) {
+		config.thinkingConfig = buildThinkingConfig(request.reasoning);
+	}
+
 	return {
 		contents: buildGeminiContents(request.messages, provider),
 		config,
 	};
+}
+
+/**
+ * 映射 reasoning 参数：none 映射为 thinkingBudget=0，其余 effort 映射为大写的 thinkingLevel
+ */
+function buildThinkingConfig(reasoning: NonNullable<ModelRequest["reasoning"]>): JsonRecord {
+	const thinkingConfig: JsonRecord = {};
+
+	if (reasoning.effort === "none") {
+		thinkingConfig.thinkingBudget = 0;
+	} else if (reasoning.effort !== undefined && reasoning.effort !== null) {
+		thinkingConfig.thinkingLevel = reasoning.effort.toUpperCase();
+	}
+
+	if (reasoning.budgetTokens !== undefined && reasoning.budgetTokens !== null) {
+		thinkingConfig.thinkingBudget = reasoning.budgetTokens;
+	}
+
+	if (reasoning.includeContent === true) {
+		thinkingConfig.includeThoughts = true;
+	}
+
+	return thinkingConfig;
 }
 
 function buildFunctionCallingConfig(toolChoice: NonNullable<ModelRequest["toolChoice"]>): JsonRecord {
@@ -166,12 +199,19 @@ function buildGeminiContents(messages: readonly Message[], provider: string): Js
 		}
 
 		const parts: JsonRecord[] = [];
+		let pendingSignature: string | null = null;
 
 		for (const part of message.content) {
+			if (part.type === "reasoning") {
+				pendingSignature = appendReasoningPart(part, pendingSignature, parts);
+				continue;
+			}
+
 			if (part.type === "text") {
-				parts.push({
+				parts.push(attachThoughtSignature({
 					text: part.text,
-				});
+				}, pendingSignature));
+				pendingSignature = null;
 				continue;
 			}
 
@@ -182,9 +222,10 @@ function buildGeminiContents(messages: readonly Message[], provider: string): Js
 
 			if (part.type === "tool_call") {
 				toolNames.set(part.id, part.name);
-				parts.push({
+				parts.push(attachThoughtSignature({
 					functionCall: buildFunctionCall(part, provider),
-				});
+				}, pendingSignature));
+				pendingSignature = null;
 				continue;
 			}
 
@@ -203,6 +244,14 @@ function buildGeminiContents(messages: readonly Message[], provider: string): Js
 			});
 		}
 
+		// 消息末尾仍有未挂载的签名时，按厂商要求放在空文本片段上回传
+		if (pendingSignature !== null) {
+			parts.push({
+				text: "",
+				thoughtSignature: pendingSignature,
+			});
+		}
+
 		contents.push({
 			role: message.role === "assistant" ? "model" : "user",
 			parts,
@@ -210,6 +259,44 @@ function buildGeminiContents(messages: readonly Message[], provider: string): Js
 	}
 
 	return contents;
+}
+
+/**
+ * 回传 reasoning part：有文本时作为 thought 片段，只有签名时返回待挂载到下一个 text 或 tool_call 片段的签名
+ */
+function appendReasoningPart(part: ReasoningPart, pendingSignature: string | null, parts: JsonRecord[]): string | null {
+	const signature = part.signature === "" ? null : part.signature ?? null;
+
+	if (part.text !== null && part.text !== undefined) {
+		parts.push(attachThoughtSignature({
+			text: part.text,
+			thought: true,
+		}, signature));
+
+		return pendingSignature;
+	}
+
+	if (signature === null) {
+		return pendingSignature;
+	}
+
+	// 连续出现两个只有签名的 reasoning part 时，前一个签名单独放在空文本片段上
+	if (pendingSignature !== null) {
+		parts.push({
+			text: "",
+			thoughtSignature: pendingSignature,
+		});
+	}
+
+	return signature;
+}
+
+function attachThoughtSignature(part: JsonRecord, signature: string | null): JsonRecord {
+	if (signature !== null) {
+		part.thoughtSignature = signature;
+	}
+
+	return part;
 }
 
 function buildFunctionCall(part: ToolCallPart, provider: string): JsonRecord {
@@ -274,51 +361,105 @@ export function convertGeminiFinishReason(finishReason: string | null, hasToolCa
 }
 
 /**
- * 提取首个候选的文本与函数调用，跳过 thought 部分；缺少 id 的函数调用按出现顺序生成 id
+ * 读取首个候选的原始片段与结束原因
  */
-function collectCandidateParts(response: unknown, toolOffset: number): CandidateParts {
-	const contentParts: ResponseContentPart[] = [];
+function readCandidateParts(response: unknown): CandidateParts {
+	const vendorParts: JsonRecord[] = [];
 	const candidate = readArray(response, "candidates")[0];
 
 	if (!isRecord(candidate)) {
 		return {
-			contentParts,
+			vendorParts,
 			finishReason: null,
 		};
 	}
 
-	let toolCount = toolOffset;
-
 	for (const part of readArray(readRecord(candidate, "content"), "parts")) {
-		if (!isRecord(part) || part.thought === true) {
-			continue;
-		}
-
-		if (typeof part.text === "string") {
-			contentParts.push({
-				type: "text",
-				text: part.text,
-			});
-			continue;
-		}
-
-		if (isRecord(part.functionCall)) {
-			const functionCall = part.functionCall;
-			const callId = readString(functionCall, "id") ?? `${GEMINI_GENERATED_CALL_ID_PREFIX}${toolCount}`;
-			toolCount += 1;
-			contentParts.push({
-				type: "tool_call",
-				id: callId,
-				name: readString(functionCall, "name") ?? "",
-				arguments: compactJson(readRecord(functionCall, "args")),
-			});
+		if (isRecord(part)) {
+			vendorParts.push(part);
 		}
 	}
 
 	return {
-		contentParts,
+		vendorParts,
 		finishReason: readString(candidate, "finishReason"),
 	};
+}
+
+function readThoughtSignature(part: JsonRecord): string | null {
+	const signature = readString(part, "thoughtSignature");
+
+	if (signature === "") {
+		return null;
+	}
+
+	return signature;
+}
+
+/**
+ * 把单个厂商片段转为标准 part：thought 片段转为 reasoning part，非 thought 片段上的签名转为紧挨在它之前的 reasoning part
+ */
+function convertGeminiPart(part: JsonRecord, toolCount: number): ResponseContentPart[] {
+	const signature = readThoughtSignature(part);
+
+	if (part.thought === true) {
+		return [
+			buildGeminiReasoningPart(typeof part.text === "string" ? part.text : "", signature),
+		];
+	}
+
+	const contentParts: ResponseContentPart[] = [];
+
+	if (signature !== null) {
+		contentParts.push(buildGeminiReasoningPart(null, signature));
+	}
+
+	if (typeof part.text === "string") {
+		// 只携带签名的空文本片段不再产生 text part，回传时由 reasoning part 还原
+		if (part.text === "" && signature !== null) {
+			return contentParts;
+		}
+
+		contentParts.push({
+			type: "text",
+			text: part.text,
+		});
+		return contentParts;
+	}
+
+	if (isRecord(part.functionCall)) {
+		const functionCall = part.functionCall;
+		contentParts.push({
+			type: "tool_call",
+			id: readString(functionCall, "id") ?? `${GEMINI_GENERATED_CALL_ID_PREFIX}${toolCount}`,
+			name: readString(functionCall, "name") ?? "",
+			arguments: compactJson(readRecord(functionCall, "args")),
+		});
+	}
+
+	return contentParts;
+}
+
+function buildGeminiReasoningPart(text: string | null, signature: string | null): ReasoningPart {
+	return {
+		type: "reasoning",
+		id: null,
+		text,
+		signature,
+		redacted: false,
+	};
+}
+
+function countToolCallParts(parts: readonly ResponseContentPart[]): number {
+	let toolCount = 0;
+
+	for (const part of parts) {
+		if (part.type === "tool_call") {
+			toolCount += 1;
+		}
+	}
+
+	return toolCount;
 }
 
 function hasToolCallPart(parts: readonly ResponseContentPart[]): boolean {
@@ -326,11 +467,37 @@ function hasToolCallPart(parts: readonly ResponseContentPart[]): boolean {
 }
 
 /**
+ * 流式片段只在与上一个 part 同类且两者对应的厂商片段都不带签名时合并，避免把签名挪到别的片段上
+ */
+function canMergeGeminiPart(part: JsonRecord, finalParts: readonly ResponseContentPart[], isLastSigned: boolean): boolean {
+	const lastPart = finalParts[finalParts.length - 1];
+
+	if (lastPart === undefined || isLastSigned || readThoughtSignature(part) !== null) {
+		return false;
+	}
+
+	if (part.thought === true) {
+		return lastPart.type === "reasoning" && lastPart.text !== null;
+	}
+
+	return typeof part.text === "string" && lastPart.type === "text";
+}
+
+/**
  * 把 GenerateContentResponse 转换为 ModelResponse，id 取 responseId，model 取 modelVersion
  */
 export function convertGeminiResponse(response: unknown, context: GeminiConversionContext): ModelResponse {
-	const candidateParts = collectCandidateParts(response, 0);
+	const candidateParts = readCandidateParts(response);
+	const contentParts: ResponseContentPart[] = [];
 	let rawResponse: JsonRecord | null = null;
+
+	for (const vendorPart of candidateParts.vendorParts) {
+		const converted = convertGeminiPart(vendorPart, countToolCallParts(contentParts));
+
+		for (const part of converted) {
+			contentParts.push(part);
+		}
+	}
 
 	if (context.includeRawResponse) {
 		rawResponse = toPlainRecord(response);
@@ -340,8 +507,8 @@ export function convertGeminiResponse(response: unknown, context: GeminiConversi
 		provider: context.provider,
 		model: readString(response, "modelVersion"),
 		id: readString(response, "responseId"),
-		contentParts: candidateParts.contentParts,
-		finishReason: convertGeminiFinishReason(candidateParts.finishReason, hasToolCallPart(candidateParts.contentParts)),
+		contentParts,
+		finishReason: convertGeminiFinishReason(candidateParts.finishReason, hasToolCallPart(contentParts)),
 		vendorFinishReason: candidateParts.finishReason,
 		usage: convertGeminiUsage(readRecord(response, "usageMetadata")),
 		traceId: context.traceId,
@@ -351,7 +518,7 @@ export function convertGeminiResponse(response: unknown, context: GeminiConversi
 }
 
 /**
- * 把 generateContentStream 的分片转换为 ModelEvent，函数调用以完整参数作为单个增量发出
+ * 把 generateContentStream 的分片按出现顺序累积为 ModelEvent，函数调用以完整参数作为单个增量发出
  */
 export async function* convertGeminiStream(
 	chunks: AsyncIterable<unknown>,
@@ -362,8 +529,8 @@ export async function* convertGeminiStream(
 	let responseId: string | null = null;
 	let finishReason: string | null = null;
 	let rawUsage: JsonRecord | null = null;
-	const textParts: string[] = [];
-	const toolParts: ResponseContentPart[] = [];
+	const finalParts: ResponseContentPart[] = [];
+	let isLastSigned = false;
 
 	for await (const chunk of chunks) {
 		if (!sequencer.hasStarted) {
@@ -372,21 +539,46 @@ export async function* convertGeminiStream(
 			yield sequencer.started(model, responseId);
 		}
 
-		const candidateParts = collectCandidateParts(chunk, toolParts.length);
+		const candidateParts = readCandidateParts(chunk);
 
-		for (const part of candidateParts.contentParts) {
-			if (part.type === "text") {
-				textParts.push(part.text);
+		for (const vendorPart of candidateParts.vendorParts) {
+			const lastPart = finalParts[finalParts.length - 1];
 
-				if (part.text !== "") {
-					yield sequencer.textDelta(part.text);
+			if (canMergeGeminiPart(vendorPart, finalParts, isLastSigned) && lastPart !== undefined && lastPart.type !== "tool_call") {
+				lastPart.text = (lastPart.text ?? "") + String(vendorPart.text ?? "");
+			} else {
+				const converted = convertGeminiPart(vendorPart, countToolCallParts(finalParts));
+
+				for (const part of converted) {
+					finalParts.push(part);
+				}
+
+				isLastSigned = readThoughtSignature(vendorPart) !== null;
+			}
+
+			const fragmentText = typeof vendorPart.text === "string" ? vendorPart.text : "";
+
+			if (vendorPart.thought === true) {
+				if (fragmentText !== "") {
+					yield sequencer.reasoningDelta(fragmentText);
 				}
 
 				continue;
 			}
 
-			yield sequencer.toolCallDelta(toolParts.length, part.id, part.name, part.arguments);
-			toolParts.push(part);
+			if (isRecord(vendorPart.functionCall)) {
+				const toolPart = finalParts[finalParts.length - 1];
+
+				if (toolPart !== undefined && toolPart.type === "tool_call") {
+					yield sequencer.toolCallDelta(countToolCallParts(finalParts) - 1, toolPart.id, toolPart.name, toolPart.arguments);
+				}
+
+				continue;
+			}
+
+			if (fragmentText !== "") {
+				yield sequencer.textDelta(fragmentText);
+			}
 		}
 
 		if (candidateParts.finishReason) {
@@ -404,20 +596,6 @@ export async function* convertGeminiStream(
 		return;
 	}
 
-	const finalParts: ResponseContentPart[] = [];
-	const fullText = textParts.join("");
-
-	if (fullText !== "") {
-		finalParts.push({
-			type: "text",
-			text: fullText,
-		});
-	}
-
-	for (const toolPart of toolParts) {
-		finalParts.push(toolPart);
-	}
-
 	const usage = convertGeminiUsage(rawUsage);
 
 	if (rawUsage !== null) {
@@ -429,7 +607,7 @@ export async function* convertGeminiStream(
 		model,
 		id: responseId,
 		contentParts: finalParts,
-		finishReason: convertGeminiFinishReason(finishReason, toolParts.length > 0),
+		finishReason: convertGeminiFinishReason(finishReason, hasToolCallPart(finalParts)),
 		vendorFinishReason: finishReason,
 		usage,
 		traceId: context.traceId,

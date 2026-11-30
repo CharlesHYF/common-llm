@@ -1,7 +1,7 @@
 /**
  * 提供各模型 Provider 共用的请求校验、响应组装与流式事件编排
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-11-30
  */
 
 import { createError, isCommonLlmError } from "./errors.js";
@@ -15,12 +15,14 @@ import type {
 	ModelErrorEvent,
 	ModelEvent,
 	ModelRequest,
+	ModelReasoningDeltaEvent,
 	ModelResponse,
 	ModelStartedEvent,
 	ModelTextDeltaEvent,
 	ModelToolCallDeltaEvent,
 	ModelUsageEvent,
 	ProviderFeature,
+	Reasoning,
 	ResponseContentPart,
 	ToolCall,
 	Usage,
@@ -59,6 +61,18 @@ const MESSAGE_ROLES: ReadonlySet<string> = new Set([
 	"tool",
 ]);
 
+const REASONING_EFFORTS: ReadonlySet<string> = new Set([
+	"none",
+
+	"minimal",
+
+	"low",
+
+	"medium",
+
+	"high",
+]);
+
 /**
  * 按契约逐条校验 ModelRequest，不合法时抛出 CONFIG_INVALID
  */
@@ -94,6 +108,58 @@ export function validateModelRequest(request: ModelRequest, provider: string): v
 			provider,
 		});
 	}
+
+	validateReasoning(request.reasoning, provider);
+}
+
+/**
+ * 校验 reasoning 字段的公共约束，厂商自身的取值范围由厂商校验
+ */
+function validateReasoning(reasoning: Reasoning | null | undefined, provider: string): void {
+	if (reasoning === undefined || reasoning === null) {
+		return;
+	}
+
+	const hasEffort = reasoning.effort !== undefined && reasoning.effort !== null;
+	const hasBudgetTokens = reasoning.budgetTokens !== undefined && reasoning.budgetTokens !== null;
+
+	if (hasEffort && !REASONING_EFFORTS.has(String(reasoning.effort))) {
+		throw createError("CONFIG_INVALID", `不支持的 reasoning.effort：${String(reasoning.effort)}`, {
+			provider,
+		});
+	}
+
+	if (hasEffort && hasBudgetTokens) {
+		throw createError("CONFIG_INVALID", "reasoning.effort 与 reasoning.budgetTokens 只能二选一", {
+			provider,
+		});
+	}
+
+	if (hasBudgetTokens && (!Number.isInteger(reasoning.budgetTokens) || Number(reasoning.budgetTokens) < 0)) {
+		throw createError("CONFIG_INVALID", "reasoning.budgetTokens 必须是不小于 0 的整数", {
+			provider,
+		});
+	}
+
+	if (reasoning.effort === "none" && reasoning.includeContent === true) {
+		throw createError("CONFIG_INVALID", "reasoning.effort 为 none 时不能要求返回思考内容", {
+			provider,
+		});
+	}
+}
+
+/**
+ * 判断请求是否设置了需要发送给厂商的 reasoning 参数，includeContent 为 false 时不算
+ */
+export function hasReasoningSettings(reasoning: Reasoning | null | undefined): reasoning is Reasoning {
+	if (reasoning === undefined || reasoning === null) {
+		return false;
+	}
+
+	const hasEffort = reasoning.effort !== undefined && reasoning.effort !== null;
+	const hasBudgetTokens = reasoning.budgetTokens !== undefined && reasoning.budgetTokens !== null;
+
+	return hasEffort || hasBudgetTokens || reasoning.includeContent === true;
 }
 
 function validateMessage(message: Message, provider: string): void {
@@ -112,6 +178,12 @@ function validateMessage(message: Message, provider: string): void {
 	for (const part of message.content) {
 		if (part.type === "tool_call" && message.role !== "assistant") {
 			throw createError("CONFIG_INVALID", "tool_call 只能出现在 assistant 消息中", {
+				provider,
+			});
+		}
+
+		if (part.type === "reasoning" && message.role !== "assistant") {
+			throw createError("CONFIG_INVALID", "reasoning 只能出现在 assistant 消息中", {
 				provider,
 			});
 		}
@@ -266,11 +338,13 @@ export function buildModelResponse(fields: ModelResponseFields): ModelResponse {
 			continue;
 		}
 
-		toolCalls.push({
-			id: part.id,
-			name: part.name,
-			arguments: part.arguments,
-		});
+		if (part.type === "tool_call") {
+			toolCalls.push({
+				id: part.id,
+				name: part.name,
+				arguments: part.arguments,
+			});
+		}
 	}
 
 	const response: ModelResponse = {
@@ -326,6 +400,16 @@ export class ModelEventSequencer {
 	textDelta(text: string): ModelTextDeltaEvent {
 		return {
 			type: "text_delta",
+			traceId: this.traceId,
+			sequence: this.takeSequence(),
+			provider: this.provider,
+			text,
+		};
+	}
+
+	reasoningDelta(text: string): ModelReasoningDeltaEvent {
+		return {
+			type: "reasoning_delta",
 			traceId: this.traceId,
 			sequence: this.takeSequence(),
 			provider: this.provider,
@@ -541,6 +625,10 @@ export function assertRequestFeatures(request: ModelRequest, features: readonly 
 			requiredFeatures.push("vision");
 			break;
 		}
+	}
+
+	if (hasReasoningSettings(request.reasoning)) {
+		requiredFeatures.push("reasoning");
 	}
 
 	for (const feature of requiredFeatures) {
