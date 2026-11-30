@@ -19,6 +19,10 @@ import io.github.charleshyf.commonllm.core.AgentResultCollector;
 import io.github.charleshyf.commonllm.core.AgentStream;
 import io.github.charleshyf.commonllm.core.BufferedAgentStream;
 import io.github.charleshyf.commonllm.core.CommonLlmException;
+import io.github.charleshyf.commonllm.core.EmbeddingClient;
+import io.github.charleshyf.commonllm.core.EmbeddingFeature;
+import io.github.charleshyf.commonllm.core.EmbeddingRequest;
+import io.github.charleshyf.commonllm.core.EmbeddingResponse;
 import io.github.charleshyf.commonllm.core.ErrorCategory;
 import io.github.charleshyf.commonllm.core.ErrorInfo;
 import io.github.charleshyf.commonllm.core.ImageClient;
@@ -31,8 +35,10 @@ import io.github.charleshyf.commonllm.core.ModelResponse;
 import io.github.charleshyf.commonllm.core.ModelStream;
 import io.github.charleshyf.commonllm.core.ProviderCapability;
 import io.github.charleshyf.commonllm.providers.anthropic.AnthropicModelClient;
+import io.github.charleshyf.commonllm.providers.gemini.GeminiEmbeddingClient;
 import io.github.charleshyf.commonllm.providers.gemini.GeminiImageClient;
 import io.github.charleshyf.commonllm.providers.gemini.GeminiModelClient;
+import io.github.charleshyf.commonllm.providers.openai.OpenAiEmbeddingClient;
 import io.github.charleshyf.commonllm.providers.openai.OpenAiImageClient;
 import io.github.charleshyf.commonllm.providers.openai.OpenAiModelClient;
 
@@ -49,7 +55,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 /**
  * common-llm 的统一入口：按配置装配模型与 Coding Agent 客户端
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-11-30
  */
 public final class CommonLlm implements AutoCloseable {
 
@@ -157,6 +163,26 @@ public final class CommonLlm implements AutoCloseable {
 		return currentGeneration().getImageClient(provider);
 	}
 
+	/**
+	 * 同步生成向量，失败时抛出 CommonLlmException；Anthropic 等没有 embedding 能力的 Provider 报 SDK_UNSUPPORTED_FEATURE
+	 */
+	public EmbeddingResponse embed(EmbeddingRequest request) {
+		ClientGeneration generation = acquireGeneration();
+
+		try {
+			return generation.getEmbeddingClient(request.getProvider()).embed(request);
+		} finally {
+			generation.release();
+		}
+	}
+
+	/**
+	 * 获取向量化客户端；未启用报 CONFIG_INVALID，Provider 没有 embedding 能力报 SDK_UNSUPPORTED_FEATURE
+	 */
+	public EmbeddingClient embedding(String provider) {
+		return currentGeneration().getEmbeddingClient(provider);
+	}
+
 	public AgentClient agent(String agent) {
 		return currentGeneration().getAgentClient(agent);
 	}
@@ -223,14 +249,16 @@ public final class CommonLlm implements AutoCloseable {
 		for (ModelClient modelClient : generation.modelClients.values()) {
 			ProviderCapability modelCapability = modelClient.capability();
 			ImageClient imageClient = generation.imageClients.get(modelCapability.getProvider());
+			List<String> features = new ArrayList<>(modelCapability.getFeatures());
 
-			if (imageClient == null) {
-				capabilities.add(modelCapability);
-				continue;
+			if (imageClient != null) {
+				features.addAll(imageClient.capability().getFeatures());
 			}
 
-			List<String> features = new ArrayList<>(modelCapability.getFeatures());
-			features.addAll(imageClient.capability().getFeatures());
+			if (generation.embeddingClients.containsKey(modelCapability.getProvider())) {
+				features.add(EmbeddingFeature.EMBEDDINGS.getValue());
+			}
+
 			capabilities.add(new ProviderCapability(modelCapability.getProvider(), features));
 		}
 
@@ -375,6 +403,7 @@ public final class CommonLlm implements AutoCloseable {
 		private final CommonLlmConfig config;
 		private final Map<String, ModelClient> modelClients = new LinkedHashMap<>();
 		private final Map<String, ImageClient> imageClients = new LinkedHashMap<>();
+		private final Map<String, EmbeddingClient> embeddingClients = new LinkedHashMap<>();
 		private final Map<String, AgentClient> agentClients = new LinkedHashMap<>();
 		private final AtomicInteger inFlightCount = new AtomicInteger();
 		private final AtomicBoolean isRetired = new AtomicBoolean(false);
@@ -391,11 +420,15 @@ public final class CommonLlm implements AutoCloseable {
 				ModelClient modelClient = createModelClient(providerConfig, options);
 				modelClients.put(providerConfig.getInstanceName(), modelClient);
 
-				// 图片客户端复用同一 Provider 的 SDK 客户端，Anthropic 没有图片生成能力
+				// 图片与向量化客户端复用同一 Provider 的 SDK 客户端，Anthropic 没有这两项能力
 				if (ProviderConfig.TYPE_OPENAI.equals(providerConfig.getType())) {
-					imageClients.put(providerConfig.getInstanceName(), new OpenAiImageClient(providerConfig, options.getIdGenerator(), (OpenAIClient) modelClient.nativeClient()));
+					OpenAIClient openAiClient = (OpenAIClient) modelClient.nativeClient();
+					imageClients.put(providerConfig.getInstanceName(), new OpenAiImageClient(providerConfig, options.getIdGenerator(), openAiClient));
+					embeddingClients.put(providerConfig.getInstanceName(), new OpenAiEmbeddingClient(providerConfig, options.getIdGenerator(), openAiClient));
 				} else if (ProviderConfig.TYPE_GEMINI.equals(providerConfig.getType())) {
-					imageClients.put(providerConfig.getInstanceName(), new GeminiImageClient(providerConfig, options.getIdGenerator(), (Client) modelClient.nativeClient()));
+					Client geminiClient = (Client) modelClient.nativeClient();
+					imageClients.put(providerConfig.getInstanceName(), new GeminiImageClient(providerConfig, options.getIdGenerator(), geminiClient));
+					embeddingClients.put(providerConfig.getInstanceName(), new GeminiEmbeddingClient(providerConfig, options.getIdGenerator(), geminiClient));
 				}
 			}
 
@@ -449,6 +482,21 @@ public final class CommonLlm implements AutoCloseable {
 			throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "Provider 未配置或未启用：" + provider, provider);
 		}
 
+		private EmbeddingClient getEmbeddingClient(String provider) {
+			EmbeddingClient embeddingClient = embeddingClients.get(provider);
+
+			if (embeddingClient != null) {
+				return embeddingClient;
+			}
+
+			// 已启用的 Provider 没有向量化客户端说明厂商不支持 embeddings
+			if (modelClients.containsKey(provider)) {
+				throw CommonLlmException.of(ErrorCategory.SDK_UNSUPPORTED_FEATURE, "Provider 不支持 embeddings：" + provider, provider);
+			}
+
+			throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "Provider 未配置或未启用：" + provider, provider);
+		}
+
 		private AgentClient getAgentClient(String agent) {
 			AgentClient agentClient = agentClients.get(agent);
 
@@ -491,6 +539,10 @@ public final class CommonLlm implements AutoCloseable {
 
 			for (ImageClient imageClient : imageClients.values()) {
 				imageClient.close();
+			}
+
+			for (EmbeddingClient embeddingClient : embeddingClients.values()) {
+				embeddingClient.close();
 			}
 
 			for (ModelClient modelClient : modelClients.values()) {

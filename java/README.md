@@ -13,6 +13,7 @@ common-llm for Java 把三家模型 API 与两种 Coding Agent 收敛到同一�
 ## 特性
 - 模型 API：OpenAI（Responses API 与 Chat Completions）、Anthropic Messages、Gemini generateContent；统一的 `generate` / `stream`，支持工具调用、JSON Schema 结构化输出、图片输入、文件输入、思考（reasoning）配置与回传、厂商原生参数透传。
 - 图片生成：OpenAI（Images API 与 Responses API `image_generation` 工具两条路径）与 Gemini（`generateContent` 原生出图）；统一的 `generateImage` / `streamImage`，支持文生图、图生图、蒙版、部分图片流式输出与多张生成。
+- Embeddings：OpenAI（`embeddings.create`）与 Gemini（`batchEmbedContents`）；统一的 `embed`，支持批量输入、输出维度与 Gemini 任务类型。
 - Coding Agent：Claude Code 与 Codex；统一的 `run` / `runStream` / `resume` / `interrupt`，运行前探测可执行文件、版本与 CLI 参数集合。
 - 配置：YAML 或 JSON 文件、`${ENV}` 环境变量引用、可注入的 `ConfigProvider`（例如数据库），按字段合并，`reload()` 失败时保留旧配置。
 - 错误分类：19 个统一分类，携带 `retriable`、HTTP 状态码、厂商错误码与请求 ID，消息已脱敏。
@@ -556,6 +557,62 @@ public class ImageStreaming {
 
 `providerOptions` 与已映射字段重名时报 `CONFIG_INVALID`，例如 Images 路径的 `prompt`、`n`、`size`，Responses 路径的 `model`、`input`、`tools`、`tool_choice`，Gemini 的 `contents`、`generationConfig`。Responses 路径多轮修改图片可通过 `putProviderOption("previous_response_id", ...)` 透传。图片客户端复用同一 Provider 的 SDK 客户端，`commonLlm.image("openai").nativeClient()` 与 `commonLlm.model("openai").nativeClient()` 是同一个对象。
 
+### Embeddings
+在 Provider 实例上配置向量模型 `default_embedding_model`（请求未指定 `model` 时使用），超时沿用实例的 `timeout_seconds`。`type: openai` 的实例不区分 `api` 都调用 `embeddings.create`；Anthropic 没有 embedding 能力，调用时报 `SDK_UNSUPPORTED_FEATURE`。
+```yaml
+providers:
+  openai:
+    enabled: true
+    api_key: ${OPENAI_API_KEY}
+    default_embedding_model: ${OPENAI_EMBEDDING_MODEL}
+  gemini:
+    enabled: true
+    api_key: ${GEMINI_API_KEY}
+    default_embedding_model: ${GEMINI_EMBEDDING_MODEL}
+```
+
+`EmbeddingResponse.getEmbeddings()` 按 `inputs` 顺序返回 `EmbeddingVector`，`getIndex()` 为输入下标，`getVector()` 为 `List<Double>`（SDK 返回单精度，转换为双精度后精度不变）。
+```java
+import io.github.charleshyf.commonllm.CommonLlm;
+import io.github.charleshyf.commonllm.core.EmbeddingRequest;
+import io.github.charleshyf.commonllm.core.EmbeddingResponse;
+import io.github.charleshyf.commonllm.core.EmbeddingTaskType;
+import io.github.charleshyf.commonllm.core.EmbeddingVector;
+
+import java.util.List;
+
+public class Embeddings {
+
+	public static void main(String[] args) {
+		try (CommonLlm commonLlm = CommonLlm.create()) {
+			EmbeddingResponse response = commonLlm.embed(EmbeddingRequest.builder()
+				.provider("gemini")
+				.inputs(List.of("上海今天天气如何", "北京明天会下雨吗"))
+				.dimensions(256)
+				.taskType(EmbeddingTaskType.RETRIEVAL_QUERY)
+				.build());
+
+			for (EmbeddingVector embedding : response.getEmbeddings()) {
+				System.out.println(embedding.getIndex() + "：" + embedding.getVector().size() + " 维");
+			}
+
+			System.out.println(response.getModel() + " inputTokens=" + response.getUsage().getInputTokens());
+		}
+	}
+}
+```
+
+| 字段 | OpenAI | Gemini |
+| --- | --- | --- |
+| `inputs` | `input`（始终为字符串数组），显式发送 `encoding_format: float` | 每条 input 对应 `requests[]` 中一项 |
+| `dimensions` | `dimensions` | 每项的 `outputDimensionality` |
+| `taskType` | 不支持，报 `SDK_UNSUPPORTED_FEATURE` | 每项的 `taskType`（大写，如 `RETRIEVAL_QUERY`） |
+| `providerOptions` | additional body properties，与 `model`、`input`、`dimensions`、`encoding_format` 重名报 `CONFIG_INVALID` | `HttpOptions.extraBody`，与 `requests` 重名报 `CONFIG_INVALID` |
+| `usage.inputTokens` | `usage.prompt_tokens` | `null` |
+| `requestId` | 响应头 `x-request-id` | `null` |
+
+发出请求前按以下顺序校验，失败时不发出 HTTP 请求：获取 EmbeddingClient（Anthropic 报 `SDK_UNSUPPORTED_FEATURE`）、`inputs` 不能为空且元素不能为 `null` 或空字符串、`dimensions` 不小于 1、模型名（请求与 `default_embedding_model` 都为空时报 `CONFIG_INVALID`）、`providerOptions` 冲突、Provider 专有字段。厂商自身的条数与 token 上限不在本地校验，本库不自动分批。`commonLlm.embedding("openai").nativeClient()` 与 `commonLlm.model("openai").nativeClient()` 是同一个对象。
+
 ### Coding Agent
 在配置中启用 Agent 并指定工作目录：
 ```yaml
@@ -718,11 +775,12 @@ public class NativeClient {
 | `providers.<实例名>.api_key` | 无 | 启用时必填 |
 | `providers.<实例名>.base_url` | SDK 默认值 | |
 | `providers.<实例名>.default_model` | 无 | 请求未指定 `model` 时使用 |
-| `providers.<实例名>.native_options` | `{}` | 每次模型请求附加的原生参数；Anthropic 的 `max_tokens` 默认值写在这里；不用于图片生成 |
+| `providers.<实例名>.native_options` | `{}` | 每次模型请求附加的原生参数；Anthropic 的 `max_tokens` 默认值写在这里；不用于图片生成与 embeddings |
 | `providers.<实例名>.default_image_model` | 无 | 图片模型；请求未指定 `model` 时使用 |
 | `providers.<实例名>.image_api` | `images` | 仅 `type=openai`：`images` / `responses` |
 | `providers.<实例名>.image_concurrency` | 1 | Responses 与 Gemini 路径 n 大于 1 时的循环并发数 |
 | `providers.<实例名>.image_timeout_seconds` | 继承 `timeout_seconds` | 图片生成单次请求超时 |
+| `providers.<实例名>.default_embedding_model` | 无 | 向量模型；请求未指定 `model` 时使用，仅 `type=openai` / `gemini` 生效 |
 | `agents.<claude_code\|codex>.enabled` | `false` | |
 | `agents.*.auth_mode` | `cli_existing_session` | `api_key` / `cli_existing_session` / `vendor_supported` |
 | `agents.*.api_key` | 无 | `auth_mode=api_key` 时必填 |
@@ -745,6 +803,7 @@ public class NativeClient {
 - `generate` 失败时抛出 `CommonLlmException`（unchecked），`getErrorInfo()` 返回 `ErrorInfo`。
 - `stream` 不抛异常，以唯一的 `error` 终止事件结束，Provider 不存在、配置非法等预检失败也一样。
 - `generateImage` 失败时抛出 `CommonLlmException`；`streamImage` 不抛异常，以唯一的 `error` 终止事件结束。图片生成复用模型调用的错误分类：OpenAI 内容审核拒绝（如 `moderation_blocked`）为不可重试的 `PROVIDER_ERROR`；Gemini 响应中没有图片时为 `PROVIDER_ERROR`，`vendorCode` 为 `finishReason`（如 `IMAGE_SAFETY`）；输入图片无法识别 MIME 类型为 `CONFIG_INVALID`。`image(name)` 对 Anthropic 抛出 `SDK_UNSUPPORTED_FEATURE`。
+- `embed` 失败时抛出 `CommonLlmException`，没有流式接口。厂商返回的向量与输入不对应（OpenAI `data[].index` 缺失、重复、越界，Gemini 向量数量与输入不同或缺少 `values`）时为不可重试的 `PROVIDER_ERROR`，`statusCode` 与 `vendorCode` 为 `null`。`embedding(name)` 对 Anthropic 抛出 `SDK_UNSUPPORTED_FEATURE`。
 - `runAgent` / `AgentClient.run` 不抛异常，返回 `status=failed` 且 `getError()` 非空的 `AgentResult`；`runAgentStream` / `AgentClient.runStream` 以唯一的 `failed` 终止事件结束。CLI 不存在、工作目录非法也走这条路径。
 - `model(name)` / `agent(name)` 对未配置或未启用的实例抛出 `CONFIG_INVALID`。
 
@@ -820,6 +879,7 @@ public class ErrorHandling {
 - Gemini 图片生成不支持蒙版、部分图片（`partialImages`）、指定输出格式与压缩率、`size` / `quality` / `background`，也不支持 URL 输入图片；`google-genai` 2.3.0 的 `ImageConfig` 虽有 `outputMimeType` 等字段，本库按设计不映射。Gemini 不支持原生多张，由库内循环完成。
 - OpenAI Images API 编辑多张图片时，SDK 以同一个 multipart 字段上传图片列表，各图使用第一张图片的 MIME 类型。
 - 图片生成不使用配置中的 `native_options`，厂商原生参数请经请求的 `providerOptions` 传入。
+- Embeddings 不使用配置中的 `native_options`；Gemini 的 `usage.inputTokens` 固定为 `null`（Go SDK 不提供该字段，为保持四语言一致不映射）。
 - Claude Code 走 `claude -p` 子进程，不支持运行中审批回调，中断即结束子进程；本机 `claude -p --help` 没有 `--max-turns` 时，`max_turns` 选项报 `SDK_UNSUPPORTED_FEATURE`。Claude Code 不提供文件变更事件，不发出 `file_changed`。
 - Codex 没有成本数据，`AgentUsage.costUsd` 为 `null`。
 - Java 无法为子进程创建独立进程组，超时或取消时通过 `ProcessHandle.descendants()` 逐个结束子进程及其后代。

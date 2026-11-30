@@ -9,7 +9,7 @@ import java.util.Map;
 /**
  * 单个模型 Provider 实例的配置
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-11-30
  */
 public final class ProviderConfig {
 
@@ -37,11 +37,12 @@ public final class ProviderConfig {
 	private final String imageApi;
 	private final int imageConcurrency;
 	private final double imageTimeoutSeconds;
+	private final String defaultEmbeddingModel;
 
 	/**
 	 * imageTimeoutSeconds 未单独配置时由解析方传入 timeoutSeconds
 	 */
-	public ProviderConfig(String instanceName, String type, String api, boolean isEnabled, String apiKey, String baseUrl, String defaultModel, double timeoutSeconds, double connectTimeoutSeconds, int maxRetries, Map<String, Object> nativeOptions, String defaultImageModel, String imageApi, int imageConcurrency, double imageTimeoutSeconds) {
+	public ProviderConfig(String instanceName, String type, String api, boolean isEnabled, String apiKey, String baseUrl, String defaultModel, double timeoutSeconds, double connectTimeoutSeconds, int maxRetries, Map<String, Object> nativeOptions, String defaultImageModel, String imageApi, int imageConcurrency, double imageTimeoutSeconds, String defaultEmbeddingModel) {
 		this.instanceName = instanceName;
 		this.type = type;
 		this.api = api;
@@ -57,6 +58,7 @@ public final class ProviderConfig {
 		this.imageApi = imageApi;
 		this.imageConcurrency = imageConcurrency;
 		this.imageTimeoutSeconds = imageTimeoutSeconds;
+		this.defaultEmbeddingModel = defaultEmbeddingModel;
 	}
 
 	public String getInstanceName() {
@@ -122,8 +124,12 @@ public final class ProviderConfig {
 		return imageTimeoutSeconds;
 	}
 
+	public String getDefaultEmbeddingModel() {
+		return defaultEmbeddingModel;
+	}
+
 	@Override
 	public String toString() {
-		return "ProviderConfig{instanceName=" + instanceName + ", type=" + type + ", api=" + api + ", enabled=" + isEnabled + ", apiKey=" + SecretMasker.maskValue(apiKey) + ", baseUrl=" + baseUrl + ", defaultModel=" + defaultModel + ", timeoutSeconds=" + timeoutSeconds + ", maxRetries=" + maxRetries + ", defaultImageModel=" + defaultImageModel + ", imageApi=" + imageApi + ", imageConcurrency=" + imageConcurrency + "}";
+		return "ProviderConfig{instanceName=" + instanceName + ", type=" + type + ", api=" + api + ", enabled=" + isEnabled + ", apiKey=" + SecretMasker.maskValue(apiKey) + ", baseUrl=" + baseUrl + ", defaultModel=" + defaultModel + ", timeoutSeconds=" + timeoutSeconds + ", maxRetries=" + maxRetries + ", defaultImageModel=" + defaultImageModel + ", imageApi=" + imageApi + ", imageConcurrency=" + imageConcurrency + ", defaultEmbeddingModel=" + defaultEmbeddingModel + "}";
 	}
 }

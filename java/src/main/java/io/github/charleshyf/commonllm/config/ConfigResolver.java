@@ -14,14 +14,14 @@ import java.util.Set;
 /**
  * 按字段合并多个配置来源并补默认值、做校验
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-11-30
  */
 public final class ConfigResolver {
 
 	private static final Set<String> ROOT_KEYS = Set.of("common", "providers", "agents");
 	private static final Set<String> COMMON_KEYS = Set.of("timeout_seconds", "connect_timeout_seconds", "max_retries", "log_level");
 	private static final Set<String> LOG_LEVELS = Set.of("DEBUG", "INFO", "WARN", "ERROR");
-	private static final Set<String> PROVIDER_KEYS = Set.of("type", "api", "enabled", "api_key", "base_url", "default_model", "timeout_seconds", "max_retries", "native_options", "default_image_model", "image_api", "image_concurrency", "image_timeout_seconds");
+	private static final Set<String> PROVIDER_KEYS = Set.of("type", "api", "enabled", "api_key", "base_url", "default_model", "timeout_seconds", "max_retries", "native_options", "default_image_model", "image_api", "image_concurrency", "image_timeout_seconds", "default_embedding_model");
 	private static final Set<String> IMAGE_APIS = Set.of(ProviderConfig.IMAGE_API_IMAGES, ProviderConfig.IMAGE_API_RESPONSES);
 	private static final Set<String> PROVIDER_TYPES = Set.of(ProviderConfig.TYPE_OPENAI, ProviderConfig.TYPE_ANTHROPIC, ProviderConfig.TYPE_GEMINI);
 	private static final Set<String> OPENAI_APIS = Set.of(ProviderConfig.API_RESPONSES, ProviderConfig.API_CHAT_COMPLETIONS);
@@ -136,13 +136,14 @@ public final class ConfigResolver {
 
 		int imageConcurrency = (int) reader.readPositiveInteger(providerTree, "image_concurrency", fieldPath, ProviderConfig.DEFAULT_IMAGE_CONCURRENCY);
 		double imageTimeoutSeconds = reader.readPositiveNumber(providerTree, "image_timeout_seconds", fieldPath, timeoutSeconds);
+		String defaultEmbeddingModel = emptyToNull(reader.readString(providerTree, "default_embedding_model", fieldPath));
 
 		if (isEnabled && (apiKey == null || apiKey.isEmpty())) {
 			throw new CommonLlmException(ErrorInfo.builder(ErrorCategory.AUTH_MISSING, fieldPath + ".api_key 为空" + reader.describeMissing(fieldPath + ".api_key")).provider(instanceName).build());
 		}
 
 		SecretMasker.registerSecret(apiKey);
-		return new ProviderConfig(instanceName, type, api, isEnabled, emptyToNull(apiKey), baseUrl, defaultModel, timeoutSeconds, common.getConnectTimeoutSeconds(), maxRetries, nativeOptions, defaultImageModel, imageApi, imageConcurrency, imageTimeoutSeconds);
+		return new ProviderConfig(instanceName, type, api, isEnabled, emptyToNull(apiKey), baseUrl, defaultModel, timeoutSeconds, common.getConnectTimeoutSeconds(), maxRetries, nativeOptions, defaultImageModel, imageApi, imageConcurrency, imageTimeoutSeconds, defaultEmbeddingModel);
 	}
 
 	private static AgentConfig parseAgent(ConfigTreeReader reader, String name, Map<String, Object> agentTree, String fieldPath) {
