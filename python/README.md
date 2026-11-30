@@ -83,7 +83,7 @@ asyncio.run(main())
 
 ## 使用说明
 ### 文本生成
-`system` 消息会分别映射为 OpenAI `instructions`、Anthropic `system`、Gemini `systemInstruction`；`model` 缺省时取配置的 `default_model`。
+`system` 消息会分别映射为 OpenAI `instructions`、Anthropic `system`、Gemini `systemInstruction`，多个 system text 片段在 Anthropic `system` 中按顺序各为一个 text 块（`system` 一律为数组），在 Gemini `systemInstruction` 中各为一个 part，在 OpenAI Responses 中以 `\n\n` 连接为 `instructions` 字符串；Chat Completions 中每条 system 消息保留为一条 system 角色消息，content 为该消息全部 text 片段直接拼接的字符串；空字符串的 system text 片段一律跳过，跳过后没有非空文本时不发送对应字段，空字符串片段带 `cacheControl` 报 `CONFIG_INVALID`；`model` 缺省时取配置的 `default_model`。
 
 ```python
 from common_llm import CommonLlm, Message, ModelRequest, ModelResponse
@@ -299,7 +299,7 @@ async def summarize_pdf(llm: CommonLlm, pdf_path: Path) -> str:
 | OpenAI（Responses 与 Chat Completions）、Gemini | 任一片段或工具定义带 `cache_control` 时报 `SDK_UNSUPPORTED_FEATURE`，不发出请求；OpenAI 为自动前缀缓存，Gemini 显式缓存需先创建 `cachedContent` 资源 |
 
 - `type` 不是 `ephemeral`、`ttl` 不是 `5m` / `1h` 时报 `CONFIG_INVALID`，先于 Provider 能力检查；`ToolCallPart`、`ToolResultPart`、`ReasoningPart` 没有该字段，构造时报 `ValidationError`。
-- Anthropic 任一 system 文本片段带断点时，`system` 改为 text 块数组，每个 system 文本片段一个块，块之间不插入分隔符；都不带断点时 `system` 仍为拼接后的字符串。system 消息中带断点的图片报 `SDK_UNSUPPORTED_FEATURE`。
+- Anthropic `system` 一律为 text 块数组，每个 system 文本片段一个块，块之间不插入分隔符，带断点的片段对应块加 `cache_control`。system 消息中带断点的图片报 `SDK_UNSUPPORTED_FEATURE`。
 - 断点数量上限（4 个）、`1h` 断点须位于 `5m` 断点之前等厂商规则不在本地校验，由厂商返回错误；Anthropic 顶层自动缓存 `cache_control` 可经 `provider_options` 传入。缓存命中经 `usage.cached_input_tokens` 返回。
 
 ```python

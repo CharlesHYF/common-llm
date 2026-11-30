@@ -21,7 +21,6 @@ from common_llm.core.model_support import (
     ModelCallContext,
     ModelEventSequencer,
     build_model_response,
-    collect_text,
     compact_json,
     dump_sdk_object,
     has_reasoning_options,
@@ -344,25 +343,28 @@ def build_message_parts(message: Message, tool_names: dict[str, str], provider: 
     return parts
 
 
-def build_gemini_contents(messages: list[Message], provider: str) -> tuple[str | None, list[types.Content]]:
+def build_gemini_contents(messages: list[Message], provider: str) -> tuple[types.Content | None, list[types.Content]]:
     """
-    system 消息合并为 systemInstruction，assistant 映射为 model 角色，tool 结果映射为 functionResponse
+    每个非空 system text 片段映射为 systemInstruction 的一个 part，assistant 映射为 model 角色，tool 结果映射为 functionResponse
     """
     tool_names = find_tool_names(messages)
-    system_texts: list[str] = []
+    system_parts: list[types.Part] = []
     contents: list[types.Content] = []
     for message in messages:
         if message.role == "system":
-            system_texts.append(collect_text(message.content))
+            for part in message.content:
+                if isinstance(part, TextPart) and part.text != "":
+                    system_parts.append(types.Part(text=part.text))
+
             continue
 
         role = "model" if message.role == "assistant" else "user"
         contents.append(types.Content(role=role, parts=build_message_parts(message, tool_names, provider)))
 
-    if not system_texts:
+    if not system_parts:
         return None, contents
 
-    return "\n".join(system_texts), contents
+    return types.Content(parts=system_parts), contents
 
 
 def is_named_error(error: BaseException, names: tuple[str, ...]) -> bool:
@@ -421,7 +423,7 @@ class GeminiModelClient(BaseModelClient):
 
         return merged
 
-    def build_config(self, context: ModelCallContext, system_text: str | None) -> types.GenerateContentConfig:
+    def build_config(self, context: ModelCallContext, system_instruction: types.Content | None) -> types.GenerateContentConfig:
         """
         组装 GenerateContentConfig，单次超时与 extra_body 经 http_options 传入
         """
@@ -432,8 +434,8 @@ class GeminiModelClient(BaseModelClient):
                 extra_body=context.extra_body or None,
             ),
         )
-        if system_text is not None:
-            config.system_instruction = system_text
+        if system_instruction is not None:
+            config.system_instruction = system_instruction
 
         if request.temperature is not None:
             config.temperature = request.temperature
@@ -474,8 +476,8 @@ class GeminiModelClient(BaseModelClient):
         return config
 
     async def invoke_generate(self, context: ModelCallContext) -> ModelResponse:
-        system_text, contents = build_gemini_contents(context.request.messages, self.name)
-        response = await self._client.aio.models.generate_content(model=context.model, contents=contents, config=self.build_config(context, system_text))
+        system_instruction, contents = build_gemini_contents(context.request.messages, self.name)
+        response = await self._client.aio.models.generate_content(model=context.model, contents=contents, config=self.build_config(context, system_instruction))
         fragments, finish_reason = collect_response_parts(response, 0)
         content_parts = extract_content_parts(fragments)
         raw_response: dict[str, Any] | None = None
@@ -496,8 +498,8 @@ class GeminiModelClient(BaseModelClient):
         )
 
     async def invoke_stream(self, context: ModelCallContext, sequencer: ModelEventSequencer) -> AsyncGenerator[ModelEvent, None]:
-        system_text, contents = build_gemini_contents(context.request.messages, self.name)
-        chunks = await self._client.aio.models.generate_content_stream(model=context.model, contents=contents, config=self.build_config(context, system_text))
+        system_instruction, contents = build_gemini_contents(context.request.messages, self.name)
+        chunks = await self._client.aio.models.generate_content_stream(model=context.model, contents=contents, config=self.build_config(context, system_instruction))
         is_started = False
         model: str | None = None
         response_id: str | None = None

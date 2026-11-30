@@ -73,7 +73,11 @@ def build_chat_messages(messages: list[Message], provider: str) -> list[dict[str
     chat_messages: list[dict[str, Any]] = []
     for message in messages:
         if message.role == "system":
-            chat_messages.append({"role": "system", "content": collect_text(message.content)})
+            system_text = collect_text(message.content)
+            # 没有非空文本的 system 消息不发送
+            if system_text != "":
+                chat_messages.append({"role": "system", "content": system_text})
+
             continue
 
         if message.role == "user":

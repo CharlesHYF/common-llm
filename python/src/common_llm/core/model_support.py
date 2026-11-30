@@ -201,6 +201,10 @@ def validate_request_cache_control(request: ModelRequest, provider: str) -> None
             if isinstance(part, TextPart | ImagePart | FilePart):
                 validate_cache_control(part.cache_control, provider)
 
+            # 空文本的 system 片段会被跳过，不能承载缓存断点
+            if message.role == "system" and isinstance(part, TextPart) and part.text == "" and part.cache_control is not None:
+                raise build_error(ErrorCategory.CONFIG_INVALID, "空文本的 system 片段不能设置 cacheControl", provider=provider)
+
     for tool in request.tools or []:
         validate_cache_control(tool.cache_control, provider)
 

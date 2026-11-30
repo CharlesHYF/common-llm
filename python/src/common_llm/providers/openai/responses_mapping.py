@@ -11,7 +11,6 @@ from common_llm.core.model_support import (
     ModelCallContext,
     build_model_response,
     build_unsupported_reasoning_error,
-    collect_text,
     read_mapping,
 )
 from common_llm.core.types import (
@@ -158,7 +157,10 @@ def build_responses_input(messages: list[Message], provider: str) -> tuple[str |
     items: list[dict[str, Any]] = []
     for message in messages:
         if message.role == "system":
-            instructions.append(collect_text(message.content))
+            for part in message.content:
+                if isinstance(part, TextPart) and part.text != "":
+                    instructions.append(part.text)
+
             continue
 
         if message.role == "user":
@@ -180,7 +182,8 @@ def build_responses_input(messages: list[Message], provider: str) -> tuple[str |
     if not instructions:
         return None, items
 
-    return "\n".join(instructions), items
+    # instructions 只接受字符串，全部 system text 片段按顺序用空行连接
+    return "\n\n".join(instructions), items
 
 
 def build_responses_params(context: ModelCallContext, provider: str) -> dict[str, Any]:

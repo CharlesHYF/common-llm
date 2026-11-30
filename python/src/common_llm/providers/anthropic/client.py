@@ -21,7 +21,6 @@ from common_llm.core.model_support import (
     build_model_response,
     build_unsupported_file_error,
     build_unsupported_reasoning_error,
-    collect_text,
     compact_json,
     dump_sdk_object,
     merge_provider_options,
@@ -199,22 +198,19 @@ def build_system_blocks(system_parts: list[TextPart]) -> list[TextBlockParam]:
     return blocks
 
 
-def build_anthropic_messages(messages: list[Message], provider: str) -> tuple[str | list[TextBlockParam] | None, list[dict[str, Any]]]:
+def build_anthropic_messages(messages: list[Message], provider: str) -> tuple[list[TextBlockParam] | None, list[dict[str, Any]]]:
     """
-    system 消息合并为 system 参数，任一 system 文本带缓存断点时改为 text 块数组；tool 消息转为 user 角色的 tool_result 块
+    system 消息映射为 text 块数组形式的 system 参数，tool 消息转为 user 角色的 tool_result 块
     """
-    system_texts: list[str] = []
     system_parts: list[TextPart] = []
-    has_system_cache_control = False
     converted: list[dict[str, Any]] = []
     for message in messages:
         if message.role == "system":
-            system_texts.append(collect_text(message.content))
             for part in message.content:
                 if isinstance(part, TextPart):
-                    system_parts.append(part)
-                    if part.cache_control is not None:
-                        has_system_cache_control = True
+                    # 空文本不发送为 text 块
+                    if part.text != "":
+                        system_parts.append(part)
                 elif isinstance(part, ImagePart) and part.cache_control is not None:
                     raise build_error(ErrorCategory.SDK_UNSUPPORTED_FEATURE, f"provider {provider} 的 system 只接受 text 块，不支持带 cacheControl 的图片", provider=provider)
 
@@ -248,13 +244,10 @@ def build_anthropic_messages(messages: list[Message], provider: str) -> tuple[st
         role = "assistant" if message.role == "assistant" else "user"
         converted.append({"role": role, "content": blocks})
 
-    if not system_texts:
+    if not system_parts:
         return None, converted
 
-    if has_system_cache_control:
-        return build_system_blocks(system_parts), converted
-
-    return "\n".join(system_texts), converted
+    return build_system_blocks(system_parts), converted
 
 
 def map_thinking_block(block: dict[str, Any]) -> ReasoningPart:
