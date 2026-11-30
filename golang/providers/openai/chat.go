@@ -94,9 +94,16 @@ func buildChatParams(request *core.ModelRequest, model string, isStream bool) sd
 func buildChatMessages(message core.Message) []sdk.ChatCompletionMessageParamUnion {
 	switch message.Role {
 	case core.RoleSystem:
+		systemText := joinTextParts(message.Content)
+
+		// 没有非空文本的 system 消息不发送
+		if systemText == "" {
+			return nil
+		}
+
 		return []sdk.ChatCompletionMessageParamUnion{{
 			OfSystem: &sdk.ChatCompletionSystemMessageParam{
-				Content: sdk.ChatCompletionSystemMessageParamContentUnion{OfString: sdk.String(joinTextParts(message.Content))},
+				Content: sdk.ChatCompletionSystemMessageParamContentUnion{OfString: sdk.String(systemText)},
 			},
 		}}
 	case core.RoleUser:

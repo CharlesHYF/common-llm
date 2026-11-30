@@ -491,7 +491,7 @@ func buildContents(messages []core.Message, provider string) ([]*genai.Content, 
 		switch message.Role {
 		case core.RoleSystem:
 			for _, part := range message.Content {
-				if part.Type == core.PartText {
+				if part.Type == core.PartText && part.Text != "" {
 					systemParts = append(systemParts, &genai.Part{Text: part.Text})
 				}
 			}

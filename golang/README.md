@@ -99,7 +99,7 @@ go run .
 ## 使用说明
 以下片段假设已按快速开始创建了 `ctx` 与 `client`，并位于返回 `error` 的函数中。
 ### 文本生成
-`system` 消息分别映射为 OpenAI `instructions`、Anthropic `system`、Gemini `systemInstruction`：
+`system` 消息分别映射为 OpenAI `instructions`、Anthropic `system`、Gemini `systemInstruction`，多个 system text 片段在 Anthropic `system` 中按顺序各为一个 text 块（`system` 一律为数组），在 Gemini `systemInstruction` 中各为一个 part，在 OpenAI Responses 中以 `\n\n` 连接为 `instructions` 字符串；Chat Completions 中每条 system 消息保留为一条 system 角色消息，content 为该消息全部 text 片段直接拼接的字符串；空字符串的 system text 片段一律跳过，跳过后没有非空文本时不发送对应字段，空字符串片段带 `cacheControl` 报 `CONFIG_INVALID`：
 ```go
 temperature := 0.2
 maxOutputTokens := int64(512)
@@ -340,7 +340,7 @@ if err != nil {
 fmt.Println(response.Usage.CachedInputTokens)
 ```
 
-- Anthropic：同位置的 `text` / `image` / `document` 块或 `tools[]` 中的工具定义加 `cache_control`，不发送 beta 头。任一 system text 片段带断点时，`system` 按消息顺序与片段顺序每个 text 片段一个块，块之间不插入分隔符；否则保持原有的单块形式。system 消息中带断点的 image 片段报 `SDK_UNSUPPORTED_FEATURE`。
+- Anthropic：同位置的 `text` / `image` / `document` 块或 `tools[]` 中的工具定义加 `cache_control`，不发送 beta 头。`system` 一律按消息顺序与片段顺序每个 text 片段一个块，块之间不插入分隔符，带断点的片段对应块加 `cache_control`。system 消息中带断点的 image 片段报 `SDK_UNSUPPORTED_FEATURE`。
 - OpenAI（Responses 与 Chat Completions）与 Gemini：任一片段或工具定义带 `CacheControl` 时在发出请求前报 `SDK_UNSUPPORTED_FEATURE`，OpenAI 为自动前缀缓存，Gemini 显式缓存需要先创建 `cachedContent` 资源。
 - 校验：`Type` 不是 `ephemeral`、`TTL` 不是 `5m` / `1h`，或 tool_call、tool_result、reasoning 片段带 `CacheControl` 时报 `CONFIG_INVALID`。断点数量上限、`1h` 断点须在 `5m` 断点之前等厂商规则不在本地校验，由厂商返回错误。
 - 自动缓存的顶层 `cache_control` 可经 `ProviderOptions` 透传；缓存命中经 `Usage.CachedInputTokens` 返回。

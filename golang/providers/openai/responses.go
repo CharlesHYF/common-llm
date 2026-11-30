@@ -48,7 +48,11 @@ func buildResponsesParams(request *core.ModelRequest, model string) responses.Re
 	for _, message := range request.Messages {
 		switch message.Role {
 		case core.RoleSystem:
-			instructions = append(instructions, joinTextParts(message.Content))
+			for _, part := range message.Content {
+				if part.Type == core.PartText && part.Text != "" {
+					instructions = append(instructions, part.Text)
+				}
+			}
 		case core.RoleUser:
 			inputItems = append(inputItems, buildResponsesUserItem(message))
 		case core.RoleAssistant:
@@ -58,8 +62,9 @@ func buildResponsesParams(request *core.ModelRequest, model string) responses.Re
 		}
 	}
 
+	// instructions 只接受字符串，全部 system text 片段按顺序用空行连接
 	if len(instructions) > 0 {
-		params.Instructions = sdk.String(strings.Join(instructions, "\n"))
+		params.Instructions = sdk.String(strings.Join(instructions, "\n\n"))
 	}
 
 	params.Input = responses.ResponseNewParamsInputUnion{OfInputItemList: inputItems}

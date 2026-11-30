@@ -26,12 +26,8 @@ func buildParams(request *core.ModelRequest, model string, maxTokens int64) (sdk
 		MaxTokens: maxTokens,
 	}
 
-	systemTexts := []string{}
-
 	for _, message := range request.Messages {
 		switch message.Role {
-		case core.RoleSystem:
-			systemTexts = append(systemTexts, joinTextParts(message.Content))
 		case core.RoleUser:
 			params.Messages = append(params.Messages, sdk.MessageParam{
 				OfUser: &sdk.UserMessageParam{Content: buildUserBlocks(message.Content)},
@@ -52,10 +48,9 @@ func buildParams(request *core.ModelRequest, model string, maxTokens int64) (sdk
 		}
 	}
 
-	if hasSystemCacheControl(request.Messages) {
-		params.System = buildSystemBlocks(request.Messages)
-	} else if len(systemTexts) > 0 {
-		params.System = []sdk.TextBlockParam{{Text: strings.Join(systemTexts, "\n")}}
+	systemBlocks := buildSystemBlocks(request.Messages)
+	if len(systemBlocks) > 0 {
+		params.System = systemBlocks
 	}
 
 	for _, tool := range request.Tools {
@@ -79,24 +74,7 @@ func buildParams(request *core.ModelRequest, model string, maxTokens int64) (sdk
 	return params, nil
 }
 
-// hasSystemCacheControl 判断 system 消息的 text 片段中是否设置了缓存断点
-func hasSystemCacheControl(messages []core.Message) bool {
-	for _, message := range messages {
-		if message.Role != core.RoleSystem {
-			continue
-		}
-
-		for _, part := range message.Content {
-			if part.Type == core.PartText && part.CacheControl != nil {
-				return true
-			}
-		}
-	}
-
-	return false
-}
-
-// buildSystemBlocks 按消息顺序与片段顺序把每个 system text 片段映射为一个 text 块，块之间不插入分隔符
+// buildSystemBlocks 按消息顺序与片段顺序把每个非空 system text 片段映射为一个 text 块，块之间不插入分隔符
 func buildSystemBlocks(messages []core.Message) []sdk.TextBlockParam {
 	blocks := []sdk.TextBlockParam{}
 
@@ -106,7 +84,7 @@ func buildSystemBlocks(messages []core.Message) []sdk.TextBlockParam {
 		}
 
 		for _, part := range message.Content {
-			if part.Type != core.PartText {
+			if part.Type != core.PartText || part.Text == "" {
 				continue
 			}
 
@@ -416,17 +394,4 @@ func toStrings(value any) []string {
 	default:
 		return nil
 	}
-}
-
-// joinTextParts 按顺序拼接消息中的文本片段
-func joinTextParts(parts []core.ContentPart) string {
-	var builder strings.Builder
-
-	for _, part := range parts {
-		if part.Type == core.PartText {
-			builder.WriteString(part.Text)
-		}
-	}
-
-	return builder.String()
 }

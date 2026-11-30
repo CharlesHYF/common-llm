@@ -104,6 +104,11 @@ func validateMessage(message Message, messageIndex int, provider string) error {
 		if err := validatePartCacheControl(part, messageIndex, provider); err != nil {
 			return err
 		}
+
+		// 空文本的 system 片段会被跳过，不能承载缓存断点
+		if message.Role == RoleSystem && part.Type == PartText && part.Text == "" && part.CacheControl != nil {
+			return NewError(CategoryConfigInvalid, fmt.Sprintf("messages[%d] 的空文本 system 片段不能设置 cacheControl", messageIndex), provider)
+		}
 	}
 
 	return nil
