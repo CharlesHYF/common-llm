@@ -59,6 +59,27 @@ const (
 	ReasoningEffortHigh    ReasoningEffort = "high"
 )
 
+// CacheControlType 缓存断点类型，只允许 ephemeral，其他取值在公共校验中报 CONFIG_INVALID。
+type CacheControlType string
+
+const (
+	CacheControlEphemeral CacheControlType = "ephemeral"
+)
+
+// CacheTTL 缓存断点的存活时间，为空表示不发送，由厂商按 5m 处理。
+type CacheTTL string
+
+const (
+	CacheTTL5m CacheTTL = "5m"
+	CacheTTL1h CacheTTL = "1h"
+)
+
+// CacheControl 缓存断点，只有 Anthropic 映射为同位置块的 cache_control，OpenAI 与 Gemini 报 SDK_UNSUPPORTED_FEATURE。
+type CacheControl struct {
+	Type CacheControlType `json:"type"`
+	TTL  CacheTTL         `json:"ttl,omitempty"`
+}
+
 // FinishReason 统一的结束原因。
 type FinishReason string
 
@@ -130,25 +151,28 @@ type ContentPart struct {
 	FileID string
 	// Filename file 片段的文件名提示，只有 OpenAI 在 base64 来源时发送
 	Filename string
+	// CacheControl text、image、file 片段的缓存断点，nil 表示不设断点
+	CacheControl *CacheControl
 }
 
 // contentPartJSON 内容片段的序列化形态，可选字段为空时不输出
 type contentPartJSON struct {
-	Type       ContentPartType `json:"type"`
-	Text       *string         `json:"text,omitempty"`
-	URL        *string         `json:"url,omitempty"`
-	Base64     *string         `json:"base64,omitempty"`
-	MimeType   *string         `json:"mimeType,omitempty"`
-	FileID     *string         `json:"fileId,omitempty"`
-	Filename   *string         `json:"filename,omitempty"`
-	ID         *string         `json:"id,omitempty"`
-	Name       *string         `json:"name,omitempty"`
-	Arguments  *string         `json:"arguments,omitempty"`
-	ToolCallID *string         `json:"toolCallId,omitempty"`
-	Content    *string         `json:"content,omitempty"`
-	IsError    *bool           `json:"isError,omitempty"`
-	Signature  *string         `json:"signature,omitempty"`
-	Redacted   *bool           `json:"redacted,omitempty"`
+	Type         ContentPartType `json:"type"`
+	Text         *string         `json:"text,omitempty"`
+	URL          *string         `json:"url,omitempty"`
+	Base64       *string         `json:"base64,omitempty"`
+	MimeType     *string         `json:"mimeType,omitempty"`
+	FileID       *string         `json:"fileId,omitempty"`
+	Filename     *string         `json:"filename,omitempty"`
+	ID           *string         `json:"id,omitempty"`
+	Name         *string         `json:"name,omitempty"`
+	Arguments    *string         `json:"arguments,omitempty"`
+	ToolCallID   *string         `json:"toolCallId,omitempty"`
+	Content      *string         `json:"content,omitempty"`
+	IsError      *bool           `json:"isError,omitempty"`
+	Signature    *string         `json:"signature,omitempty"`
+	Redacted     *bool           `json:"redacted,omitempty"`
+	CacheControl *CacheControl   `json:"cacheControl,omitempty"`
 }
 
 // reasoningPartJSON reasoning 片段的序列化形态，五个键固定输出
@@ -177,16 +201,19 @@ func (p ContentPart) MarshalJSON() ([]byte, error) {
 	switch p.Type {
 	case PartText:
 		encoded.Text = StringPtr(p.Text)
+		encoded.CacheControl = p.CacheControl
 	case PartImage:
 		encoded.URL = NonEmptyStringPtr(p.URL)
 		encoded.Base64 = NonEmptyStringPtr(p.Base64)
 		encoded.MimeType = NonEmptyStringPtr(p.MimeType)
+		encoded.CacheControl = p.CacheControl
 	case PartFile:
 		encoded.MimeType = NonEmptyStringPtr(p.MimeType)
 		encoded.Base64 = NonEmptyStringPtr(p.Base64)
 		encoded.URL = NonEmptyStringPtr(p.URL)
 		encoded.FileID = NonEmptyStringPtr(p.FileID)
 		encoded.Filename = NonEmptyStringPtr(p.Filename)
+		encoded.CacheControl = p.CacheControl
 	case PartToolCall:
 		encoded.ID = StringPtr(p.ID)
 		encoded.Name = StringPtr(p.Name)
@@ -207,7 +234,11 @@ func (p *ContentPart) UnmarshalJSON(raw []byte) error {
 		return err
 	}
 
-	*p = ContentPart{Type: decoded.Type}
+	// 所有片段类型都保留 cacheControl，tool_call、tool_result、reasoning 片段出现时由公共校验报错
+	*p = ContentPart{
+		Type:         decoded.Type,
+		CacheControl: decoded.CacheControl,
+	}
 
 	if decoded.Type == PartReasoning {
 		p.ID = derefString(decoded.ID)
@@ -342,6 +373,8 @@ type ToolDefinition struct {
 	Name        string         `json:"name"`
 	Description string         `json:"description,omitempty"`
 	Parameters  map[string]any `json:"parameters"`
+	// CacheControl 工具定义的缓存断点，nil 表示不设断点
+	CacheControl *CacheControl `json:"cacheControl,omitempty"`
 }
 
 // ToolChoice 工具选择策略，Type 为 tool 时 Name 必填。

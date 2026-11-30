@@ -23,6 +23,7 @@ const (
 	FeatureVision           = "vision"
 	FeatureReasoning        = "reasoning"
 	FeatureFileInput        = "file_input"
+	FeaturePromptCaching    = "prompt_caching"
 )
 
 // Agent 能力名称

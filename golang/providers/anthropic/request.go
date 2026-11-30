@@ -52,7 +52,9 @@ func buildParams(request *core.ModelRequest, model string, maxTokens int64) (sdk
 		}
 	}
 
-	if len(systemTexts) > 0 {
+	if hasSystemCacheControl(request.Messages) {
+		params.System = buildSystemBlocks(request.Messages)
+	} else if len(systemTexts) > 0 {
 		params.System = []sdk.TextBlockParam{{Text: strings.Join(systemTexts, "\n")}}
 	}
 
@@ -75,6 +77,76 @@ func buildParams(request *core.ModelRequest, model string, maxTokens int64) (sdk
 	}
 
 	return params, nil
+}
+
+// hasSystemCacheControl 判断 system 消息的 text 片段中是否设置了缓存断点
+func hasSystemCacheControl(messages []core.Message) bool {
+	for _, message := range messages {
+		if message.Role != core.RoleSystem {
+			continue
+		}
+
+		for _, part := range message.Content {
+			if part.Type == core.PartText && part.CacheControl != nil {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+// buildSystemBlocks 按消息顺序与片段顺序把每个 system text 片段映射为一个 text 块，块之间不插入分隔符
+func buildSystemBlocks(messages []core.Message) []sdk.TextBlockParam {
+	blocks := []sdk.TextBlockParam{}
+
+	for _, message := range messages {
+		if message.Role != core.RoleSystem {
+			continue
+		}
+
+		for _, part := range message.Content {
+			if part.Type != core.PartText {
+				continue
+			}
+
+			blocks = append(blocks, sdk.TextBlockParam{
+				Text:         part.Text,
+				CacheControl: buildCacheControl(part.CacheControl),
+			})
+		}
+	}
+
+	return blocks
+}
+
+// validateSystemCacheControl system 只接受 text 块，带缓存断点的非 text 片段报 SDK_UNSUPPORTED_FEATURE
+func validateSystemCacheControl(messages []core.Message, provider string) error {
+	for _, message := range messages {
+		if message.Role != core.RoleSystem {
+			continue
+		}
+
+		for _, part := range message.Content {
+			if part.Type != core.PartText && part.CacheControl != nil {
+				return core.NewUnsupportedCacheControlError("Anthropic system 只接受 text 块，不支持 "+string(part.Type)+" 片段", provider)
+			}
+		}
+	}
+
+	return nil
+}
+
+// buildCacheControl 映射缓存断点，nil 返回零值使 SDK 不发送 cache_control，ttl 为空时不发送 ttl
+func buildCacheControl(cacheControl *core.CacheControl) sdk.CacheControlEphemeralParam {
+	if cacheControl == nil {
+		return sdk.CacheControlEphemeralParam{}
+	}
+
+	param := sdk.NewCacheControlEphemeralParam()
+	param.TTL = sdk.CacheControlEphemeralTTL(cacheControl.TTL)
+
+	return param
 }
 
 // applyReasoning 映射思考参数：none 关闭思考，low、medium、high 写入 output_config.effort，budgetTokens 开启固定预算思考
@@ -111,7 +183,7 @@ func buildUserBlocks(parts []core.ContentPart) []sdk.ContentBlockParamUnion {
 
 	for _, part := range parts {
 		if part.Type == core.PartText {
-			blocks = append(blocks, sdk.ContentBlockParamUnion{OfText: &sdk.TextBlockParam{Text: part.Text}})
+			blocks = append(blocks, buildTextBlock(part))
 			continue
 		}
 
@@ -134,10 +206,25 @@ func buildUserBlocks(parts []core.ContentPart) []sdk.ContentBlockParamUnion {
 			}
 		}
 
-		blocks = append(blocks, sdk.ContentBlockParamUnion{OfImage: &sdk.ImageBlockParam{Source: source}})
+		blocks = append(blocks, sdk.ContentBlockParamUnion{
+			OfImage: &sdk.ImageBlockParam{
+				Source:       source,
+				CacheControl: buildCacheControl(part.CacheControl),
+			},
+		})
 	}
 
 	return blocks
+}
+
+// buildTextBlock 映射 user 与 assistant 消息中的 text 块
+func buildTextBlock(part core.ContentPart) sdk.ContentBlockParamUnion {
+	return sdk.ContentBlockParamUnion{
+		OfText: &sdk.TextBlockParam{
+			Text:         part.Text,
+			CacheControl: buildCacheControl(part.CacheControl),
+		},
+	}
 }
 
 // buildDocumentBlock 映射 document 块，filename 不映射为 title；mimeType 已在预检中校验
@@ -152,7 +239,10 @@ func buildDocumentBlock(part core.ContentPart) *sdk.DocumentBlockParam {
 		source.OfFile = &sdk.FileDocumentSourceParam{FileID: part.FileID}
 	}
 
-	return &sdk.DocumentBlockParam{Source: source}
+	return &sdk.DocumentBlockParam{
+		Source:       source,
+		CacheControl: buildCacheControl(part.CacheControl),
+	}
 }
 
 // validateFileParts base64 与 url 来源只接受 application/pdf，fileId 来源另接受 text/plain
@@ -180,7 +270,7 @@ func buildAssistantBlocks(parts []core.ContentPart) ([]sdk.ContentBlockParamUnio
 
 	for _, part := range parts {
 		if part.Type == core.PartText {
-			blocks = append(blocks, sdk.ContentBlockParamUnion{OfText: &sdk.TextBlockParam{Text: part.Text}})
+			blocks = append(blocks, buildTextBlock(part))
 			continue
 		}
 
@@ -281,8 +371,9 @@ func buildTool(tool core.ToolDefinition) *sdk.ToolParam {
 	}
 
 	toolParam := &sdk.ToolParam{
-		Name:        tool.Name,
-		InputSchema: schema,
+		Name:         tool.Name,
+		InputSchema:  schema,
+		CacheControl: buildCacheControl(tool.CacheControl),
 	}
 
 	if tool.Description != "" {

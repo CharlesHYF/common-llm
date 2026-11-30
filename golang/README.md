@@ -13,7 +13,7 @@ common-llm for Go 把三家模型 API 与两个 Coding Agent 封装成统一的 
 它不是 HTTP 网关，不做自动模型路由、成本优化、Agent 编排或 RAG，也不绕过厂商的登录、沙箱与审批。
 
 ## 特性
-- 模型 API：OpenAI（Responses API 与 Chat Completions）、Anthropic（Messages API）、Gemini（generateContent），支持非流式、流式、工具调用、结构化输出、图片输入、文件输入、思考参数（reasoning）与厂商原生参数透传。
+- 模型 API：OpenAI（Responses API 与 Chat Completions）、Anthropic（Messages API）、Gemini（generateContent），支持非流式、流式、工具调用、结构化输出、图片输入、文件输入、思考参数（reasoning）、Anthropic 缓存断点（prompt caching）与厂商原生参数透传。
 - 图片生成：OpenAI（Images API 与 Responses API `image_generation` 工具两条路径，可配置）与 Gemini（`generateContent` 原生出图），支持文生图、图生图、蒙版、流式部分图片与多张生成。
 - 文本向量化：OpenAI（`embeddings`）与 Gemini（`batchEmbedContents`），支持多条输入、指定维度与 Gemini 的任务类型。
 - Coding Agent：Claude Code（`claude -p` stream-json）与 Codex（`codex app-server` JSON-RPC），支持 run、流式事件、resume、interrupt，Codex 支持审批处理器。
@@ -311,6 +311,39 @@ history = append(history, core.Message{Role: core.RoleAssistant, Content: respon
 - 流式：思考文本以 `reasoning_delta` 事件发出，签名与 `ID` 只出现在 `completed` 事件的 `Response` 中。
 - 用量：`Usage.ReasoningTokens` 取厂商推理 token 数，Anthropic 为 `output_tokens_details.thinking_tokens`。
 - 冲突键：`Reasoning` 已设置时，OpenAI Responses 的 `reasoning`、Chat Completions 的 `reasoning_effort`、Anthropic 的 `thinking`、Gemini 的 `generationConfig.thinkingConfig` 不能再出现在 `ProviderOptions` 中。Anthropic `ProviderOptions["output_config"]` 按子键合并：`effort`（请求设置了 `Reasoning.Effort` 时）与 `format`（请求设置了 `ResponseFormat` 时）由本库写入，重名报 `CONFIG_INVALID`，其余子键原样合并。
+
+### 缓存断点（prompt caching）
+text、image、file 片段与 `ToolDefinition` 可设置 `CacheControl`，表示 Anthropic 的缓存断点；`Type` 只允许 `core.CacheControlEphemeral`，`TTL` 可选 `core.CacheTTL5m` / `core.CacheTTL1h`，为空时不发送，由厂商按 `5m` 处理。只有 Anthropic 实例声明 `core.FeaturePromptCaching`，可先用 `Supports` 判断：
+```go
+cacheControl := &core.CacheControl{
+	Type: core.CacheControlEphemeral,
+	TTL:  core.CacheTTL1h,
+}
+documentPart := core.TextPart("以下是上海近十年的逐日气象记录，供后续问题引用。")
+documentPart.CacheControl = cacheControl
+
+response, err := client.Generate(ctx, &core.ModelRequest{
+	Provider: "anthropic",
+	Messages: []core.Message{{
+		Role: core.RoleUser,
+		Content: []core.ContentPart{
+			documentPart,
+
+			core.TextPart("今天适合户外跑步吗"),
+		},
+	}},
+})
+if err != nil {
+	return err
+}
+
+fmt.Println(response.Usage.CachedInputTokens)
+```
+
+- Anthropic：同位置的 `text` / `image` / `document` 块或 `tools[]` 中的工具定义加 `cache_control`，不发送 beta 头。任一 system text 片段带断点时，`system` 按消息顺序与片段顺序每个 text 片段一个块，块之间不插入分隔符；否则保持原有的单块形式。system 消息中带断点的 image 片段报 `SDK_UNSUPPORTED_FEATURE`。
+- OpenAI（Responses 与 Chat Completions）与 Gemini：任一片段或工具定义带 `CacheControl` 时在发出请求前报 `SDK_UNSUPPORTED_FEATURE`，OpenAI 为自动前缀缓存，Gemini 显式缓存需要先创建 `cachedContent` 资源。
+- 校验：`Type` 不是 `ephemeral`、`TTL` 不是 `5m` / `1h`，或 tool_call、tool_result、reasoning 片段带 `CacheControl` 时报 `CONFIG_INVALID`。断点数量上限、`1h` 断点须在 `5m` 断点之前等厂商规则不在本地校验，由厂商返回错误。
+- 自动缓存的顶层 `cache_control` 可经 `ProviderOptions` 透传；缓存命中经 `Usage.CachedInputTokens` 返回。
 
 ### 厂商原生参数
 配置中的 `native_options` 与请求的 `ProviderOptions` 合并（请求级优先）后，经 SDK 官方 extra body 机制写入请求体：OpenAI 与 Anthropic 为 `option.WithJSONSet`，Gemini 为 `HTTPOptions.ExtraBody`。键名与适配器已映射的字段（如 `model`、`messages`、`tools`）重名时报 `CONFIG_INVALID`；下例的 `reasoning` 只在请求未设置 `Reasoning` 时允许：
@@ -845,6 +878,7 @@ if errors.As(err, &commonErr) {
 - Gemini Go SDK 的用量字段是带 `omitempty` 的整数，无法区分 0 与缺失：`cachedInputTokens`、`reasoningTokens` 为 0 时返回 `nil`。
 - openai-go 的 Chat Completions 类型没有 `reasoning_content` 字段：响应与流式增量从 SDK 的 `ExtraFields` 读取，回传时经 `SetExtraFields` 写入 assistant 消息；官方 OpenAI 端点不返回该字段，只有 DeepSeek 等兼容端点返回。
 - 文件片段的来源用空字符串表示缺省：`Base64`、`URL`、`FileID` 中为空字符串的字段视为未提供，因此 "选中的来源为空字符串" 与 "未提供来源" 都报 `CONFIG_INVALID`。Gemini Go SDK 的 `inlineData.data` 为 bytes，`Base64` 先解码再由 SDK 编码，不是合法 base64 时报 `CONFIG_INVALID`。
+- `CacheControl.TTL` 用空字符串表示缺省，因此显式传入空字符串与不传 `ttl` 等价，都不发送 `ttl`。
 - genai 的 `Part.Text` 带 `omitempty`：回传只携带签名的 Gemini 片段时，经 `HTTPOptions.ExtrasRequestProvider` 在请求体中补上 `"text": ""`。
 - Gemini 没有请求 ID，`RequestID` 为 `nil`；`IncludeRawResponse` 返回的是 SDK 响应结构重新序列化的 JSON，不是原始响应体。
 - Gemini 图片生成不支持蒙版、部分图片、`Size`、`Quality`、`OutputFormat`、`OutputCompression`、`Background` 与 URL 输入图片，也不支持原生多张（库内循环）；只提供 `AspectRatio` 与 `ImageSize`。OpenAI 两条路径不支持 `AspectRatio` 与 `ImageSize`；Images 路径不支持 URL 输入图片。

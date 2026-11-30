@@ -182,6 +182,10 @@ func (c *Client) prepare(request *core.ModelRequest) (*preparedRequest, error) {
 		return nil, err
 	}
 
+	if core.HasCacheControl(request) {
+		return nil, core.NewUnsupportedCacheControlError("OpenAI 只提供自动前缀缓存，没有断点参数", c.config.Name)
+	}
+
 	if err := c.validateReasoningSupport(request.Reasoning); err != nil {
 		return nil, err
 	}

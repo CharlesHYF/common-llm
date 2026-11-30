@@ -50,6 +50,7 @@ var capabilityFeatures = []string{
 	core.FeatureVision,
 	core.FeatureReasoning,
 	core.FeatureFileInput,
+	core.FeaturePromptCaching,
 }
 
 // Options 创建适配器所需参数。
@@ -398,6 +399,10 @@ func (c *Client) prepare(request *core.ModelRequest, traceID string) (*preparedR
 
 	if request.Reasoning != nil && request.Reasoning.Effort == core.ReasoningEffortMinimal {
 		return nil, core.NewUnsupportedReasoningError("effort=minimal", c.config.Name)
+	}
+
+	if err := validateSystemCacheControl(request.Messages, c.config.Name); err != nil {
+		return nil, err
 	}
 
 	if err := validateFileParts(request.Messages, c.config.Name); err != nil {

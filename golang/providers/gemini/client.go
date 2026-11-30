@@ -354,6 +354,10 @@ func (c *Client) prepare(ctx context.Context, request *core.ModelRequest, traceI
 		return nil, err
 	}
 
+	if core.HasCacheControl(request) {
+		return nil, core.NewUnsupportedCacheControlError("Gemini 显式缓存需要先创建 cachedContent 资源，本库不管理缓存资源", c.config.Name)
+	}
+
 	extraOptions := core.MergeProviderOptions(c.config.NativeOptions, request.ProviderOptions)
 	conflicts := core.FindConflictingKeys(extraOptions, mappedTopLevelKeys)
 	generationKeys := slices.Clone(mappedGenerationKeys)

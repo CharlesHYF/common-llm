@@ -26,9 +26,13 @@ func ValidateModelRequest(request *ModelRequest, provider string) error {
 		}
 	}
 
-	for _, tool := range request.Tools {
+	for toolIndex, tool := range request.Tools {
 		if strings.TrimSpace(tool.Name) == "" {
 			return NewError(CategoryConfigInvalid, "tools 中存在空的 name", provider)
+		}
+
+		if err := validateCacheControl(tool.CacheControl, fmt.Sprintf("tools[%d]", toolIndex), provider); err != nil {
+			return err
 		}
 	}
 
@@ -96,9 +100,66 @@ func validateMessage(message Message, messageIndex int, provider string) error {
 		if err := validateContentPart(message.Role, part, messageIndex, provider); err != nil {
 			return err
 		}
+
+		if err := validatePartCacheControl(part, messageIndex, provider); err != nil {
+			return err
+		}
 	}
 
 	return nil
+}
+
+// validatePartCacheControl 只有 text、image、file 片段定义 cacheControl，其余片段出现时报 CONFIG_INVALID
+func validatePartCacheControl(part ContentPart, messageIndex int, provider string) error {
+	location := fmt.Sprintf("messages[%d] 的 %s 片段", messageIndex, part.Type)
+
+	switch part.Type {
+	case PartText, PartImage, PartFile:
+		return validateCacheControl(part.CacheControl, location, provider)
+	default:
+		if part.CacheControl != nil {
+			return NewError(CategoryConfigInvalid, location+"不支持 cacheControl", provider)
+		}
+
+		return nil
+	}
+}
+
+// validateCacheControl 校验缓存断点的 type 与 ttl，nil 表示不设断点
+func validateCacheControl(cacheControl *CacheControl, location string, provider string) error {
+	if cacheControl == nil {
+		return nil
+	}
+
+	if cacheControl.Type != CacheControlEphemeral {
+		return NewError(CategoryConfigInvalid, location+"的 cacheControl.type 取值非法："+string(cacheControl.Type), provider)
+	}
+
+	switch cacheControl.TTL {
+	case "", CacheTTL5m, CacheTTL1h:
+		return nil
+	default:
+		return NewError(CategoryConfigInvalid, location+"的 cacheControl.ttl 取值非法："+string(cacheControl.TTL), provider)
+	}
+}
+
+// HasCacheControl 判断请求的内容片段或工具定义中是否设置了缓存断点。
+func HasCacheControl(request *ModelRequest) bool {
+	for _, message := range request.Messages {
+		for _, part := range message.Content {
+			if part.CacheControl != nil {
+				return true
+			}
+		}
+	}
+
+	for _, tool := range request.Tools {
+		if tool.CacheControl != nil {
+			return true
+		}
+	}
+
+	return false
 }
 
 // validateContentPart 校验片段类型与所在消息角色是否匹配
@@ -243,6 +304,11 @@ func NewUnsupportedReasoningError(field string, provider string) *Error {
 // NewUnsupportedFileError 组装 Provider 不支持某种文件来源或 mimeType 的错误。
 func NewUnsupportedFileError(detail string, provider string) *Error {
 	return NewError(CategorySDKUnsupportedFeature, "当前 Provider 不支持该文件输入："+detail, provider)
+}
+
+// NewUnsupportedCacheControlError 组装 Provider 不支持缓存断点的错误。
+func NewUnsupportedCacheControlError(detail string, provider string) *Error {
+	return NewError(CategorySDKUnsupportedFeature, "当前 Provider 不支持 cacheControl："+detail, provider)
 }
 
 // FirstNonEmpty 返回第一个非空字符串。
