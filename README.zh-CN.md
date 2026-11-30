@@ -15,6 +15,10 @@ common-llm 把 OpenAI、Anthropic、Google Gemini 三家模型 API，以及 Clau
 
 ## 特性
 - **统一的模型调用**：`generate` 与 `stream` 覆盖文本生成、流式输出、工具调用、结构化输出（JSON Schema）与图片输入。
+- **思考（reasoning）**：`reasoning` 设置思考强度、思考预算以及是否返回思考内容；思考片段（含厂商签名）按原顺序返回，可原样回传用于多轮工具调用，流式输出 `reasoning_delta` 事件。
+- **文件输入**：`file` 内容片段以 base64、URL 或厂商文件 ID 发送 PDF 等文件；厂商不支持的来源或类型明确报错，不在本地转换。
+- **Embeddings**：`embed` 调用 OpenAI 与 Gemini 生成向量，可选 `dimensions` 与 `taskType`，结果按输入顺序返回。
+- **Prompt caching**：`cacheControl` 在 Anthropic 的文本、图片、文件、工具调用、工具结果片段与工具定义上设置缓存断点，其他 Provider 明确报不支持。
 - **图片生成**：`generateImage` 与 `streamImage` 覆盖 OpenAI（Images API 或 Responses `image_generation` 工具，由 `image_api` 切换）与 Gemini（原生出图）的文生图、图生图，厂商支持时提供蒙版、部分图片与多张输出。
 - **官方 SDK 优先**：三家模型 API 全部经官方 SDK 调用；OpenAI 同时支持 Responses API 与 Chat Completions，可接入 OpenAI 兼容端点。
 - **Coding Agent**：Claude Code 与 Codex 统一提供 `run`、`runStream`、`resume`、`interrupt` 与能力查询，事件统一为 `started`、`message`、`tool_started`、`tool_completed`、`file_changed`、`approval_requested`、`usage`、`completed` 等类型。
@@ -46,6 +50,9 @@ flowchart LR
 | Anthropic（Messages） | `anthropic-java` | `anthropic-sdk-go/v2` | `anthropic` | `@anthropic-ai/sdk` |
 | Gemini | `google-genai` | `google.golang.org/genai` | `google-genai` | `@google/genai` |
 | 图片生成（OpenAI / Gemini） | 官方 SDK | 官方 SDK | 官方 SDK | 官方 SDK |
+| 思考与文件输入（OpenAI / Anthropic / Gemini） | 官方 SDK | 官方 SDK | 官方 SDK | 官方 SDK |
+| Embeddings（OpenAI / Gemini） | 官方 SDK | 官方 SDK | 官方 SDK | 官方 SDK |
+| Prompt caching（Anthropic） | 官方 SDK | 官方 SDK | 官方 SDK | 官方 SDK |
 | Claude Code | `claude -p` 子进程 | `claude -p` 子进程 | `claude-agent-sdk` | `@anthropic-ai/claude-agent-sdk` |
 | Codex | `codex app-server` JSON-RPC | `codex app-server` JSON-RPC | `openai-codex` | `@openai/codex-sdk` |
 

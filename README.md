@@ -15,6 +15,10 @@ It is a library, not an HTTP gateway or an agent orchestration framework: caller
 
 ## Features
 - **Unified model calls**: `generate` and `stream` cover text generation, streaming, tool calling, structured output (JSON Schema) and image input.
+- **Reasoning**: `reasoning` sets effort, thinking budget and whether thinking content is returned; reasoning parts (with vendor signatures) are returned in order and can be sent back verbatim for multi-turn tool use, with `reasoning_delta` stream events.
+- **File input**: `file` content parts send PDFs and other files as base64, URL or vendor file ID; unsupported sources or types fail with an explicit error instead of being converted locally.
+- **Embeddings**: `embed` returns vectors from OpenAI and Gemini with optional `dimensions` and `taskType`, in input order.
+- **Prompt caching**: `cacheControl` marks Anthropic cache breakpoints on text, image, file, tool call and tool result parts and on tool definitions; other providers reject it explicitly.
 - **Image generation**: `generateImage` and `streamImage` cover text-to-image and image-to-image for OpenAI (Images API or the Responses `image_generation` tool, selected by `image_api`) and Gemini (native image output), with masks, partial images and multiple images where the vendor supports them.
 - **Official SDKs first**: all three model APIs are called through their official SDKs. OpenAI supports both the Responses API and Chat Completions, so OpenAI-compatible endpoints work too.
 - **Coding agents**: Claude Code and Codex share `run`, `runStream`, `resume`, `interrupt` and capability queries, with normalized events such as `started`, `message`, `tool_started`, `tool_completed`, `file_changed`, `approval_requested`, `usage` and `completed`.
@@ -46,6 +50,9 @@ flowchart LR
 | Anthropic (Messages) | `anthropic-java` | `anthropic-sdk-go/v2` | `anthropic` | `@anthropic-ai/sdk` |
 | Gemini | `google-genai` | `google.golang.org/genai` | `google-genai` | `@google/genai` |
 | Image generation (OpenAI / Gemini) | official SDK | official SDK | official SDK | official SDK |
+| Reasoning / file input (OpenAI / Anthropic / Gemini) | official SDK | official SDK | official SDK | official SDK |
+| Embeddings (OpenAI / Gemini) | official SDK | official SDK | official SDK | official SDK |
+| Prompt caching (Anthropic) | official SDK | official SDK | official SDK | official SDK |
 | Claude Code | `claude -p` subprocess | `claude -p` subprocess | `claude-agent-sdk` | `@anthropic-ai/claude-agent-sdk` |
 | Codex | `codex app-server` JSON-RPC | `codex app-server` JSON-RPC | `openai-codex` | `@openai/codex-sdk` |
 
