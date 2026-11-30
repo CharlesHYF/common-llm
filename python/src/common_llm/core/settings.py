@@ -2,7 +2,7 @@
 """
 Provider 与 Agent 适配层使用的运行参数，由配置模块转换得到
 创建日期：2026-11-16
-修改日期：2026-11-16
+修改日期：2026-11-30
 """
 from dataclasses import dataclass, field
 from typing import Any, Final
@@ -45,6 +45,7 @@ class ProviderSettings:
     image_api: str = DEFAULT_IMAGE_API
     image_concurrency: int = DEFAULT_IMAGE_CONCURRENCY
     image_timeout_seconds: float | None = None
+    default_embedding_model: str | None = None
 
     def __repr__(self) -> str:
         masked_key = MASK_TEXT if self.api_key else None

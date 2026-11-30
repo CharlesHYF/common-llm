@@ -2,7 +2,7 @@
 """
 配置加载：读取 YAML / JSON 文件、解析环境变量引用、按字段合并多个来源并校验
 创建日期：2026-11-16
-修改日期：2026-11-16
+修改日期：2026-11-30
 """
 import json
 import os
@@ -354,6 +354,7 @@ def build_provider_settings(config: CommonLlmConfig, name: str) -> ProviderSetti
         image_api=provider.image_api,
         image_concurrency=provider.image_concurrency,
         image_timeout_seconds=provider.image_timeout_seconds,
+        default_embedding_model=provider.default_embedding_model,
     )
 
 

@@ -724,3 +724,52 @@ class ImageErrorEvent(ImageEvent):
 
     type: Literal["error"] = "error"
     error: ErrorInfo
+
+
+FEATURE_EMBEDDINGS = "embeddings"
+EmbeddingTaskType = Literal["retrieval_query", "retrieval_document", "semantic_similarity", "classification", "clustering"]
+
+
+class EmbeddingRequest(ContractModel):
+    """
+    统一的 embedding 请求，inputs 每条文本对应一个向量
+    """
+
+    provider: str
+    model: str | None = None
+    inputs: list[str] | None = None
+    dimensions: int | None = None
+    task_type: EmbeddingTaskType | None = None
+    provider_options: dict[str, Any] | None = None
+    timeout_seconds: float | None = None
+    trace_id: str | None = None
+
+
+class Embedding(ContractModel):
+    """
+    单条输入的向量，index 为该输入在 inputs 中的下标
+    """
+
+    index: int
+    vector: list[float]
+
+
+class EmbeddingUsage(ContractModel):
+    """
+    embedding 用量，厂商未返回时 input_tokens 为 None
+    """
+
+    input_tokens: int | None = None
+
+
+class EmbeddingResponse(ContractModel):
+    """
+    统一的 embedding 响应，embeddings 按 inputs 顺序排列
+    """
+
+    provider: str
+    model: str
+    embeddings: list[Embedding]
+    usage: EmbeddingUsage
+    trace_id: str
+    request_id: str | None = None

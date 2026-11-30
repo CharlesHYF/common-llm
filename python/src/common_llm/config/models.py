@@ -2,7 +2,7 @@
 """
 配置文件结构与字段默认值
 创建日期：2026-11-16
-修改日期：2026-11-16
+修改日期：2026-11-30
 """
 from typing import Any, Literal
 
@@ -78,6 +78,7 @@ class ProviderConfig(ConfigSection):
     image_api: Literal["images", "responses"] = DEFAULT_IMAGE_API
     image_concurrency: int = Field(default=DEFAULT_IMAGE_CONCURRENCY, ge=1)
     image_timeout_seconds: float | None = Field(default=None, gt=0)
+    default_embedding_model: str | None = None
 
 
 class AgentConfig(ConfigSection):

@@ -2,7 +2,7 @@
 """
 CommonLlm 门面：按配置装配模型客户端与 Agent 客户端，并按请求路由
 创建日期：2026-11-16
-修改日期：2026-11-16
+修改日期：2026-11-30
 """
 import asyncio
 import contextlib
@@ -14,6 +14,7 @@ from common_llm.agents.codex.client import CodexAgentClient
 from common_llm.config.loader import ConfigProvider, ConfigResolver, build_agent_settings, build_provider_settings
 from common_llm.config.models import CommonLlmConfig
 from common_llm.core.agent_client import AgentClient, BaseAgentClient
+from common_llm.core.embedding_client import BaseEmbeddingClient, EmbeddingClient
 from common_llm.core.errors import CommonLlmError, ErrorCategory, build_error, build_error_info
 from common_llm.core.ids import IdFactory, resolve_trace_id
 from common_llm.core.image_client import BaseImageClient, ImageClient, ImageEventSequencer
@@ -21,7 +22,10 @@ from common_llm.core.model_client import BaseModelClient, ModelClient
 from common_llm.core.model_support import ModelEventSequencer
 from common_llm.core.settings import ProviderSettings
 from common_llm.core.types import (
+    FEATURE_EMBEDDINGS,
     AgentCapability,
+    EmbeddingRequest,
+    EmbeddingResponse,
     ImageEvent,
     ImageRequest,
     ImageResponse,
@@ -34,8 +38,10 @@ from common_llm.core.types import (
 from common_llm.observability.logging import apply_log_level
 from common_llm.providers.anthropic.client import AnthropicModelClient
 from common_llm.providers.gemini.client import GeminiModelClient
+from common_llm.providers.gemini.embeddings import GeminiEmbeddingClient
 from common_llm.providers.gemini.images import GeminiImageClient
 from common_llm.providers.openai.client import create_openai_client
+from common_llm.providers.openai.embeddings import OpenAiEmbeddingClient
 from common_llm.providers.openai.images import OpenAiImagesClient, OpenAiResponsesImageClient
 
 
@@ -57,7 +63,7 @@ class CommonLlm:
         self._trace_id_factory = trace_id_factory
         self._config = config
         self._retire_tasks: set[asyncio.Task[None]] = set()
-        self._models, self._images, self._agents = self.build_clients(config)
+        self._models, self._images, self._embeddings, self._agents = self.build_clients(config)
         apply_log_level(config.common.log_level)
 
     @classmethod
@@ -80,12 +86,16 @@ class CommonLlm:
     def config(self) -> CommonLlmConfig:
         return self._config
 
-    def build_clients(self, config: CommonLlmConfig) -> tuple[dict[str, ModelClient], dict[str, ImageClient], dict[str, AgentClient]]:
+    def build_clients(
+        self,
+        config: CommonLlmConfig,
+    ) -> tuple[dict[str, ModelClient], dict[str, ImageClient], dict[str, EmbeddingClient], dict[str, AgentClient]]:
         """
-        为已启用的 Provider 与 Agent 创建客户端，图片客户端复用同名模型客户端的 SDK 客户端
+        为已启用的 Provider 与 Agent 创建客户端，图片与 embedding 客户端复用同名模型客户端的 SDK 客户端
         """
         models: dict[str, ModelClient] = {}
         images: dict[str, ImageClient] = {}
+        embeddings: dict[str, EmbeddingClient] = {}
         for name, provider in config.providers.items():
             if not provider.enabled:
                 continue
@@ -104,6 +114,10 @@ class CommonLlm:
             if image_client is not None:
                 images[name] = image_client
 
+            embedding_client = self.build_embedding_client(settings, model_client)
+            if embedding_client is not None:
+                embeddings[name] = embedding_client
+
         agents: dict[str, AgentClient] = {}
         for agent_name, agent in config.agents.items():
             if not agent.enabled:
@@ -115,7 +129,7 @@ class CommonLlm:
             else:
                 agents[agent_name] = CodexAgentClient(agent_settings, run_id_factory=self._run_id_factory, trace_id_factory=self._trace_id_factory)
 
-        return models, images, agents
+        return models, images, embeddings, agents
 
     def build_image_client(self, settings: ProviderSettings, model_client: BaseModelClient) -> BaseImageClient | None:
         """
@@ -129,6 +143,18 @@ class CommonLlm:
 
         if settings.provider_type == "gemini":
             return GeminiImageClient(settings, model_client, self._trace_id_factory)
+
+        return None
+
+    def build_embedding_client(self, settings: ProviderSettings, model_client: BaseModelClient) -> BaseEmbeddingClient | None:
+        """
+        OpenAI 不区分 api 都调用 embeddings.create，Gemini 调用 embed_content，Anthropic 不支持 embedding
+        """
+        if settings.provider_type == "openai":
+            return OpenAiEmbeddingClient(settings, model_client, self._trace_id_factory)
+
+        if settings.provider_type == "gemini":
+            return GeminiEmbeddingClient(settings, model_client, self._trace_id_factory)
 
         return None
 
@@ -152,6 +178,19 @@ class CommonLlm:
 
         if provider in self._models:
             raise build_error(ErrorCategory.SDK_UNSUPPORTED_FEATURE, f"provider {provider} 不支持图片生成", provider=provider)
+
+        raise build_error(ErrorCategory.CONFIG_INVALID, f"provider {provider} 未配置或未启用", provider=provider)
+
+    def embedding(self, provider: str) -> EmbeddingClient:
+        """
+        获取 EmbeddingClient，Provider 不支持 embedding 时报 SDK_UNSUPPORTED_FEATURE，未启用或未配置时报 CONFIG_INVALID
+        """
+        client = self._embeddings.get(provider)
+        if client is not None:
+            return client
+
+        if provider in self._models:
+            raise build_error(ErrorCategory.SDK_UNSUPPORTED_FEATURE, f"provider {provider} 不支持 embedding", provider=provider)
 
         raise build_error(ErrorCategory.CONFIG_INVALID, f"provider {provider} 未配置或未启用", provider=provider)
 
@@ -206,9 +245,15 @@ class CommonLlm:
         async for event in client.stream(request):
             yield event
 
+    async def embed(self, request: EmbeddingRequest) -> EmbeddingResponse:
+        """
+        按 request.provider 路由到对应 EmbeddingClient 计算向量，失败时抛出 CommonLlmError
+        """
+        return await self.embedding(request.provider).embed(request)
+
     def list_providers(self) -> list[ProviderCapability]:
         """
-        返回已启用 Provider 的能力，包含模型调用与图片生成两部分
+        返回已启用 Provider 的能力，包含模型调用、图片生成与 embedding 三部分
         """
         capabilities: list[ProviderCapability] = []
         for name, client in self._models.items():
@@ -217,6 +262,9 @@ class CommonLlm:
             if image_client is not None:
                 for feature in image_client.capability().features:
                     capability.features.append(feature)
+
+            if name in self._embeddings:
+                capability.features.append(FEATURE_EMBEDDINGS)
 
             capabilities.append(capability)
 
@@ -242,20 +290,28 @@ class CommonLlm:
             info = build_error_info(ErrorCategory.CONFIG_INVALID, f"配置刷新失败，继续使用旧配置：{error.info.message}")
             raise CommonLlmError(info) from error
 
-        new_models, new_images, new_agents = self.build_clients(new_config)
+        new_models, new_images, new_embeddings, new_agents = self.build_clients(new_config)
         old_models = self._models
         old_images = self._images
+        old_embeddings = self._embeddings
         old_agents = self._agents
         self._config = new_config
         self._models = new_models
         self._images = new_images
+        self._embeddings = new_embeddings
         self._agents = new_agents
         apply_log_level(new_config.common.log_level)
-        retire_task = asyncio.create_task(self.retire_clients(old_models, old_images, old_agents))
+        retire_task = asyncio.create_task(self.retire_clients(old_models, old_images, old_embeddings, old_agents))
         self._retire_tasks.add(retire_task)
         retire_task.add_done_callback(self._retire_tasks.discard)
 
-    async def retire_clients(self, models: dict[str, ModelClient], images: dict[str, ImageClient], agents: dict[str, AgentClient]) -> None:
+    async def retire_clients(
+        self,
+        models: dict[str, ModelClient],
+        images: dict[str, ImageClient],
+        embeddings: dict[str, EmbeddingClient],
+        agents: dict[str, AgentClient],
+    ) -> None:
         """
         等待旧客户端上进行中的请求与 run 结束后关闭
         """
@@ -267,6 +323,9 @@ class CommonLlm:
 
         for image_client in images.values():
             await image_client.close()
+
+        for embedding_client in embeddings.values():
+            await embedding_client.close()
 
         for model_client in models.values():
             await model_client.close()
@@ -284,6 +343,9 @@ class CommonLlm:
 
         for image_client in self._images.values():
             await image_client.close()
+
+        for embedding_client in self._embeddings.values():
+            await embedding_client.close()
 
         for model_client in self._models.values():
             await model_client.close()

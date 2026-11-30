@@ -1,5 +1,5 @@
 <h1 align="center">common-llm for Python</h1>
-<p align="center">用同一套 async 接口调用 OpenAI、Anthropic、Gemini 模型 API、图片生成与 Claude Code、Codex 两个 Coding Agent</p>
+<p align="center">用同一套 async 接口调用 OpenAI、Anthropic、Gemini 模型 API、图片生成、Embeddings 与 Claude Code、Codex 两个 Coding Agent</p>
 
 <div align="center">
 
@@ -8,11 +8,12 @@
 </div>
 
 ## 介绍
-common-llm 是一个可直接复制进项目的 Python 库，把三家模型 API、OpenAI 与 Gemini 图片生成和两个 Coding Agent 的调用、流式事件、错误与配置统一成同一套契约，底层全部经由各厂商官方 SDK 调用。它解决的是每个项目重复封装 SDK、CLI、凭证与错误处理的问题。它不是 HTTP 网关，不做自动模型路由、成本优化或 Agent 编排，调用方始终显式指定 Provider 与模型。
+common-llm 是一个可直接复制进项目的 Python 库，把三家模型 API、OpenAI 与 Gemini 图片生成、Embeddings 和两个 Coding Agent 的调用、流式事件、错误与配置统一成同一套契约，底层全部经由各厂商官方 SDK 调用。它解决的是每个项目重复封装 SDK、CLI、凭证与错误处理的问题。它不是 HTTP 网关，不做自动模型路由、成本优化或 Agent 编排，调用方始终显式指定 Provider 与模型。
 
 ## 特性
 - 模型 API：OpenAI（Responses 与 Chat Completions）、Anthropic Messages、Gemini generateContent；支持非流式与流式生成、工具调用、结构化输出、图片输入、文件输入、思考（reasoning）参数与思考内容回传，厂商原生参数经 SDK 的 extra body 机制透传。
 - 图片生成：OpenAI（Images API 或 Responses `image_generation` 工具，可配置）与 Gemini（generateContent 原生出图）；支持文生图、图生图、蒙版、流式部分图片与多张生成，路径不支持原生多张时按配置并发库内循环。
+- Embeddings：OpenAI（`embeddings.create`）与 Gemini（`embed_content`，即 `batchEmbedContents`）；一次请求多条文本，支持 `dimensions` 与 Gemini 的 `task_type`，向量按输入顺序返回。
 - Coding Agent：Claude Code（`claude-agent-sdk`）与 Codex（`openai-codex`，App Server），支持流式事件、会话恢复、中断与运行中审批。
 - 配置：YAML / JSON 文件、`${ENV}` 引用、可注入的 `ConfigProvider`（如数据库），按字段合并，`reload()` 失败时保留旧配置。
 - 错误分类：19 个统一分类，携带是否可重试、HTTP 状态码、厂商错误码与请求 ID。
@@ -426,6 +427,36 @@ async def stream_cat(llm: CommonLlm) -> None:
 
 图片请求只透传请求级 `provider_options`，不附加配置中的 `native_options`（该字段面向模型调用）；与已映射字段重名（如 Images 的 `prompt`、`image`，Responses 的 `tools`、`tool_choice`，Gemini 的 `contents`、`generationConfig.imageConfig`）时报 `CONFIG_INVALID`。Responses 路径多轮修改图片时用 `provider_options={"previous_response_id": ...}` 传入上一次的响应 ID。`llm.image(provider)` 返回 `ImageClient`，提供 `generate`、`stream`、`capability`、`supports`、`native_client`（与同名 `ModelClient` 共用 SDK 客户端）。
 
+### Embeddings
+`embed()` 返回 `EmbeddingResponse`，`embeddings` 按 `inputs` 顺序排列，每项为 `Embedding(index, vector)`；`usage.input_tokens` 取 OpenAI 的 `usage.prompt_tokens`，Gemini 固定为 `None`；`request_id` 取 OpenAI 的 `x-request-id`，Gemini 为 `None`。模型缺省取配置 `default_embedding_model`，超时缺省取实例的 `timeout_seconds`。OpenAI 实例不区分 `api` 都调用 `embeddings.create`，并显式发送 `encoding_format: float`；Gemini 每条输入对应 `batchEmbedContents` 的一个 `requests[]` 项；Anthropic 调用时报 `SDK_UNSUPPORTED_FEATURE`。没有流式接口。
+
+```python
+from common_llm import CommonLlm, EmbeddingRequest
+
+
+async def embed_documents(llm: CommonLlm) -> list[list[float]]:
+    request = EmbeddingRequest(
+        provider="gemini",
+        inputs=["上海今天天气如何", "北京明天会下雨吗"],
+        dimensions=256,
+        task_type="retrieval_document",
+    )
+    response = await llm.embed(request)
+    vectors: list[list[float]] = []
+    for embedding in response.embeddings:
+        vectors.append(embedding.vector)
+
+    return vectors
+```
+
+| 字段 | OpenAI | Gemini |
+|---|---|---|
+| `inputs` | `input`（字符串数组，单条也发数组） | 每条一个 `requests[]` 项，`content` 只含一个 text 片段 |
+| `dimensions` | `dimensions` | 每个 `requests[]` 项的 `outputDimensionality` |
+| `task_type` | 不支持，报 `SDK_UNSUPPORTED_FEATURE` | 每个 `requests[]` 项的 `taskType`，取值转为大写 |
+
+本地校验（均报 `CONFIG_INVALID`，不发出请求）：`inputs` 缺省或为空、任一条为 `None` 或空字符串（只含空白的字符串原样发送）、`dimensions` 小于 1、`model` 与 `default_embedding_model` 都没有。厂商返回的向量数量或下标与 `inputs` 不符时报 `PROVIDER_ERROR`（不可重试）。embedding 请求只透传请求级 `provider_options`，不附加配置中的 `native_options`；与已映射字段重名（OpenAI 的 `model`、`input`、`dimensions`、`encoding_format`，Gemini 的 `requests`）时报 `CONFIG_INVALID`。`llm.embedding(provider)` 返回 `EmbeddingClient`，提供 `embed`、`supports`、`native_client`（与同名 `ModelClient` 共用 SDK 客户端）。
+
 ### Coding Agent
 `run()` 返回 `AgentResult`，`run_stream()` 逐个返回 `AgentEvent`，两者都不抛异常，失败以 `status="failed"` 或唯一的 `failed` 事件返回。`resume(session_id, request)` 在已有会话上继续；`interrupt(run_id)` 中断进行中的 run，结果为 `cancelled`。
 
@@ -579,6 +610,7 @@ async def list_models(llm: CommonLlm) -> None:
 | `providers.<实例名>.image_api` | `images` | 仅 `type: openai`：`images` / `responses` |
 | `providers.<实例名>.image_concurrency` | 1 | 库内循环生成多张时的并发数，最小为 1 |
 | `providers.<实例名>.image_timeout_seconds` | 继承 `timeout_seconds` | 图片生成单次请求超时 |
+| `providers.<实例名>.default_embedding_model` | 无 | embedding 模型，`EmbeddingRequest.model` 未指定时使用；仅 `type: openai` / `gemini` 生效 |
 | `agents.<claude_code\|codex>.enabled` | `false` | |
 | `agents.*.auth_mode` | `cli_existing_session` | `api_key` / `cli_existing_session` / `vendor_supported` |
 | `agents.*.executable_path` | `claude` / `codex` | 在 `PATH` 中查找 |
@@ -596,7 +628,7 @@ async def list_models(llm: CommonLlm) -> None:
 完整示例见本目录的 `common-llm.example.yaml`，复制为 `common-llm.yaml` 后修改；`common-llm.yaml` 已在 `.gitignore` 中忽略，不要提交真实密钥。
 
 ## 错误处理
-只有 `generate()` 与 `generate_image()` 会抛出 `CommonLlmError`，`error.info` 是 `ErrorInfo`（`category`、`message`、`provider`、`retriable`、`request_id`、`vendor_code`、`status_code`、`cause`，均已脱敏）。`stream()`、`stream_image()`、`run()`、`run_stream()` 不抛异常，失败（包括 Provider 不存在、配置非法、CLI 不存在、工作目录非法等预检失败）以唯一的 `error` / `failed` 终止事件或 `status="failed"` 的 `AgentResult` 返回。任务被取消时 `asyncio.CancelledError` 照常向上传播。
+只有 `generate()`、`generate_image()` 与 `embed()` 会抛出 `CommonLlmError`，`error.info` 是 `ErrorInfo`（`category`、`message`、`provider`、`retriable`、`request_id`、`vendor_code`、`status_code`、`cause`，均已脱敏）。`stream()`、`stream_image()`、`run()`、`run_stream()` 不抛异常，失败（包括 Provider 不存在、配置非法、CLI 不存在、工作目录非法等预检失败）以唯一的 `error` / `failed` 终止事件或 `status="failed"` 的 `AgentResult` 返回。任务被取消时 `asyncio.CancelledError` 照常向上传播。
 
 ```python
 from common_llm import CommonLlm, CommonLlmError, ErrorCategory, Message, ModelRequest
@@ -643,9 +675,9 @@ async def generate_or_none(llm: CommonLlm) -> str | None:
 | 依赖 | 锁定版本 | 用途 |
 |---|---|---|
 | Python | 3.11+ | 运行时 |
-| `openai` | 3.51.0 | OpenAI Responses / Chat Completions |
+| `openai` | 3.51.0 | OpenAI Responses / Chat Completions / Embeddings |
 | `anthropic` | 2.8.0 | Anthropic Messages API |
-| `google-genai` | 3.3.0 | Gemini generateContent |
+| `google-genai` | 3.3.0 | Gemini generateContent、embed_content |
 | `claude-agent-sdk` | 0.2.182 | Claude Code Agent |
 | `openai-codex` | 0.169.0 | Codex Agent（经 App Server） |
 | `openai-codex-cli-bin` | 0.169.0 | `openai-codex` 的依赖，本库不使用其内置二进制 |
@@ -671,6 +703,7 @@ async def generate_or_none(llm: CommonLlm) -> str | None:
 - Gemini 图片生成不支持蒙版、部分图片（`partial_images`）、`size`、`quality`、`output_format`、`output_compression`、`background`，也不支持 URL 输入图片，传入时报 `SDK_UNSUPPORTED_FEATURE`；不支持 Imagen（只在 Vertex AI 可用）。
 - OpenAI Images 路径不支持 URL 输入图片，本库不代为下载；Images API 用量没有缓存与推理明细，`cached_input_tokens` 与 `reasoning_tokens` 为 `None`。
 - 文件输入：OpenAI（Responses 与 Chat）`base64` 未传 `filename` 时不补默认文件名，直接报 `CONFIG_INVALID`，因为厂商对不带 `filename` 的 `file_data` 返回 400；Anthropic `text/plain` 只能经 `file_id` 使用，纯文本内容请改用 `TextPart`；Gemini `base64` 先解码为 bytes 再由 SDK 编码发送，不是合法标准 base64 时报 `CONFIG_INVALID`。
+- Embeddings：只支持 OpenAI 与 Gemini 官方接口，不针对 OpenAI 兼容端点做适配与测试；Anthropic 没有 embedding 接口。超过厂商单次上限（OpenAI 最多 2048 条、单条 8192 token、合计 300000 token）时由厂商返回错误，本库不自动分批，也不提供向量存储与相似度计算。Gemini 响应中的 `usageMetadata` 不映射（Go SDK 不提供该字段，为保持四语言一致），`input_tokens` 始终为 `None`。不提供 `include_raw_response`，需要原始响应时经 `native_client()` 调用。
 
 ## 示例
 | 文件 | 用途 | 运行命令 |
@@ -680,6 +713,7 @@ async def generate_or_none(llm: CommonLlm) -> str | None:
 | `examples/coding_agent.py` | 执行一次 Agent run，打印事件流并使用自定义审批处理器 | `uv run python examples/coding_agent.py claude_code ./workspace` |
 | `examples/config_switch.py` | 同时配置官方 OpenAI 与 OpenAI 兼容端点，按实例名切换 | `uv run python examples/config_switch.py` |
 | `examples/image_generation.py` | 文生图并把结果保存到文件 | `uv run python examples/image_generation.py openai ./output` |
+| `examples/embedding.py` | 计算多条文本的向量并打印维度 | `uv run python examples/embedding.py openai` |
 | `examples/database_config_provider.py` | 用 `sqlite3` 配置表实现 `ConfigProvider` 并演示 `reload()` | `uv run python examples/database_config_provider.py` |
 
 ## 许可证
