@@ -31,6 +31,7 @@ var capabilityFeatures = []string{
 	core.FeatureVision,
 	core.FeatureReasoning,
 	core.FeatureFileInput,
+	core.FeatureEmbeddings,
 }
 
 // Options 创建适配器所需参数。

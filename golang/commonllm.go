@@ -1,6 +1,6 @@
 // CommonLlm 门面：按配置装配模型与 Agent 客户端，并按 provider 与 agent 名称路由调用
 // 创建日期：2026-11-16
-// 修改日期：2026-11-16
+// 修改日期：2026-11-30
 
 package commonllm
 
@@ -54,12 +54,13 @@ type CommonLlm struct {
 
 // clientSet 一份配置对应的全部客户端
 type clientSet struct {
-	config   *config.CommonLlmConfig
-	logger   *slog.Logger
-	models   map[string]core.ModelClient
-	images   map[string]core.ImageClient
-	agents   map[string]core.AgentClient
-	inFlight sync.WaitGroup
+	config     *config.CommonLlmConfig
+	logger     *slog.Logger
+	models     map[string]core.ModelClient
+	images     map[string]core.ImageClient
+	embeddings map[string]core.EmbeddingClient
+	agents     map[string]core.AgentClient
+	inFlight   sync.WaitGroup
 }
 
 // Create 加载全部配置来源并装配客户端，配置非法时返回 *Error。
@@ -99,11 +100,12 @@ func (c *CommonLlm) buildClients(ctx context.Context) (*clientSet, error) {
 	}
 
 	clients := &clientSet{
-		config: resolved,
-		logger: logger,
-		models: map[string]core.ModelClient{},
-		images: map[string]core.ImageClient{},
-		agents: map[string]core.AgentClient{},
+		config:     resolved,
+		logger:     logger,
+		models:     map[string]core.ModelClient{},
+		images:     map[string]core.ImageClient{},
+		embeddings: map[string]core.EmbeddingClient{},
+		agents:     map[string]core.AgentClient{},
 	}
 
 	for name, providerConfig := range resolved.Providers {
@@ -116,12 +118,14 @@ func (c *CommonLlm) buildClients(ctx context.Context) (*clientSet, error) {
 			client := openai.New(openai.Options{Config: providerConfig, Logger: logger, IDGenerator: c.options.IDGenerator})
 			clients.models[name] = client
 			clients.images[name] = client.Images()
+			clients.embeddings[name] = client.Embeddings()
 		case config.ProviderTypeAnthropic:
 			clients.models[name] = anthropic.New(anthropic.Options{Config: providerConfig, Logger: logger, IDGenerator: c.options.IDGenerator})
 		case config.ProviderTypeGemini:
 			client := gemini.New(gemini.Options{Config: providerConfig, Logger: logger, IDGenerator: c.options.IDGenerator})
 			clients.models[name] = client
 			clients.images[name] = client.Images()
+			clients.embeddings[name] = client.Embeddings()
 		}
 	}
 
@@ -296,6 +300,45 @@ func (s *clientSet) image(provider string) (core.ImageClient, error) {
 
 	if _, isModel := s.models[provider]; isModel {
 		return nil, core.NewError(core.CategorySDKUnsupportedFeature, "Provider 不支持图片生成："+provider, provider)
+	}
+
+	return nil, core.NewError(core.CategoryConfigInvalid, "Provider 未启用或未配置："+provider, provider)
+}
+
+// Embed 按 request.provider 路由到对应 EmbeddingClient 发起文本向量化，失败返回 *Error。
+func (c *CommonLlm) Embed(ctx context.Context, request *core.EmbeddingRequest) (*core.EmbeddingResponse, error) {
+	clients := c.acquire()
+	defer clients.inFlight.Done()
+
+	if request == nil {
+		return nil, core.NewError(core.CategoryConfigInvalid, "EmbeddingRequest 不能为空", "")
+	}
+
+	client, err := clients.embedding(request.Provider)
+	if err != nil {
+		return nil, err
+	}
+
+	return client.Embed(ctx, request)
+}
+
+// Embedding 获取 Provider 实例的 EmbeddingClient，Provider 不支持文本向量化时报 SDK_UNSUPPORTED_FEATURE，未启用或未配置时报 CONFIG_INVALID。
+func (c *CommonLlm) Embedding(provider string) (core.EmbeddingClient, error) {
+	c.mutex.RLock()
+	defer c.mutex.RUnlock()
+
+	return c.current.embedding(provider)
+}
+
+// embedding 查找 EmbeddingClient，已启用但不支持文本向量化的 Provider 报 SDK_UNSUPPORTED_FEATURE
+func (s *clientSet) embedding(provider string) (core.EmbeddingClient, error) {
+	client, exists := s.embeddings[provider]
+	if exists {
+		return client, nil
+	}
+
+	if _, isModel := s.models[provider]; isModel {
+		return nil, core.NewError(core.CategorySDKUnsupportedFeature, "Provider 不支持文本向量化："+provider, provider)
 	}
 
 	return nil, core.NewError(core.CategoryConfigInvalid, "Provider 未启用或未配置："+provider, provider)

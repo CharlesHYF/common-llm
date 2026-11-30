@@ -1,6 +1,6 @@
 // 把合并后的配置文档转换为带默认值的配置结构并逐字段校验
 // 创建日期：2026-11-16
-// 修改日期：2026-11-16
+// 修改日期：2026-11-30
 
 package config
 
@@ -45,6 +45,8 @@ type providerDocument struct {
 	ImageAPI            *string  `json:"image_api"`
 	ImageConcurrency    *int     `json:"image_concurrency"`
 	ImageTimeoutSeconds *float64 `json:"image_timeout_seconds"`
+	// 文本向量化相关字段
+	DefaultEmbeddingModel *string `json:"default_embedding_model"`
 }
 
 // agentsDocument agents 节点，只允许 claude_code 与 codex
@@ -205,6 +207,7 @@ func buildProvider(name string, node *providerDocument, common CommonConfig, mis
 		DefaultImageModel:     valueOrString(node.DefaultImageModel, ""),
 		ImageAPI:              valueOrString(node.ImageAPI, DefaultImageAPI),
 		ImageConcurrency:      valueOrInt(node.ImageConcurrency, DefaultImageConcurrency),
+		DefaultEmbeddingModel: valueOrString(node.DefaultEmbeddingModel, ""),
 	}
 
 	// image_timeout_seconds 未设置时继承本实例的 timeout_seconds

@@ -15,6 +15,7 @@ common-llm for Go 把三家模型 API 与两个 Coding Agent 封装成统一的 
 ## 特性
 - 模型 API：OpenAI（Responses API 与 Chat Completions）、Anthropic（Messages API）、Gemini（generateContent），支持非流式、流式、工具调用、结构化输出、图片输入、文件输入、思考参数（reasoning）与厂商原生参数透传。
 - 图片生成：OpenAI（Images API 与 Responses API `image_generation` 工具两条路径，可配置）与 Gemini（`generateContent` 原生出图），支持文生图、图生图、蒙版、流式部分图片与多张生成。
+- 文本向量化：OpenAI（`embeddings`）与 Gemini（`batchEmbedContents`），支持多条输入、指定维度与 Gemini 的任务类型。
 - Coding Agent：Claude Code（`claude -p` stream-json）与 Codex（`codex app-server` JSON-RPC），支持 run、流式事件、resume、interrupt，Codex 支持审批处理器。
 - 配置：YAML / JSON 文件、`${ENV}` 引用、运行时覆盖、可注入的 `ConfigProvider`（例如数据库），按字段合并，`Reload` 失败时保留旧配置。
 - 错误分类：19 个统一分类，携带是否可重试、HTTP 状态码、厂商错误码与请求 ID，可用 `errors.As` 提取。
@@ -500,6 +501,52 @@ fmt.Println(len(response.Images), response.Text)
 
 图片请求只透传请求级 `ProviderOptions`，不附加配置中的 `native_options`。Responses 路径的多轮修改可通过 `ProviderOptions` 传入 `previous_response_id`。能力可用 `client.Image(provider)` 取得 `ImageClient` 后查询：`Supports(core.FeatureImageMask)` 等，能力名为 `image_generation`、`image_edit`、`image_mask`、`image_streaming`、`image_multiple`。
 
+### 文本向量化（embeddings）
+在 Provider 实例上配置向量模型 `default_embedding_model`，请求超时沿用实例的 `timeout_seconds`。OpenAI（不区分 `api`）调用 `embeddings` 接口，Gemini 调用 `batchEmbedContents`；Anthropic 没有向量化能力，`Embed` 与 `Embedding("anthropic")` 报 `SDK_UNSUPPORTED_FEATURE`：
+```yaml
+providers:
+  openai:
+    enabled: true
+    api_key: ${OPENAI_API_KEY}
+    default_embedding_model: text-embedding-3-small
+  gemini:
+    enabled: true
+    api_key: ${GEMINI_API_KEY}
+    default_embedding_model: gemini-embedding-001
+```
+
+`Embed` 失败返回 `*commonllm.Error`；`Embeddings` 与 `Inputs` 一一对应，`Index` 为输入下标，`Vector` 为 `[]float64`：
+```go
+dimensions := 256
+
+response, err := client.Embed(ctx, &core.EmbeddingRequest{
+	Provider:   "gemini",
+	Inputs:     []string{"上海今天天气如何", "北京明天会下雨吗"},
+	Dimensions: &dimensions,
+	TaskType:   core.EmbeddingTaskRetrievalQuery,
+})
+if err != nil {
+	return err
+}
+
+for _, embedding := range response.Embeddings {
+	fmt.Println(embedding.Index, len(embedding.Vector))
+}
+```
+
+| 字段 | OpenAI | Gemini |
+|---|---|---|
+| `Inputs` | `input`，始终以数组发送 | 每条输入对应一个 `requests[]` 项 |
+| `Dimensions` | `dimensions` | 每个 `requests[]` 项的 `outputDimensionality` |
+| `TaskType` | 不支持，报 `SDK_UNSUPPORTED_FEATURE` | 转为大写后写入 `taskType`（如 `RETRIEVAL_QUERY`） |
+| `ProviderOptions` | 经 `SetExtraFields` 透传；`model`、`input`、`dimensions`、`encoding_format` 重名报 `CONFIG_INVALID` | 经 `HTTPOptions.ExtraBody` 透传；`requests` 重名报 `CONFIG_INVALID` |
+| `Usage.InputTokens` | `usage.prompt_tokens` | `nil` |
+| `RequestID` | 响应头 `x-request-id` | `nil` |
+
+- 本地校验（不发出请求，报 `CONFIG_INVALID`）：`Inputs` 为空、含空字符串、`Dimensions` 小于 1、请求 `Model` 与 `default_embedding_model` 都为空。只含空白的字符串原样发送。
+- OpenAI 请求显式发送 `encoding_format: float`；返回的 `data[]` 按 `index` 排回输入顺序。厂商返回的向量数量或下标与输入不符时报 `PROVIDER_ERROR`（不可重试）。
+- 只透传请求级 `ProviderOptions`，不附加配置中的 `native_options`；不做超过厂商上限时的自动分批。能力名为 `embeddings`，`client.Embedding(provider)` 取得 `EmbeddingClient` 后可调用 `Supports`、`NativeClient`。
+
 ### Coding Agent
 在配置中启用 Agent：
 ```yaml
@@ -696,6 +743,7 @@ fmt.Println(len(models.Data))
 | `providers.<实例名>.image_api` | `images` | 仅 `type: openai`：`images` / `responses` |
 | `providers.<实例名>.image_concurrency` | `1` | 库内循环生成多张时的并发数，不能小于 1 |
 | `providers.<实例名>.image_timeout_seconds` | 继承本实例 `timeout_seconds` | 图片生成单次请求超时 |
+| `providers.<实例名>.default_embedding_model` | 无 | 向量模型，请求未指定 `Model` 时使用，两者都没有报 `CONFIG_INVALID`；仅 `type: openai` / `gemini` 生效 |
 | `agents.<claude_code\|codex>.enabled` | `false` | |
 | `agents.*.auth_mode` | `cli_existing_session` | `api_key` / `cli_existing_session` / `vendor_supported` |
 | `agents.*.api_key` | 无 | `auth_mode: api_key` 时必填 |
@@ -800,6 +848,7 @@ if errors.As(err, &commonErr) {
 - genai 的 `Part.Text` 带 `omitempty`：回传只携带签名的 Gemini 片段时，经 `HTTPOptions.ExtrasRequestProvider` 在请求体中补上 `"text": ""`。
 - Gemini 没有请求 ID，`RequestID` 为 `nil`；`IncludeRawResponse` 返回的是 SDK 响应结构重新序列化的 JSON，不是原始响应体。
 - Gemini 图片生成不支持蒙版、部分图片、`Size`、`Quality`、`OutputFormat`、`OutputCompression`、`Background` 与 URL 输入图片，也不支持原生多张（库内循环）；只提供 `AspectRatio` 与 `ImageSize`。OpenAI 两条路径不支持 `AspectRatio` 与 `ImageSize`；Images 路径不支持 URL 输入图片。
+- Gemini Go SDK v1.77.0 的 `EmbedContentResponse` 没有 `usageMetadata` 字段：向量化的 `Usage.InputTokens` 固定为 `nil`；向量为单精度，转换为 `float64` 后与响应中的十进制写法存在单精度舍入误差。
 - 图片生成的库内循环在流式时按顺序逐次请求，不使用 `image_concurrency` 并发。
 - openai-go 创建客户端时会读取 `OPENAI_ORG_ID`、`OPENAI_PROJECT_ID`、`OPENAI_CUSTOM_HEADERS` 等环境变量；`api_key` 与 `base_url` 以配置为准。
 

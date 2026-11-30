@@ -1,6 +1,6 @@
 // 合并与校验之后的配置结构、字段默认值与密钥脱敏输出
 // 创建日期：2026-11-16
-// 修改日期：2026-11-16
+// 修改日期：2026-11-30
 
 package config
 
@@ -115,6 +115,7 @@ type ProviderConfig struct {
 	ImageAPI              string
 	ImageConcurrency      int
 	ImageTimeoutSeconds   float64
+	DefaultEmbeddingModel string
 }
 
 // AgentConfig 单个 Coding Agent 的配置。

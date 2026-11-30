@@ -1,6 +1,6 @@
 # common-llm 配置示例，复制为 common-llm.yaml 后按需修改
 # 创建日期：2026-11-16
-# 修改日期：2026-11-16
+# 修改日期：2026-11-30
 
 common:
   timeout_seconds: 120
@@ -18,6 +18,8 @@ providers:
     image_api: images
     image_concurrency: 1
     image_timeout_seconds: 300
+    # 文本向量化模型，请求未指定 model 时使用
+    default_embedding_model: ${OPENAI_EMBEDDING_MODEL}
   anthropic:
     enabled: true
     api_key: ${ANTHROPIC_API_KEY}
@@ -29,6 +31,7 @@ providers:
     api_key: ${GEMINI_API_KEY}
     default_model: ${GEMINI_MODEL}
     default_image_model: ${GEMINI_IMAGE_MODEL}
+    default_embedding_model: ${GEMINI_EMBEDDING_MODEL}
   local_vllm:
     type: openai
     api: chat_completions
