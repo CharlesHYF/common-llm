@@ -13,10 +13,8 @@ import io.github.charleshyf.commonllm.core.BufferedAgentStream;
 import io.github.charleshyf.commonllm.core.CommonLlmException;
 import io.github.charleshyf.commonllm.core.ErrorCategory;
 import io.github.charleshyf.commonllm.core.ErrorInfo;
-import io.github.charleshyf.commonllm.core.SecretMasker;
 import io.github.charleshyf.commonllm.core.process.AgentRunTracker;
 import io.github.charleshyf.commonllm.core.process.CliVersion;
-import io.github.charleshyf.commonllm.core.process.CommandOutput;
 import io.github.charleshyf.commonllm.core.process.CommandRunner;
 import io.github.charleshyf.commonllm.core.process.ExecutableResolver;
 import io.github.charleshyf.commonllm.core.process.ProcessEnvironmentBuilder;
@@ -151,16 +149,7 @@ public final class CodexAgentClient implements AgentClient {
 		}
 
 		Path resolvedExecutable = ExecutableResolver.resolve(config.getExecutablePath(), environment.get("PATH"), CodexEventMapper.AGENT);
-		CommandOutput versionOutput = CommandRunner.run(List.of(resolvedExecutable.toString(), "--version"), null, ProcessEnvironmentBuilder.build(environment, List.of(), Map.of()), PROBE_TIMEOUT, CodexEventMapper.AGENT);
-		CliVersion parsedVersion = CliVersion.parse(versionOutput.getStdout());
-
-		if (versionOutput.getExitCode() != 0 || parsedVersion == null) {
-			throw CommonLlmException.of(ErrorCategory.CLI_VERSION_UNSUPPORTED, "无法识别 Codex 版本：" + SecretMasker.mask(versionOutput.getStdout().trim()), CodexEventMapper.AGENT);
-		}
-
-		if (parsedVersion.compareTo(MIN_SUPPORTED_VERSION) < 0) {
-			throw CommonLlmException.of(ErrorCategory.CLI_VERSION_UNSUPPORTED, "Codex 版本 " + parsedVersion + " 低于最低支持版本 " + MIN_SUPPORTED_VERSION, CodexEventMapper.AGENT);
-		}
+		CliVersion parsedVersion = CommandRunner.probeVersion(resolvedExecutable, ProcessEnvironmentBuilder.build(environment, List.of(), Map.of()), PROBE_TIMEOUT, MIN_SUPPORTED_VERSION, "Codex", CodexEventMapper.AGENT);
 
 		executable = resolvedExecutable;
 		version = parsedVersion;

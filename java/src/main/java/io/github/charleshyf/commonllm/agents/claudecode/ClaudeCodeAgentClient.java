@@ -16,7 +16,6 @@ import io.github.charleshyf.commonllm.core.BufferedAgentStream;
 import io.github.charleshyf.commonllm.core.CommonLlmException;
 import io.github.charleshyf.commonllm.core.ErrorCategory;
 import io.github.charleshyf.commonllm.core.ErrorInfo;
-import io.github.charleshyf.commonllm.core.SecretMasker;
 import io.github.charleshyf.commonllm.core.process.AgentRunTracker;
 import io.github.charleshyf.commonllm.core.process.CliVersion;
 import io.github.charleshyf.commonllm.core.process.CommandOutput;
@@ -163,17 +162,7 @@ public final class ClaudeCodeAgentClient implements AgentClient {
 
 		Path executable = ExecutableResolver.resolve(config.getExecutablePath(), environment.get("PATH"), ClaudeStreamMapper.AGENT);
 		Map<String, String> probeEnvironment = ProcessEnvironmentBuilder.build(environment, List.of(), Map.of());
-		CommandOutput versionOutput = CommandRunner.run(List.of(executable.toString(), "--version"), null, probeEnvironment, PROBE_TIMEOUT, ClaudeStreamMapper.AGENT);
-		CliVersion version = CliVersion.parse(versionOutput.getStdout());
-
-		if (versionOutput.getExitCode() != 0 || version == null) {
-			throw CommonLlmException.of(ErrorCategory.CLI_VERSION_UNSUPPORTED, "无法识别 Claude Code 版本：" + SecretMasker.mask(versionOutput.getStdout().trim()), ClaudeStreamMapper.AGENT);
-		}
-
-		if (version.compareTo(MIN_SUPPORTED_VERSION) < 0) {
-			throw CommonLlmException.of(ErrorCategory.CLI_VERSION_UNSUPPORTED, "Claude Code 版本 " + version + " 低于最低支持版本 " + MIN_SUPPORTED_VERSION, ClaudeStreamMapper.AGENT);
-		}
-
+		CliVersion version = CommandRunner.probeVersion(executable, probeEnvironment, PROBE_TIMEOUT, MIN_SUPPORTED_VERSION, "Claude Code", ClaudeStreamMapper.AGENT);
 		CommandOutput helpOutput = CommandRunner.run(List.of(executable.toString(), "-p", "--help"), null, probeEnvironment, PROBE_TIMEOUT, ClaudeStreamMapper.AGENT);
 		probeResult = new ProbeResult(executable, version, parseOptions(helpOutput.getStdout()), parsePermissionModes(helpOutput.getStdout()));
 		return probeResult;
