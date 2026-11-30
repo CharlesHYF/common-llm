@@ -2,7 +2,7 @@
 """
 基于 claude-agent-sdk 的 Claude Code Agent 适配器
 创建日期：2026-11-16
-修改日期：2026-11-16
+修改日期：2026-11-30
 """
 import asyncio
 import dataclasses
@@ -45,6 +45,7 @@ from common_llm.core.types import (
     FEATURE_STREAMING,
     AgentCapability,
     AgentName,
+    AgentRequest,
     ApprovalRequest,
 )
 from common_llm.observability.logging import log_dangerous_mode
@@ -205,6 +206,14 @@ class ClaudeCodeAgentClient(BaseAgentClient):
                 permission_modes=parse_permission_modes(help_text),
             )
             return self._probe_result
+
+    def validate_request(self, request: AgentRequest) -> None:
+        """
+        校验通用字段，并拒绝只适用于 Codex 的 sandboxMode
+        """
+        super().validate_request(request)
+        if request.sandbox_mode is not None:
+            raise build_error(ErrorCategory.SDK_UNSUPPORTED_FEATURE, "Claude Code 不支持 sandboxMode，该字段只适用于 Codex", provider=self.agent_name)
 
     async def capabilities(self) -> AgentCapability:
         probe = await self.ensure_probe()

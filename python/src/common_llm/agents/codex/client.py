@@ -2,7 +2,7 @@
 """
 基于 openai-codex SDK 的 Codex Agent 适配器，经由 codex app-server 执行 run
 创建日期：2026-11-16
-修改日期：2026-11-16
+修改日期：2026-11-30
 """
 import asyncio
 import contextlib
@@ -39,6 +39,7 @@ from common_llm.core.types import (
     FEATURE_STREAMING,
     AgentCapability,
     AgentName,
+    AgentRequest,
     ApprovalDecision,
     ApprovalRequest,
 )
@@ -206,6 +207,14 @@ class CodexAgentClient(BaseAgentClient):
             await asyncio.to_thread(client.close)
 
         self._is_handshake_verified = True
+
+    def validate_request(self, request: AgentRequest) -> None:
+        """
+        校验通用字段，并拒绝只适用于 Claude Code 的 permissionMode 与 allowedTools
+        """
+        super().validate_request(request)
+        if request.permission_mode is not None or request.allowed_tools is not None:
+            raise build_error(ErrorCategory.SDK_UNSUPPORTED_FEATURE, "Codex 不支持 permissionMode 与 allowedTools，请使用 sandboxMode 与审批处理器", provider=self.agent_name)
 
     async def capabilities(self) -> AgentCapability:
         probe = await self.ensure_probe()
