@@ -2,7 +2,7 @@
 """
 core 模块入口，导出契约类型、错误与客户端接口
 创建日期：2026-11-16
-修改日期：2026-11-16
+修改日期：2026-11-30
 """
 from common_llm.core.agent_client import AgentClient
 from common_llm.core.errors import CommonLlmError, ErrorCategory, ErrorInfo
@@ -47,6 +47,7 @@ from common_llm.core.types import (
     ModelCompletedEvent,
     ModelErrorEvent,
     ModelEvent,
+    ModelReasoningDeltaEvent,
     ModelRequest,
     ModelResponse,
     ModelStartedEvent,
@@ -54,6 +55,9 @@ from common_llm.core.types import (
     ModelToolCallDeltaEvent,
     ModelUsageEvent,
     ProviderCapability,
+    Reasoning,
+    ReasoningEffort,
+    ReasoningPart,
     ResponseFormat,
     TextPart,
     ToolCall,
@@ -110,6 +114,7 @@ __all__ = [
     "ModelErrorEvent",
     "ModelEvent",
     "ModelRequest",
+    "ModelReasoningDeltaEvent",
     "ModelResponse",
     "ModelStartedEvent",
     "ModelTextDeltaEvent",
@@ -117,6 +122,9 @@ __all__ = [
     "ModelUsageEvent",
     "ProviderCapability",
     "ProviderSettings",
+    "Reasoning",
+    "ReasoningEffort",
+    "ReasoningPart",
     "ResponseFormat",
     "TextPart",
     "ToolCall",

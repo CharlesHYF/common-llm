@@ -2,7 +2,7 @@
 """
 基于官方 openai SDK 的 OpenAI 适配器，支持 Responses 与 Chat Completions 两种协议
 创建日期：2026-11-16
-修改日期：2026-11-16
+修改日期：2026-11-30
 """
 from collections.abc import AsyncGenerator
 from typing import Any
@@ -30,12 +30,14 @@ from common_llm.core.types import (
     FEATURE_VISION,
     ModelEvent,
     ModelResponse,
+    ReasoningPart,
     ResponseContentPart,
     TextPart,
     ToolCallPart,
 )
 from common_llm.providers.openai.chat_mapping import (
     CHAT_MAPPED_KEYS,
+    CHAT_REASONING_KEYS,
     build_chat_params,
     map_chat_completion,
     map_chat_finish,
@@ -43,6 +45,8 @@ from common_llm.providers.openai.chat_mapping import (
 )
 from common_llm.providers.openai.responses_mapping import (
     RESPONSES_MAPPED_KEYS,
+    RESPONSES_REASONING_KEYS,
+    SUMMARY_SEPARATOR,
     build_responses_params,
     map_responses_response,
     map_responses_usage,
@@ -133,22 +137,24 @@ class OpenAiResponsesClient(OpenAiBaseClient):
     """
 
     mapped_option_keys = RESPONSES_MAPPED_KEYS
+    reasoning_option_keys = RESPONSES_REASONING_KEYS
     features = (FEATURE_STREAMING, FEATURE_TOOL_CALLS, FEATURE_STRUCTURED_OUTPUT, FEATURE_VISION, FEATURE_REASONING)
 
     async def invoke_generate(self, context: ModelCallContext) -> ModelResponse:
         create_response: Any = self._client.responses.create
-        response = await create_response(**build_responses_params(context))
+        response = await create_response(**build_responses_params(context, self.name))
         include_raw = context.request.include_raw_response is True
         return map_responses_response(self.name, dump_sdk_object(response), context.trace_id, read_request_id(response), include_raw)
 
     async def invoke_stream(self, context: ModelCallContext, sequencer: ModelEventSequencer) -> AsyncGenerator[ModelEvent, None]:
         create_response: Any = self._client.responses.create
-        params = build_responses_params(context)
+        params = build_responses_params(context, self.name)
         params["stream"] = True
         stream = await create_response(**params)
         request_id = read_stream_request_id(stream)
         include_raw = context.request.include_raw_response is True
         tool_indexes: dict[str, int] = {}
+        summary_indexes: set[tuple[str, int]] = set()
         try:
             async for raw_event in stream:
                 event = dump_sdk_object(raw_event)
@@ -160,6 +166,10 @@ class OpenAiResponsesClient(OpenAiBaseClient):
                     text_event = sequencer.text(event.get("delta"))
                     if text_event is not None:
                         yield text_event
+                elif event_type == "response.reasoning_summary_text.delta":
+                    reasoning_event = sequencer.reasoning(self.build_summary_delta(event, summary_indexes))
+                    if reasoning_event is not None:
+                        yield reasoning_event
                 elif event_type == "response.output_item.added" and read_mapping(event, "item").get("type") == "function_call":
                     item = read_mapping(event, "item")
                     tool_index = len(tool_indexes)
@@ -185,6 +195,21 @@ class OpenAiResponsesClient(OpenAiBaseClient):
         finally:
             await stream.close()
 
+    def build_summary_delta(self, event: dict[str, Any], summary_indexes: set[tuple[str, int]]) -> str:
+        """
+        获取思考摘要增量，同一条目第二段及以后摘要的首个增量前加空行，与非流式的合并文本一致
+        """
+        delta = event.get("delta") or ""
+        summary_key = (str(event.get("item_id")), int(event.get("summary_index") or 0))
+        if summary_key in summary_indexes:
+            return delta
+
+        summary_indexes.add(summary_key)
+        if summary_key[1] >= 1:
+            return SUMMARY_SEPARATOR + delta
+
+        return delta
+
     def build_stream_error(self, event: dict[str, Any], request_id: str | None) -> CommonLlmError:
         """
         把流中的 response.failed 或 error 事件转为 PROVIDER_ERROR
@@ -206,22 +231,24 @@ class OpenAiChatClient(OpenAiBaseClient):
     """
 
     mapped_option_keys = CHAT_MAPPED_KEYS
-    features = (FEATURE_STREAMING, FEATURE_TOOL_CALLS, FEATURE_STRUCTURED_OUTPUT, FEATURE_VISION)
+    reasoning_option_keys = CHAT_REASONING_KEYS
+    features = (FEATURE_STREAMING, FEATURE_TOOL_CALLS, FEATURE_STRUCTURED_OUTPUT, FEATURE_VISION, FEATURE_REASONING)
 
     async def invoke_generate(self, context: ModelCallContext) -> ModelResponse:
         create_completion: Any = self._client.chat.completions.create
-        completion = await create_completion(**build_chat_params(context, False))
+        completion = await create_completion(**build_chat_params(context, self.name, False))
         include_raw = context.request.include_raw_response is True
         return map_chat_completion(self.name, dump_sdk_object(completion), context.trace_id, read_request_id(completion), include_raw)
 
     async def invoke_stream(self, context: ModelCallContext, sequencer: ModelEventSequencer) -> AsyncGenerator[ModelEvent, None]:
         create_completion: Any = self._client.chat.completions.create
-        stream = await create_completion(**build_chat_params(context, True))
+        stream = await create_completion(**build_chat_params(context, self.name, True))
         request_id = read_stream_request_id(stream)
         model: str | None = None
         response_id: str | None = None
         is_started = False
         text_parts: list[str] = []
+        reasoning_texts: list[str] = []
         tool_calls: dict[int, dict[str, str]] = {}
         finish_reason: str | None = None
         raw_usage: dict[str, Any] | None = None
@@ -239,6 +266,13 @@ class OpenAiChatClient(OpenAiBaseClient):
 
                 for choice in chunk.get("choices") or []:
                     delta = read_mapping(choice, "delta")
+                    reasoning_content = delta.get("reasoning_content")
+                    if reasoning_content:
+                        reasoning_texts.append(reasoning_content)
+                        reasoning_event = sequencer.reasoning(reasoning_content)
+                        if reasoning_event is not None:
+                            yield reasoning_event
+
                     content = delta.get("content")
                     if content:
                         text_parts.append(content)
@@ -264,6 +298,10 @@ class OpenAiChatClient(OpenAiBaseClient):
             await stream.close()
 
         content_parts: list[ResponseContentPart] = []
+        full_reasoning = "".join(reasoning_texts)
+        if full_reasoning:
+            content_parts.append(ReasoningPart(text=full_reasoning))
+
         full_text = "".join(text_parts)
         if full_text:
             content_parts.append(TextPart(text=full_text))

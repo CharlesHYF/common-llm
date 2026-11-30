@@ -2,7 +2,7 @@
 """
 基于官方 anthropic SDK 的 Messages API 适配器
 创建日期：2026-11-16
-修改日期：2026-11-16
+修改日期：2026-11-30
 """
 import json
 from collections.abc import AsyncGenerator
@@ -18,6 +18,7 @@ from common_llm.core.model_support import (
     ModelCallContext,
     ModelEventSequencer,
     build_model_response,
+    build_unsupported_reasoning_error,
     collect_text,
     compact_json,
     dump_sdk_object,
@@ -39,6 +40,8 @@ from common_llm.core.types import (
     ModelEvent,
     ModelRequest,
     ModelResponse,
+    Reasoning,
+    ReasoningPart,
     ResponseContentPart,
     TextPart,
     ToolCallPart,
@@ -47,16 +50,18 @@ from common_llm.core.types import (
 )
 
 MAX_TOKENS_OPTION = "max_tokens"
+# output_config 按子键合并，不整体作为已映射字段，见 merge_output_config
+OUTPUT_CONFIG_OPTION = "output_config"
 MAPPED_KEYS = (
     "model",
     "messages",
     "system",
     "tools",
     "tool_choice",
-    "output_config",
     "max_tokens",
     "stream",
 )
+REASONING_KEYS = ("thinking",)
 
 
 def map_anthropic_finish(stop_reason: str | None) -> FinishReason:
@@ -93,7 +98,7 @@ def map_anthropic_usage(usage: dict[str, Any] | None) -> Usage:
         input_tokens=total_input,
         output_tokens=output_tokens,
         cached_input_tokens=raw_usage.get("cache_read_input_tokens"),
-        reasoning_tokens=None,
+        reasoning_tokens=read_mapping(raw_usage, "output_tokens_details").get("thinking_tokens"),
         total_tokens=sum_counts(total_input, output_tokens),
     )
 
@@ -118,6 +123,19 @@ def parse_tool_arguments(arguments: str) -> Any:
     return json.loads(arguments)
 
 
+def build_thinking_block(part: ReasoningPart) -> dict[str, Any] | None:
+    """
+    把 reasoning 片段转为 thinking 或 redacted_thinking 块，没有签名时无法回传，返回 None
+    """
+    if not part.signature:
+        return None
+
+    if part.redacted:
+        return {"type": "redacted_thinking", "data": part.signature}
+
+    return {"type": "thinking", "thinking": part.text or "", "signature": part.signature}
+
+
 def build_anthropic_messages(messages: list[Message]) -> tuple[str | None, list[dict[str, Any]]]:
     """
     system 消息合并为 system 参数，tool 消息转为 user 角色的 tool_result 块
@@ -137,6 +155,10 @@ def build_anthropic_messages(messages: list[Message]) -> tuple[str | None, list[
                 blocks.append(build_image_block(part))
             elif isinstance(part, ToolCallPart):
                 blocks.append({"type": "tool_use", "id": part.id, "name": part.name, "input": parse_tool_arguments(part.arguments)})
+            elif isinstance(part, ReasoningPart):
+                thinking_block = build_thinking_block(part)
+                if thinking_block is not None:
+                    blocks.append(thinking_block)
             elif isinstance(part, ToolResultPart):
                 result_block: dict[str, Any] = {
                     "type": "tool_result",
@@ -157,6 +179,45 @@ def build_anthropic_messages(messages: list[Message]) -> tuple[str | None, list[
     return "\n".join(system_texts), converted
 
 
+def map_thinking_block(block: dict[str, Any]) -> ReasoningPart:
+    """
+    把 thinking 或 redacted_thinking 块映射为 reasoning 片段，display 为 omitted 时的空思考文本记为 None
+    """
+    if block.get("type") == "redacted_thinking":
+        return ReasoningPart(text=None, signature=block.get("data"), redacted=True)
+
+    return ReasoningPart(text=block.get("thinking") or None, signature=block.get("signature") or None)
+
+
+def build_reasoning_params(reasoning: Reasoning | None, provider: str) -> tuple[dict[str, Any] | None, str | None]:
+    """
+    组装 thinking 参数与 output_config.effort，minimal 不支持；includeContent 为 true 且没有 thinking 时开启 adaptive
+    """
+    if reasoning is None:
+        return None, None
+
+    if reasoning.effort == "minimal":
+        raise build_unsupported_reasoning_error(provider, "reasoning.effort=minimal")
+
+    thinking: dict[str, Any] | None = None
+    effort: str | None = None
+    if reasoning.effort == "none":
+        thinking = {"type": "disabled"}
+    elif reasoning.effort is not None:
+        effort = reasoning.effort
+
+    if reasoning.budget_tokens is not None:
+        thinking = {"type": "enabled", "budget_tokens": reasoning.budget_tokens}
+
+    if reasoning.include_content is True:
+        if thinking is None:
+            thinking = {"type": "adaptive"}
+
+        thinking["display"] = "summarized"
+
+    return thinking, effort
+
+
 def map_anthropic_message(provider: str, message: dict[str, Any], trace_id: str, request_id: str | None, include_raw: bool) -> ModelResponse:
     """
     把 Message 对象映射为 ModelResponse
@@ -167,6 +228,8 @@ def map_anthropic_message(provider: str, message: dict[str, Any], trace_id: str,
             content_parts.append(TextPart(text=block.get("text") or ""))
         elif block.get("type") == "tool_use":
             content_parts.append(ToolCallPart(id=str(block.get("id")), name=str(block.get("name")), arguments=compact_json(block.get("input") or {})))
+        elif block.get("type") in ("thinking", "redacted_thinking"):
+            content_parts.append(map_thinking_block(block))
 
     stop_reason = message.get("stop_reason")
     raw_response: dict[str, Any] | None = None
@@ -193,6 +256,7 @@ class AnthropicModelClient(BaseModelClient):
     """
 
     mapped_option_keys = MAPPED_KEYS
+    reasoning_option_keys = REASONING_KEYS
     features = (FEATURE_STREAMING, FEATURE_TOOL_CALLS, FEATURE_STRUCTURED_OUTPUT, FEATURE_VISION, FEATURE_REASONING)
 
     def __init__(self, settings: ProviderSettings, trace_id_factory: IdFactory | None = None) -> None:
@@ -220,7 +284,38 @@ class AnthropicModelClient(BaseModelClient):
             if key != MAX_TOKENS_OPTION:
                 native_options[key] = value
 
-        return merge_provider_options(native_options, request.provider_options, self.mapped_option_keys, self.name)
+        return merge_provider_options(native_options, request.provider_options, self.resolve_mapped_keys(request), self.name)
+
+    def merge_output_config(self, library_config: dict[str, Any], extra_body: dict[str, Any]) -> dict[str, Any] | None:
+        """
+        合并本库写入的 output_config 子键与 providerOptions.output_config，子键重名时报 CONFIG_INVALID
+        """
+        # 本库没有写入子键时 providerOptions.output_config 原样经 extra_body 透传
+        if not library_config:
+            return None
+
+        native_config = extra_body.pop(OUTPUT_CONFIG_OPTION, None)
+        if native_config is None:
+            return library_config
+
+        if not isinstance(native_config, dict):
+            raise build_error(ErrorCategory.CONFIG_INVALID, "providerOptions.output_config 必须是对象", provider=self.name)
+
+        merged: dict[str, Any] = {}
+        for key, value in native_config.items():
+            if key in library_config:
+                raise build_error(
+                    ErrorCategory.CONFIG_INVALID,
+                    f"providerOptions.output_config.{key} 与已映射字段重名，请改用统一请求字段",
+                    provider=self.name,
+                )
+
+            merged[key] = value
+
+        for key, value in library_config.items():
+            merged[key] = value
+
+        return merged
 
     def resolve_max_tokens(self, request: ModelRequest) -> int:
         """
@@ -280,12 +375,25 @@ class AnthropicModelClient(BaseModelClient):
             else:
                 params["tool_choice"] = {"type": tool_choice.type}
 
+        thinking, effort = build_reasoning_params(request.reasoning, self.name)
+        if thinking is not None:
+            params["thinking"] = thinking
+
+        library_config: dict[str, Any] = {}
+        if effort is not None:
+            library_config["effort"] = effort
+
         response_format = request.response_format
         if response_format is not None and response_format.type == "json_schema":
-            params["output_config"] = {"format": {"type": "json_schema", "schema": response_format.json_schema}}
+            library_config["format"] = {"type": "json_schema", "schema": response_format.json_schema}
 
-        if context.extra_body:
-            params["extra_body"] = context.extra_body
+        extra_body = dict(context.extra_body)
+        output_config = self.merge_output_config(library_config, extra_body)
+        if output_config is not None:
+            params["output_config"] = output_config
+
+        if extra_body:
+            params["extra_body"] = extra_body
 
         return params
 
@@ -304,7 +412,7 @@ class AnthropicModelClient(BaseModelClient):
         request_id = stream.response.headers.get("request-id")
         message: dict[str, Any] = {}
         raw_usage: dict[str, Any] = {}
-        blocks: dict[int, dict[str, str]] = {}
+        blocks: dict[int, dict[str, Any]] = {}
         tool_indexes: dict[int, int] = {}
         stop_reason: str | None = None
         try:
@@ -325,6 +433,13 @@ class AnthropicModelClient(BaseModelClient):
                         text_event = sequencer.text(block.get("text"))
                         if text_event is not None:
                             yield text_event
+                    elif block.get("type") == "thinking":
+                        blocks[block_index] = {"type": "thinking", "thinking": block.get("thinking") or "", "signature": block.get("signature") or ""}
+                        reasoning_event = sequencer.reasoning(block.get("thinking"))
+                        if reasoning_event is not None:
+                            yield reasoning_event
+                    elif block.get("type") == "redacted_thinking":
+                        blocks[block_index] = {"type": "redacted_thinking", "data": block.get("data")}
                     elif block.get("type") == "tool_use":
                         tool_index = len(tool_indexes)
                         tool_indexes[block_index] = tool_index
@@ -340,6 +455,13 @@ class AnthropicModelClient(BaseModelClient):
                         text_event = sequencer.text(delta.get("text"))
                         if text_event is not None:
                             yield text_event
+                    elif delta.get("type") == "thinking_delta" and block_index in blocks:
+                        blocks[block_index]["thinking"] += delta.get("thinking") or ""
+                        reasoning_event = sequencer.reasoning(delta.get("thinking"))
+                        if reasoning_event is not None:
+                            yield reasoning_event
+                    elif delta.get("type") == "signature_delta" and block_index in blocks:
+                        blocks[block_index]["signature"] += delta.get("signature") or ""
                     elif delta.get("type") == "input_json_delta" and block_index in tool_indexes:
                         blocks[block_index]["arguments"] += delta.get("partial_json") or ""
                         delta_event = sequencer.tool_delta(tool_indexes[block_index], None, None, delta.get("partial_json"))
@@ -371,7 +493,7 @@ class AnthropicModelClient(BaseModelClient):
         finally:
             await stream.close()
 
-    def build_stream_parts(self, blocks: dict[int, dict[str, str]]) -> list[ResponseContentPart]:
+    def build_stream_parts(self, blocks: dict[int, dict[str, Any]]) -> list[ResponseContentPart]:
         """
         按 block 序号组装累积内容，无参数的工具调用补为空对象
         """
@@ -380,6 +502,10 @@ class AnthropicModelClient(BaseModelClient):
             block = blocks[block_index]
             if block["type"] == "text":
                 content_parts.append(TextPart(text=block["text"]))
+                continue
+
+            if block["type"] in ("thinking", "redacted_thinking"):
+                content_parts.append(map_thinking_block(block))
                 continue
 
             content_parts.append(ToolCallPart(id=block["id"], name=block["name"], arguments=block["arguments"] or "{}"))

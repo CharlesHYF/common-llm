@@ -11,7 +11,7 @@
 common-llm 是一个可直接复制进项目的 Python 库，把三家模型 API、OpenAI 与 Gemini 图片生成和两个 Coding Agent 的调用、流式事件、错误与配置统一成同一套契约，底层全部经由各厂商官方 SDK 调用。它解决的是每个项目重复封装 SDK、CLI、凭证与错误处理的问题。它不是 HTTP 网关，不做自动模型路由、成本优化或 Agent 编排，调用方始终显式指定 Provider 与模型。
 
 ## 特性
-- 模型 API：OpenAI（Responses 与 Chat Completions）、Anthropic Messages、Gemini generateContent；支持非流式与流式生成、工具调用、结构化输出、图片输入，厂商原生参数经 SDK 的 extra body 机制透传。
+- 模型 API：OpenAI（Responses 与 Chat Completions）、Anthropic Messages、Gemini generateContent；支持非流式与流式生成、工具调用、结构化输出、图片输入、思考（reasoning）参数与思考内容回传，厂商原生参数经 SDK 的 extra body 机制透传。
 - 图片生成：OpenAI（Images API 或 Responses `image_generation` 工具，可配置）与 Gemini（generateContent 原生出图）；支持文生图、图生图、蒙版、流式部分图片与多张生成，路径不支持原生多张时按配置并发库内循环。
 - Coding Agent：Claude Code（`claude-agent-sdk`）与 Codex（`openai-codex`，App Server），支持流式事件、会话恢复、中断与运行中审批。
 - 配置：YAML / JSON 文件、`${ENV}` 引用、可注入的 `ConfigProvider`（如数据库），按字段合并，`reload()` 失败时保留旧配置。
@@ -105,7 +105,7 @@ async def summarize(llm: CommonLlm) -> ModelResponse:
 ```
 
 ### 流式输出
-`stream()` 返回 async 迭代器，事件依次为 `started`、`text_delta` / `tool_call_delta`、`usage`、`completed`；失败时以唯一的 `error` 事件结束，不抛异常。提前退出循环即取消请求，适配层会关闭底层流。
+`stream()` 返回 async 迭代器，事件依次为 `started`、`reasoning_delta` / `text_delta` / `tool_call_delta`、`usage`、`completed`；失败时以唯一的 `error` 事件结束，不抛异常。提前退出循环即取消请求，适配层会关闭底层流。
 
 ```python
 from common_llm import CommonLlm, Message, ModelCompletedEvent, ModelErrorEvent, ModelRequest, ModelTextDeltaEvent
@@ -195,6 +195,43 @@ async def extract_city(llm: CommonLlm) -> Any:
     return json.loads(response.text)
 ```
 
+### 思考（reasoning）
+`ModelRequest.reasoning` 统一设置思考强度、思考预算与是否返回思考内容；三个字段都不设置，或只设置 `include_content=False` 时，不发送任何思考参数。
+
+| 字段 | OpenAI Responses | OpenAI Chat Completions | Anthropic | Gemini |
+|---|---|---|---|---|
+| `effort`（`none` / `minimal` / `low` / `medium` / `high`） | `reasoning.effort` | `reasoning_effort` | `none` 为 `thinking.type=disabled`，`low` / `medium` / `high` 为 `output_config.effort`，`minimal` 不支持 | `none` 为 `thinkingBudget=0`，其余为大写 `thinkingLevel` |
+| `budget_tokens` | 不支持 | 不支持 | `thinking.type=enabled` 加 `budget_tokens` | `thinkingBudget` |
+| `include_content=True` | `reasoning.summary=auto` | 不支持 | `thinking.display=summarized`，没有 `thinking` 时开启 `adaptive` | `includeThoughts=true` |
+
+- "不支持" 报 `SDK_UNSUPPORTED_FEATURE`，不就近替换；`effort` 与 `budget_tokens` 同时设置、`effort=none` 且 `include_content=True`、`budget_tokens < 0`、reasoning 片段出现在 assistant 以外的消息时报 `CONFIG_INVALID`。
+- 响应的 `content_parts` 按厂商原始顺序包含 `ReasoningPart`（`id`、`text`、`signature`、`redacted`），`text` 与 `tool_calls` 不含思考内容；流式时思考文本以 `reasoning_delta` 事件输出，签名只出现在 `completed.response` 中。
+- 开启思考后的多轮工具调用，把上一轮 `content_parts` 原样放进 assistant 消息即可，适配层按原顺序回传给同一 Provider（OpenAI Responses 的 reasoning 条目、Chat Completions 兼容端点的 `reasoning_content`、Anthropic 的 thinking 与 redacted_thinking 块、Gemini 的 thought 片段与 `thoughtSignature`），缺少回传所需数据的片段直接跳过。
+- `xhigh`、`max` 等其他档位经 `provider_options` 传入；只有设置了 `reasoning` 时，`reasoning`、`reasoning_effort`、`thinking`、`generationConfig.thinkingConfig` 才算已映射字段。Anthropic 的 `output_config` 按子键合并，`provider_options.output_config` 与本库写入的 `effort`、`format` 子键重名时报 `CONFIG_INVALID`。
+
+```python
+from common_llm import CommonLlm, Message, ModelRequest, ModelResponse, Reasoning, ReasoningPart, ToolResultPart
+
+
+async def ask_with_reasoning(llm: CommonLlm, request: ModelRequest) -> ModelResponse:
+    thinking_request = request.model_copy(update={"reasoning": Reasoning(effort="medium", include_content=True)})
+    first = await llm.generate(thinking_request)
+    for part in first.content_parts:
+        if isinstance(part, ReasoningPart) and part.text:
+            print(f"思考摘要：{part.text}")
+
+    if not first.tool_calls:
+        return first
+
+    call = first.tool_calls[0]
+    follow_up = [
+        *thinking_request.messages,
+        Message(role="assistant", content=list(first.content_parts)),
+        Message(role="tool", content=[ToolResultPart(tool_call_id=call.id, content="晴，18 到 25 度")]),
+    ]
+    return await llm.generate(thinking_request.model_copy(update={"messages": follow_up}))
+```
+
 ### 图片输入
 `ImagePart` 提供 `url`，或提供 `base64` 加 `mime_type`，二者只能选一种。
 
@@ -219,7 +256,7 @@ async def describe_image(llm: CommonLlm, image_path: Path) -> str:
 ```
 
 ### 厂商原生参数
-请求级 `provider_options` 与配置级 `native_options` 合并后（请求级优先）经 SDK 的 extra body 机制透传：OpenAI / Anthropic 为 `extra_body`，Gemini 为 `HttpOptions.extra_body`（按字段深度合并）。键与已映射字段重名（如 `model`、`messages`、`tools`）时报 `CONFIG_INVALID`，不会静默覆盖。
+请求级 `provider_options` 与配置级 `native_options` 合并后（请求级优先）经 SDK 的 extra body 机制透传：OpenAI / Anthropic 为 `extra_body`，Gemini 为 `HttpOptions.extra_body`（按字段深度合并）。键与已映射字段重名（如 `model`、`messages`、`tools`）时报 `CONFIG_INVALID`，不会静默覆盖；思考参数相关的键见上文 "思考（reasoning）"。
 
 ```python
 from common_llm import CommonLlm, Message, ModelRequest, ModelResponse
@@ -591,6 +628,8 @@ async def generate_or_none(llm: CommonLlm) -> str | None:
 - `anthropic` 2.8.0 的 `messages.create` 不提供 `temperature` 参数，请求带 `temperature` 时报 `SDK_UNSUPPORTED_FEATURE`；如需设置请放入 `provider_options`。
 - Gemini SDK 不支持单独设置连接超时，`connect_timeout_seconds` 对 Gemini 不生效；Gemini 没有请求 ID，`request_id` 为 `None`。
 - 流式响应的 `raw_response` 只在 OpenAI Responses 中提供，其余为 `None`。
+- OpenAI Responses 的多段思考摘要合并为一段文本（以空行连接），回传时作为一段摘要发送；`reasoning_text` 内容不映射。Chat Completions 的 `reasoning_content` 不是 OpenAI 官方字段，只有 DeepSeek 等兼容端点返回。
+- `google-genai` 3.3.0 把 `generationConfig.thinkingConfig` 的子键按 snake_case 发送（如 `thinking_level`），Gemini 接口同时接受 snake_case 与 camelCase 写法。
 - Agent 子进程由 SDK 启动和结束：`kill_grace_seconds` 不生效（Claude SDK 关闭 stdin 后等待 5 秒再发 SIGTERM，Codex SDK 等待 2 秒后强制结束）；SDK 不暴露退出码，`AgentResult.exit_code` 始终为 `None`；SDK 不暴露原始输出行，`max_output_bytes` 与 Codex 的 `max_line_bytes` 按消息重新序列化后的字节数计算。
 - 两个 Agent SDK 都会把父进程环境变量与传入的 `env` 合并，本库把未列入 `env_allowlist` 且不属于运行必需（`PATH`、`HOME` 等）的变量置为空字符串，而不是从子进程环境中移除。
 - `openai-codex` 的 `AsyncCodex` 不接受审批处理器，Codex 适配器改用 `CodexClient` 并在线程中调用；为保证审批事件与通知的先后顺序，适配器覆盖了 `CodexClient` 的内部方法 `_coerce_notification`，升级 `openai-codex` 时需要复核。

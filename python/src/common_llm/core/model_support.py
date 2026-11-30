@@ -2,25 +2,28 @@
 """
 模型适配层共用的请求校验、原生参数合并、响应组装与流式事件编号工具
 创建日期：2026-11-16
-修改日期：2026-11-16
+修改日期：2026-11-30
 """
 import json
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from common_llm.core.errors import ErrorCategory, ErrorInfo, build_error
+from common_llm.core.errors import CommonLlmError, ErrorCategory, ErrorInfo, build_error
 from common_llm.core.types import (
     FinishReason,
     ImagePart,
     ModelCompletedEvent,
     ModelErrorEvent,
+    ModelReasoningDeltaEvent,
     ModelRequest,
     ModelResponse,
     ModelStartedEvent,
     ModelTextDeltaEvent,
     ModelToolCallDeltaEvent,
     ModelUsageEvent,
+    Reasoning,
+    ReasoningPart,
     ResponseContentPart,
     TextPart,
     ToolCall,
@@ -79,6 +82,7 @@ def validate_model_request(request: ModelRequest, provider: str) -> None:
         if not response_format.name or response_format.json_schema is None:
             raise build_error(ErrorCategory.CONFIG_INVALID, "responseFormat.type 为 json_schema 时必须提供 name 与 schema", provider=provider)
 
+    validate_reasoning(request.reasoning, provider)
     for message in request.messages:
         if not message.content:
             raise build_error(ErrorCategory.CONFIG_INVALID, "每条消息的 content 至少包含 1 个片段", provider=provider)
@@ -86,6 +90,42 @@ def validate_model_request(request: ModelRequest, provider: str) -> None:
         for part in message.content:
             if isinstance(part, ImagePart):
                 validate_image_part(part, provider)
+            elif isinstance(part, ReasoningPart) and message.role != "assistant":
+                raise build_error(ErrorCategory.CONFIG_INVALID, "reasoning 片段只能出现在 assistant 消息中", provider=provider)
+
+
+def has_reasoning_options(reasoning: Reasoning | None) -> bool:
+    """
+    判断请求是否设置了思考参数，空对象或只有 includeContent 为 false 时视为未设置
+    """
+    if reasoning is None:
+        return False
+
+    return reasoning.effort is not None or reasoning.budget_tokens is not None or reasoning.include_content is True
+
+
+def validate_reasoning(reasoning: Reasoning | None, provider: str) -> None:
+    """
+    校验思考参数的组合与取值，厂商自身的取值范围交给厂商校验
+    """
+    if reasoning is None:
+        return
+
+    if reasoning.effort is not None and reasoning.budget_tokens is not None:
+        raise build_error(ErrorCategory.CONFIG_INVALID, "reasoning.effort 与 reasoning.budgetTokens 不能同时设置", provider=provider)
+
+    if reasoning.effort == "none" and reasoning.include_content is True:
+        raise build_error(ErrorCategory.CONFIG_INVALID, "reasoning.effort 为 none 时不能设置 includeContent 为 true", provider=provider)
+
+    if reasoning.budget_tokens is not None and reasoning.budget_tokens < 0:
+        raise build_error(ErrorCategory.CONFIG_INVALID, "reasoning.budgetTokens 不能小于 0", provider=provider)
+
+
+def build_unsupported_reasoning_error(provider: str, field_description: str) -> CommonLlmError:
+    """
+    组装 Provider 不支持某个思考参数时的 SDK_UNSUPPORTED_FEATURE 错误
+    """
+    return build_error(ErrorCategory.SDK_UNSUPPORTED_FEATURE, f"provider {provider} 不支持 {field_description}", provider=provider)
 
 
 def validate_image_part(part: ImagePart, provider: str) -> None:
@@ -236,6 +276,13 @@ class ModelEventSequencer:
             return None
 
         return ModelTextDeltaEvent(trace_id=self.trace_id, sequence=self._take_sequence(), provider=self.provider, text=text)
+
+    def reasoning(self, text: str | None) -> ModelReasoningDeltaEvent | None:
+        # 空字符串增量不发出
+        if not text:
+            return None
+
+        return ModelReasoningDeltaEvent(trace_id=self.trace_id, sequence=self._take_sequence(), provider=self.provider, text=text)
 
     def tool_delta(self, index: int, call_id: str | None, name: str | None, arguments_delta: str | None) -> ModelToolCallDeltaEvent | None:
         # 首个增量带 id 与 name，即使参数为空也发出；后续空参数增量不发出

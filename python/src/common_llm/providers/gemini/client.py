@@ -2,11 +2,12 @@
 """
 基于官方 google-genai SDK 的 Gemini generateContent 适配器
 创建日期：2026-11-16
-修改日期：2026-11-16
+修改日期：2026-11-30
 """
 import base64
 import json
 from collections.abc import AsyncGenerator
+from dataclasses import dataclass
 from typing import Any
 
 from google import genai
@@ -23,6 +24,7 @@ from common_llm.core.model_support import (
     collect_text,
     compact_json,
     dump_sdk_object,
+    has_reasoning_options,
 )
 from common_llm.core.settings import ProviderSettings
 from common_llm.core.types import (
@@ -35,7 +37,10 @@ from common_llm.core.types import (
     ImagePart,
     Message,
     ModelEvent,
+    ModelRequest,
     ModelResponse,
+    Reasoning,
+    ReasoningPart,
     ResponseContentPart,
     TextPart,
     ToolCallPart,
@@ -65,6 +70,8 @@ MAPPED_GENERATION_KEYS = (
     "responseSchema",
     "response_schema",
 )
+# 只在请求设置了 reasoning 时才算已映射字段的 generationConfig 键
+THINKING_GENERATION_KEYS = ("thinkingConfig", "thinking_config")
 TIMEOUT_ERROR_NAMES = ("TimeoutException", "ReadTimeout", "ConnectTimeout", "WriteTimeout", "PoolTimeout")
 NETWORK_ERROR_NAMES = ("ConnectError", "NetworkError", "RemoteProtocolError", "ReadError", "WriteError")
 
@@ -114,13 +121,43 @@ def read_finish_reason(candidate: types.Candidate) -> str | None:
     return str(candidate.finish_reason.value)
 
 
-def collect_response_parts(response: types.GenerateContentResponse, tool_count: int) -> tuple[list[ResponseContentPart], str | None]:
+@dataclass
+class GeminiFragment:
     """
-    提取首个候选的文本与函数调用，跳过 thought 部分，缺少 id 的函数调用按出现顺序生成 id
+    由单个厂商片段转换出的内容片段，has_signature 记录该厂商片段是否带 thoughtSignature
     """
-    content_parts: list[ResponseContentPart] = []
+
+    part: TextPart | ToolCallPart | ReasoningPart
+    has_signature: bool
+
+
+def encode_thought_signature(signature: bytes | None) -> str | None:
+    """
+    把 SDK 解码后的签名字节按标准 base64 重新编码
+    """
+    if signature is None:
+        return None
+
+    return base64.b64encode(signature).decode("ascii")
+
+
+def decode_thought_signature(signature: str | None) -> bytes | None:
+    """
+    把 reasoning 片段中的标准 base64 签名解码为 SDK 需要的字节
+    """
+    if not signature:
+        return None
+
+    return base64.b64decode(signature)
+
+
+def collect_response_parts(response: types.GenerateContentResponse, tool_count: int) -> tuple[list[GeminiFragment], str | None]:
+    """
+    提取首个候选的思考、文本与函数调用，带签名的非 thought 片段先产生只含签名的 reasoning 片段，缺少 id 的函数调用按出现顺序生成 id
+    """
+    fragments: list[GeminiFragment] = []
     if not response.candidates:
-        return content_parts, None
+        return fragments, None
 
     candidate = response.candidates[0]
     parts: list[types.Part] = []
@@ -129,18 +166,61 @@ def collect_response_parts(response: types.GenerateContentResponse, tool_count: 
 
     next_tool_count = tool_count
     for part in parts:
+        signature = encode_thought_signature(part.thought_signature)
+        has_signature = signature is not None
         if part.thought is True:
+            fragments.append(GeminiFragment(ReasoningPart(text=part.text or "", signature=signature), has_signature))
             continue
 
+        if has_signature:
+            fragments.append(GeminiFragment(ReasoningPart(signature=signature), True))
+
         if part.text is not None:
-            content_parts.append(TextPart(text=part.text))
+            # 只带签名的空文本片段只产生 reasoning 片段
+            if part.text == "" and has_signature:
+                continue
+
+            fragments.append(GeminiFragment(TextPart(text=part.text), has_signature))
         elif part.function_call is not None:
             function_call = part.function_call
             call_id = function_call.id or f"gemini_call_{next_tool_count}"
             next_tool_count += 1
-            content_parts.append(ToolCallPart(id=call_id, name=function_call.name or "", arguments=compact_json(function_call.args or {})))
+            tool_part = ToolCallPart(id=call_id, name=function_call.name or "", arguments=compact_json(function_call.args or {}))
+            fragments.append(GeminiFragment(tool_part, has_signature))
 
-    return content_parts, read_finish_reason(candidate)
+    return fragments, read_finish_reason(candidate)
+
+
+def append_stream_fragment(accumulated: list[GeminiFragment], fragment: GeminiFragment) -> None:
+    """
+    把流式片段合并进上一个同类片段，任一方的厂商片段带签名时不合并，作为新片段追加
+    """
+    if accumulated:
+        last = accumulated[-1]
+        is_unsigned = not last.has_signature and not fragment.has_signature
+        if is_unsigned and isinstance(last.part, TextPart) and isinstance(fragment.part, TextPart):
+            last.part = TextPart(text=last.part.text + fragment.part.text)
+            return
+
+        if is_unsigned and isinstance(last.part, ReasoningPart) and isinstance(fragment.part, ReasoningPart):
+            last_text = last.part.text
+            fragment_text = fragment.part.text
+            if last_text is not None and fragment_text is not None:
+                last.part = ReasoningPart(text=last_text + fragment_text)
+                return
+
+    accumulated.append(fragment)
+
+
+def extract_content_parts(fragments: list[GeminiFragment]) -> list[ResponseContentPart]:
+    """
+    按顺序取出片段中的内容片段
+    """
+    content_parts: list[ResponseContentPart] = []
+    for fragment in fragments:
+        content_parts.append(fragment.part)
+
+    return content_parts
 
 
 def has_tool_call_part(content_parts: list[ResponseContentPart]) -> bool:
@@ -177,6 +257,73 @@ def find_tool_names(messages: list[Message]) -> dict[str, str]:
     return tool_names
 
 
+def build_thinking_config(reasoning: Reasoning | None) -> types.ThinkingConfig | None:
+    """
+    组装 thinkingConfig，none 映射为 thinkingBudget 0，其余档位映射为大写 thinkingLevel，未设置任何思考参数时返回 None
+    """
+    if reasoning is None:
+        return None
+
+    thinking_config = types.ThinkingConfig()
+    is_configured = False
+    if reasoning.effort == "none":
+        thinking_config.thinking_budget = 0
+        is_configured = True
+    elif reasoning.effort is not None:
+        thinking_config.thinking_level = types.ThinkingLevel(reasoning.effort.upper())
+        is_configured = True
+
+    if reasoning.budget_tokens is not None:
+        thinking_config.thinking_budget = reasoning.budget_tokens
+        is_configured = True
+
+    if reasoning.include_content is True:
+        thinking_config.include_thoughts = True
+        is_configured = True
+
+    if not is_configured:
+        return None
+
+    return thinking_config
+
+
+def build_message_parts(message: Message, tool_names: dict[str, str]) -> list[types.Part]:
+    """
+    转换单条消息的内容片段，只含签名的 reasoning 片段把签名挂到其后的文本或函数调用片段上
+    """
+    parts: list[types.Part] = []
+    pending_signature: bytes | None = None
+    for part in message.content:
+        if isinstance(part, ReasoningPart):
+            if part.text is not None:
+                parts.append(types.Part(text=part.text, thought=True, thought_signature=decode_thought_signature(part.signature)))
+            elif part.signature:
+                # 连续两个只含签名的片段时，前一个签名单独作为空文本片段发送
+                if pending_signature is not None:
+                    parts.append(types.Part(text="", thought_signature=pending_signature))
+
+                pending_signature = decode_thought_signature(part.signature)
+        elif isinstance(part, TextPart):
+            parts.append(types.Part(text=part.text, thought_signature=pending_signature))
+            pending_signature = None
+        elif isinstance(part, ImagePart):
+            parts.append(build_media_part(part))
+        elif isinstance(part, ToolCallPart):
+            arguments = json.loads(part.arguments) if part.arguments else {}
+            function_call = types.FunctionCall(id=part.id, name=part.name, args=arguments)
+            parts.append(types.Part(function_call=function_call, thought_signature=pending_signature))
+            pending_signature = None
+        elif isinstance(part, ToolResultPart):
+            result_key = "error" if part.is_error else "output"
+            function_response = types.FunctionResponse(id=part.tool_call_id, name=tool_names.get(part.tool_call_id, ""), response={result_key: part.content})
+            parts.append(types.Part(function_response=function_response))
+
+    if pending_signature is not None:
+        parts.append(types.Part(text="", thought_signature=pending_signature))
+
+    return parts
+
+
 def build_gemini_contents(messages: list[Message]) -> tuple[str | None, list[types.Content]]:
     """
     system 消息合并为 systemInstruction，assistant 映射为 model 角色，tool 结果映射为 functionResponse
@@ -189,22 +336,8 @@ def build_gemini_contents(messages: list[Message]) -> tuple[str | None, list[typ
             system_texts.append(collect_text(message.content))
             continue
 
-        parts: list[types.Part] = []
-        for part in message.content:
-            if isinstance(part, TextPart):
-                parts.append(types.Part(text=part.text))
-            elif isinstance(part, ImagePart):
-                parts.append(build_media_part(part))
-            elif isinstance(part, ToolCallPart):
-                arguments = json.loads(part.arguments) if part.arguments else {}
-                parts.append(types.Part(function_call=types.FunctionCall(id=part.id, name=part.name, args=arguments)))
-            elif isinstance(part, ToolResultPart):
-                result_key = "error" if part.is_error else "output"
-                function_response = types.FunctionResponse(id=part.tool_call_id, name=tool_names.get(part.tool_call_id, ""), response={result_key: part.content})
-                parts.append(types.Part(function_response=function_response))
-
         role = "model" if message.role == "assistant" else "user"
-        contents.append(types.Content(role=role, parts=parts))
+        contents.append(types.Content(role=role, parts=build_message_parts(message, tool_names)))
 
     if not system_texts:
         return None, contents
@@ -247,15 +380,19 @@ class GeminiModelClient(BaseModelClient):
     async def close_native_client(self) -> None:
         await self._client.aio.aclose()
 
-    def merge_options(self, request: Any) -> dict[str, Any]:
+    def merge_options(self, request: ModelRequest) -> dict[str, Any]:
         merged = super().merge_options(request)
+        mapped_generation_keys: tuple[str, ...] = MAPPED_GENERATION_KEYS
+        if has_reasoning_options(request.reasoning):
+            mapped_generation_keys = MAPPED_GENERATION_KEYS + THINKING_GENERATION_KEYS
+
         for config_key in GENERATION_CONFIG_KEYS:
             generation_config = merged.get(config_key)
             if not isinstance(generation_config, dict):
                 continue
 
             for key in generation_config:
-                if key in MAPPED_GENERATION_KEYS:
+                if key in mapped_generation_keys:
                     raise build_error(
                         ErrorCategory.CONFIG_INVALID,
                         f"providerOptions.{config_key}.{key} 与已映射字段重名，请改用统一请求字段",
@@ -283,6 +420,10 @@ class GeminiModelClient(BaseModelClient):
 
         if request.max_output_tokens is not None:
             config.max_output_tokens = request.max_output_tokens
+
+        thinking_config = build_thinking_config(request.reasoning)
+        if thinking_config is not None:
+            config.thinking_config = thinking_config
 
         if request.tools:
             declarations: list[types.FunctionDeclaration] = []
@@ -315,7 +456,8 @@ class GeminiModelClient(BaseModelClient):
     async def invoke_generate(self, context: ModelCallContext) -> ModelResponse:
         system_text, contents = build_gemini_contents(context.request.messages)
         response = await self._client.aio.models.generate_content(model=context.model, contents=contents, config=self.build_config(context, system_text))
-        content_parts, finish_reason = collect_response_parts(response, 0)
+        fragments, finish_reason = collect_response_parts(response, 0)
+        content_parts = extract_content_parts(fragments)
         raw_response: dict[str, Any] | None = None
         if context.request.include_raw_response is True:
             raw_response = dump_sdk_object(response)
@@ -339,8 +481,8 @@ class GeminiModelClient(BaseModelClient):
         is_started = False
         model: str | None = None
         response_id: str | None = None
-        text_parts: list[str] = []
-        tool_parts: list[ToolCallPart] = []
+        accumulated: list[GeminiFragment] = []
+        tool_count = 0
         finish_reason: str | None = None
         usage_metadata: types.GenerateContentResponseUsageMetadata | None = None
         try:
@@ -351,18 +493,29 @@ class GeminiModelClient(BaseModelClient):
                     response_id = chunk.response_id
                     yield sequencer.started(model, response_id)
 
-                content_parts, chunk_finish = collect_response_parts(chunk, len(tool_parts))
-                for part in content_parts:
-                    if isinstance(part, TextPart):
-                        text_parts.append(part.text)
+                fragments, chunk_finish = collect_response_parts(chunk, tool_count)
+                for fragment in fragments:
+                    part = fragment.part
+                    if isinstance(part, ReasoningPart):
+                        reasoning_event = sequencer.reasoning(part.text)
+                        if reasoning_event is not None:
+                            yield reasoning_event
+                    elif isinstance(part, TextPart):
                         text_event = sequencer.text(part.text)
                         if text_event is not None:
                             yield text_event
                     elif isinstance(part, ToolCallPart):
-                        delta_event = sequencer.tool_delta(len(tool_parts), part.id, part.name, part.arguments)
-                        tool_parts.append(part)
+                        delta_event = sequencer.tool_delta(tool_count, part.id, part.name, part.arguments)
+                        tool_count += 1
                         if delta_event is not None:
                             yield delta_event
+
+                    # 不带签名的空文本与空思考片段没有内容，不进入累积结果
+                    is_empty_text = isinstance(part, TextPart | ReasoningPart) and not part.text
+                    if is_empty_text and not fragment.has_signature:
+                        continue
+
+                    append_stream_fragment(accumulated, fragment)
 
                 if chunk_finish:
                     finish_reason = chunk_finish
@@ -374,14 +527,7 @@ class GeminiModelClient(BaseModelClient):
             if close_stream is not None:
                 await close_stream()
 
-        final_parts: list[ResponseContentPart] = []
-        full_text = "".join(text_parts)
-        if full_text:
-            final_parts.append(TextPart(text=full_text))
-
-        for tool_part in tool_parts:
-            final_parts.append(tool_part)
-
+        final_parts = extract_content_parts(accumulated)
         usage = map_gemini_usage(usage_metadata)
         if usage_metadata is not None:
             yield sequencer.usage(usage)
@@ -391,7 +537,7 @@ class GeminiModelClient(BaseModelClient):
             model=model,
             response_id=response_id,
             content_parts=final_parts,
-            finish_reason=map_gemini_finish(finish_reason, len(tool_parts) > 0),
+            finish_reason=map_gemini_finish(finish_reason, tool_count > 0),
             vendor_finish_reason=finish_reason,
             usage=usage,
             trace_id=context.trace_id,

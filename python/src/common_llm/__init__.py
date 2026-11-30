@@ -2,7 +2,7 @@
 """
 common-llm 包入口，导出 CommonLlm 门面与契约类型
 创建日期：2026-11-16
-修改日期：2026-11-16
+修改日期：2026-11-30
 """
 from common_llm.config import CommonLlmConfig, ConfigProvider, FileConfigProvider
 from common_llm.core import (
@@ -50,6 +50,7 @@ from common_llm.core import (
     ModelCompletedEvent,
     ModelErrorEvent,
     ModelEvent,
+    ModelReasoningDeltaEvent,
     ModelRequest,
     ModelResponse,
     ModelStartedEvent,
@@ -58,6 +59,9 @@ from common_llm.core import (
     ModelUsageEvent,
     ProviderCapability,
     ProviderSettings,
+    Reasoning,
+    ReasoningEffort,
+    ReasoningPart,
     ResponseFormat,
     TextPart,
     ToolCall,
@@ -120,6 +124,7 @@ __all__ = [
     "ModelErrorEvent",
     "ModelEvent",
     "ModelRequest",
+    "ModelReasoningDeltaEvent",
     "ModelResponse",
     "ModelStartedEvent",
     "ModelTextDeltaEvent",
@@ -127,6 +132,9 @@ __all__ = [
     "ModelUsageEvent",
     "ProviderCapability",
     "ProviderSettings",
+    "Reasoning",
+    "ReasoningEffort",
+    "ReasoningPart",
     "ResponseFormat",
     "TextPart",
     "ToolCall",

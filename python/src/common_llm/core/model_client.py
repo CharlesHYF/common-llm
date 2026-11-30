@@ -2,7 +2,7 @@
 """
 ModelClient 抽象接口与各 Provider 共用的调用流程
 创建日期：2026-11-16
-修改日期：2026-11-16
+修改日期：2026-11-30
 """
 import asyncio
 import time
@@ -16,6 +16,7 @@ from common_llm.core.ids import IdFactory, resolve_trace_id
 from common_llm.core.model_support import (
     ModelCallContext,
     ModelEventSequencer,
+    has_reasoning_options,
     merge_provider_options,
     resolve_model_name,
     validate_model_request,
@@ -80,6 +81,8 @@ class BaseModelClient(ModelClient):
     """
 
     mapped_option_keys: tuple[str, ...] = ()
+    # 只在请求设置了 reasoning 时才算已映射字段的顶层参数名
+    reasoning_option_keys: tuple[str, ...] = ()
     features: tuple[str, ...] = ()
 
     def __init__(self, settings: ProviderSettings, trace_id_factory: IdFactory | None = None) -> None:
@@ -115,7 +118,16 @@ class BaseModelClient(ModelClient):
         """
         合并原生参数并做重名校验，子类可覆盖以处理厂商特殊键
         """
-        return merge_provider_options(self.settings.native_options, request.provider_options, self.mapped_option_keys, self.name)
+        return merge_provider_options(self.settings.native_options, request.provider_options, self.resolve_mapped_keys(request), self.name)
+
+    def resolve_mapped_keys(self, request: ModelRequest) -> tuple[str, ...]:
+        """
+        获取本次请求的已映射参数名，请求设置了 reasoning 时加入思考参数名
+        """
+        if has_reasoning_options(request.reasoning):
+            return self.mapped_option_keys + self.reasoning_option_keys
+
+        return self.mapped_option_keys
 
     @abstractmethod
     async def invoke_generate(self, context: ModelCallContext) -> ModelResponse:

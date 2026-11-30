@@ -2,16 +2,24 @@
 """
 统一请求与 OpenAI Responses API 参数、响应之间的映射
 创建日期：2026-11-16
-修改日期：2026-11-16
+修改日期：2026-11-30
 """
 from typing import Any
 
-from common_llm.core.model_support import ModelCallContext, build_model_response, collect_text, read_mapping
+from common_llm.core.model_support import (
+    ModelCallContext,
+    build_model_response,
+    build_unsupported_reasoning_error,
+    collect_text,
+    read_mapping,
+)
 from common_llm.core.types import (
     FinishReason,
     ImagePart,
     Message,
     ModelResponse,
+    Reasoning,
+    ReasoningPart,
     ResponseContentPart,
     TextPart,
     ToolCallPart,
@@ -31,6 +39,9 @@ RESPONSES_MAPPED_KEYS = (
     "max_output_tokens",
     "stream",
 )
+RESPONSES_REASONING_KEYS = ("reasoning",)
+# 多段思考摘要合并为一段文本时使用的分隔符
+SUMMARY_SEPARATOR = "\n\n"
 
 
 def build_image_url(part: ImagePart) -> str:
@@ -57,6 +68,51 @@ def build_user_content(message: Message) -> list[dict[str, Any]]:
     return content
 
 
+def build_reasoning_item(part: ReasoningPart) -> dict[str, Any] | None:
+    """
+    把 reasoning 片段转为 reasoning 输入条目，缺少 id 时无法回传，返回 None
+    """
+    if part.id is None:
+        return None
+
+    summary: list[dict[str, Any]] = []
+    if part.text is not None:
+        summary.append({"type": "summary_text", "text": part.text})
+
+    item: dict[str, Any] = {
+        "type": "reasoning",
+        "id": part.id,
+        "summary": summary,
+    }
+    if part.signature is not None:
+        item["encrypted_content"] = part.signature
+
+    return item
+
+
+def build_responses_reasoning(reasoning: Reasoning | None, provider: str) -> dict[str, Any] | None:
+    """
+    组装 reasoning 参数，budgetTokens 不支持，未设置任何思考参数时返回 None
+    """
+    if reasoning is None:
+        return None
+
+    if reasoning.budget_tokens is not None:
+        raise build_unsupported_reasoning_error(provider, "reasoning.budgetTokens")
+
+    reasoning_param: dict[str, Any] = {}
+    if reasoning.effort is not None:
+        reasoning_param["effort"] = reasoning.effort
+
+    if reasoning.include_content is True:
+        reasoning_param["summary"] = "auto"
+
+    if not reasoning_param:
+        return None
+
+    return reasoning_param
+
+
 def build_responses_input(messages: list[Message]) -> tuple[str | None, list[dict[str, Any]]]:
     """
     system 消息合并为 instructions，其余消息转为 input 条目
@@ -73,7 +129,11 @@ def build_responses_input(messages: list[Message]) -> tuple[str | None, list[dic
             continue
 
         for part in message.content:
-            if isinstance(part, TextPart) and message.role == "assistant":
+            if isinstance(part, ReasoningPart):
+                reasoning_item = build_reasoning_item(part)
+                if reasoning_item is not None:
+                    items.append(reasoning_item)
+            elif isinstance(part, TextPart) and message.role == "assistant":
                 items.append({"role": "assistant", "content": part.text})
             elif isinstance(part, ToolCallPart):
                 items.append({"type": "function_call", "call_id": part.id, "name": part.name, "arguments": part.arguments})
@@ -86,7 +146,7 @@ def build_responses_input(messages: list[Message]) -> tuple[str | None, list[dic
     return "\n".join(instructions), items
 
 
-def build_responses_params(context: ModelCallContext) -> dict[str, Any]:
+def build_responses_params(context: ModelCallContext, provider: str) -> dict[str, Any]:
     """
     组装 responses.create 的参数，providerOptions 经 extra_body 透传
     """
@@ -127,6 +187,10 @@ def build_responses_params(context: ModelCallContext) -> dict[str, Any]:
         else:
             params["tool_choice"] = request.tool_choice.type
 
+    reasoning_param = build_responses_reasoning(request.reasoning, provider)
+    if reasoning_param is not None:
+        params["reasoning"] = reasoning_param
+
     response_format = request.response_format
     if response_format is not None and response_format.type == "json_schema":
         format_param: dict[str, Any] = {
@@ -163,6 +227,21 @@ def map_responses_usage(usage: dict[str, Any] | None) -> Usage:
     )
 
 
+def map_reasoning_item(output_item: dict[str, Any]) -> ReasoningPart:
+    """
+    把 reasoning 输出条目映射为 reasoning 片段，多段摘要以空行连接，没有摘要时 text 为 None
+    """
+    summary_texts: list[str] = []
+    for summary in output_item.get("summary") or []:
+        summary_texts.append(summary.get("text") or "")
+
+    text: str | None = None
+    if summary_texts:
+        text = SUMMARY_SEPARATOR.join(summary_texts)
+
+    return ReasoningPart(id=output_item.get("id"), text=text, signature=output_item.get("encrypted_content"))
+
+
 def map_responses_response(
     provider: str,
     response: dict[str, Any],
@@ -181,6 +260,8 @@ def map_responses_response(
             for content in output_item.get("content") or []:
                 if content.get("type") == "output_text":
                     content_parts.append(TextPart(text=content.get("text") or ""))
+        elif item_type == "reasoning":
+            content_parts.append(map_reasoning_item(output_item))
         elif item_type == "function_call":
             has_tool_call = True
             content_parts.append(

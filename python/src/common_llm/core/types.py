@@ -2,7 +2,7 @@
 """
 模型调用与 Agent 调用的请求、响应、事件与能力契约类型
 创建日期：2026-11-16
-修改日期：2026-11-16
+修改日期：2026-11-30
 """
 import base64 as base64_module
 import mimetypes
@@ -25,6 +25,7 @@ SandboxMode = Literal["read-only", "workspace-write", "danger-full-access"]
 ApprovalKind = Literal["command", "file_change", "tool"]
 ApprovalDecision = Literal["approve", "approve_for_session", "decline", "cancel"]
 FileChangeKind = Literal["add", "update", "delete"]
+ReasoningEffort = Literal["none", "minimal", "low", "medium", "high"]
 
 FEATURE_STREAMING = "streaming"
 FEATURE_TOOL_CALLS = "tool_calls"
@@ -79,8 +80,20 @@ class ToolResultPart(ContractModel):
     is_error: bool | None = None
 
 
-ContentPart = Annotated[TextPart | ImagePart | ToolCallPart | ToolResultPart, Field(discriminator="type")]
-ResponseContentPart = Annotated[TextPart | ToolCallPart, Field(discriminator="type")]
+class ReasoningPart(ContractModel):
+    """
+    assistant 消息中的思考内容，signature 原样保存厂商签名或加密内容，用于回传给同一 Provider
+    """
+
+    type: Literal["reasoning"] = "reasoning"
+    id: str | None = None
+    text: str | None = None
+    signature: str | None = None
+    redacted: bool = False
+
+
+ContentPart = Annotated[TextPart | ImagePart | ToolCallPart | ToolResultPart | ReasoningPart, Field(discriminator="type")]
+ResponseContentPart = Annotated[TextPart | ToolCallPart | ReasoningPart, Field(discriminator="type")]
 
 
 class Message(ContractModel):
@@ -129,6 +142,16 @@ class ResponseFormat(ContractModel):
     strict: bool | None = None
 
 
+class Reasoning(ContractModel):
+    """
+    思考参数，三个字段都缺省时不发送任何思考参数
+    """
+
+    effort: ReasoningEffort | None = None
+    budget_tokens: int | None = None
+    include_content: bool | None = None
+
+
 class ModelRequest(ContractModel):
     """
     统一的模型调用请求
@@ -143,6 +166,7 @@ class ModelRequest(ContractModel):
     tools: list[ToolDefinition] | None = None
     tool_choice: ToolChoice | None = None
     response_format: ResponseFormat | None = None
+    reasoning: Reasoning | None = None
     provider_options: dict[str, Any] | None = None
     include_raw_response: bool | None = None
     trace_id: str | None = None
@@ -218,6 +242,15 @@ class ModelTextDeltaEvent(ModelEvent):
     """
 
     type: Literal["text_delta"] = "text_delta"
+    text: str
+
+
+class ModelReasoningDeltaEvent(ModelEvent):
+    """
+    思考摘要或思考文本增量
+    """
+
+    type: Literal["reasoning_delta"] = "reasoning_delta"
     text: str
 
 

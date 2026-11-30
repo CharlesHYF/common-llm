@@ -2,16 +2,24 @@
 """
 统一请求与 OpenAI Chat Completions 参数、响应之间的映射
 创建日期：2026-11-16
-修改日期：2026-11-16
+修改日期：2026-11-30
 """
 from typing import Any
 
-from common_llm.core.model_support import ModelCallContext, build_model_response, collect_text, read_mapping
+from common_llm.core.model_support import (
+    ModelCallContext,
+    build_model_response,
+    build_unsupported_reasoning_error,
+    collect_text,
+    read_mapping,
+)
 from common_llm.core.types import (
     FinishReason,
     ImagePart,
     Message,
     ModelResponse,
+    Reasoning,
+    ReasoningPart,
     ResponseContentPart,
     TextPart,
     ToolCallPart,
@@ -32,6 +40,7 @@ CHAT_MAPPED_KEYS = (
     "stream",
     "stream_options",
 )
+CHAT_REASONING_KEYS = ("reasoning_effort",)
 
 
 def build_chat_messages(messages: list[Message]) -> list[dict[str, Any]]:
@@ -68,25 +77,47 @@ def build_chat_messages(messages: list[Message]) -> list[dict[str, Any]]:
 
 def build_assistant_message(message: Message) -> dict[str, Any]:
     """
-    assistant 消息的文本与工具调用合并为一条
+    assistant 消息的文本、思考内容与工具调用合并为一条，text 为 None 的 reasoning 片段跳过
     """
     tool_calls: list[dict[str, Any]] = []
+    reasoning_texts: list[str] = []
     for part in message.content:
         if isinstance(part, ToolCallPart):
             tool_calls.append({"id": part.id, "type": "function", "function": {"name": part.name, "arguments": part.arguments}})
+        elif isinstance(part, ReasoningPart) and part.text is not None:
+            reasoning_texts.append(part.text)
 
     text = collect_text(message.content)
     assistant_message: dict[str, Any] = {
         "role": "assistant",
         "content": text or None,
     }
+    if reasoning_texts:
+        assistant_message["reasoning_content"] = "".join(reasoning_texts)
+
     if tool_calls:
         assistant_message["tool_calls"] = tool_calls
 
     return assistant_message
 
 
-def build_chat_params(context: ModelCallContext, is_stream: bool) -> dict[str, Any]:
+def build_chat_reasoning_effort(reasoning: Reasoning | None, provider: str) -> str | None:
+    """
+    获取 reasoning_effort 参数，budgetTokens 与 includeContent 为 true 时不支持
+    """
+    if reasoning is None:
+        return None
+
+    if reasoning.budget_tokens is not None:
+        raise build_unsupported_reasoning_error(provider, "reasoning.budgetTokens")
+
+    if reasoning.include_content is True:
+        raise build_unsupported_reasoning_error(provider, "reasoning.includeContent")
+
+    return reasoning.effort
+
+
+def build_chat_params(context: ModelCallContext, provider: str, is_stream: bool) -> dict[str, Any]:
     """
     组装 chat.completions.create 的参数，流式请求附带 include_usage
     """
@@ -105,6 +136,10 @@ def build_chat_params(context: ModelCallContext, is_stream: bool) -> dict[str, A
 
     if request.max_output_tokens is not None:
         params["max_completion_tokens"] = request.max_output_tokens
+
+    reasoning_effort = build_chat_reasoning_effort(request.reasoning, provider)
+    if reasoning_effort is not None:
+        params["reasoning_effort"] = reasoning_effort
 
     if request.tools:
         tools: list[dict[str, Any]] = []
@@ -197,6 +232,10 @@ def map_chat_completion(
 
     message = read_mapping(choice, "message")
     content_parts: list[ResponseContentPart] = []
+    # 兼容端点返回的 reasoning_content 放在文本与工具调用之前
+    if message.get("reasoning_content"):
+        content_parts.append(ReasoningPart(text=str(message["reasoning_content"])))
+
     if message.get("content"):
         content_parts.append(TextPart(text=str(message["content"])))
 
