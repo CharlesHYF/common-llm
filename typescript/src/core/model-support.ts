@@ -238,14 +238,14 @@ function validateMessage(message: Message, provider: string): void {
 }
 
 /**
- * 校验片段的 cacheControl，tool_call、tool_result、reasoning 片段未定义该字段，出现时报 CONFIG_INVALID
+ * 校验片段的 cacheControl，reasoning 片段未定义该字段，出现时报 CONFIG_INVALID
  */
 function validatePartCacheControl(part: ContentPart, provider: string): void {
 	const cacheControl: unknown = (part as {
 		cacheControl?: unknown;
 	}).cacheControl;
 
-	if (part.type === "text" || part.type === "image" || part.type === "file") {
+	if (part.type !== "reasoning") {
 		validateCacheControl(cacheControl, provider);
 		return;
 	}
@@ -308,12 +308,12 @@ export function hasCacheControl(request: ModelRequest): boolean {
 }
 
 /**
- * 判断 text、image、file 片段是否设置了缓存断点，其他片段一律返回 false
+ * 判断 text、image、file、tool_call、tool_result 片段是否设置了缓存断点，reasoning 片段一律返回 false
  */
 export function isCacheControlSet(part: ContentPart): part is ContentPart & {
 	cacheControl: CacheControl;
 } {
-	if (part.type !== "text" && part.type !== "image" && part.type !== "file") {
+	if (part.type === "reasoning") {
 		return false;
 	}
 

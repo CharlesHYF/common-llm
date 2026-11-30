@@ -50,6 +50,7 @@ export interface ToolCallPart {
 	id: string;
 	name: string;
 	arguments: string;
+	cacheControl?: CacheControl | null;
 }
 
 export interface ToolResultPart {
@@ -57,6 +58,7 @@ export interface ToolResultPart {
 	toolCallId: string;
 	content: string;
 	isError?: boolean;
+	cacheControl?: CacheControl | null;
 }
 
 export interface ReasoningPart {

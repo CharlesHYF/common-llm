@@ -507,7 +507,7 @@ await llm.close();
 "不支持" 的来源或不在白名单内的 `mimeType` 报 `SDK_UNSUPPORTED_FEATURE`（流式以 `error` 事件结束），不发出请求；OpenAI Responses 与 Gemini 不在本地拦截 `mimeType`，由厂商返回错误。OpenAI（Responses 与 Chat Completions）的 `base64` 来源必须传入非空 `filename`，否则在发出请求前报 `CONFIG_INVALID`（流式以 `error` 事件结束）。响应的 `contentParts` 不含 `file` 片段。
 
 ### Prompt caching
-`text`、`image`、`file` 片段与 `ToolDefinition` 可设置 `cacheControl: { type: "ephemeral", ttl?: "5m" | "1h" }` 作为缓存断点，只有 Anthropic 实例的 `supports("prompt_caching")` 为 `true`：
+`text`、`image`、`file`、`tool_call`、`tool_result` 片段与 `ToolDefinition` 可设置 `cacheControl: { type: "ephemeral", ttl?: "5m" | "1h" }` 作为缓存断点，只有 Anthropic 实例的 `supports("prompt_caching")` 为 `true`：
 
 ```ts
 import { CommonLlm } from "@charleshyf/common-llm";
@@ -552,8 +552,8 @@ console.log(response.usage.cachedInputTokens);
 await llm.close();
 ```
 
-- `type` 只允许 `ephemeral`，`ttl` 只允许 `5m` / `1h`，`tool_call`、`tool_result`、`reasoning` 片段上出现 `cacheControl` 时报 `CONFIG_INVALID`；`cacheControl` 缺省或为 `null` 表示不设断点。
-- Anthropic：断点映射为同一位置块（`text`、`image`、`document`、`tools[]`）的 `cache_control`，`ttl` 缺省时不发送，不发送 beta 头。`system` 一律为逐片段的 text 块数组（块之间不加分隔符），带断点的片段对应块加 `cache_control`；system 中带断点的 image 片段报 `SDK_UNSUPPORTED_FEATURE`。
+- `type` 只允许 `ephemeral`，`ttl` 只允许 `5m` / `1h`，`reasoning` 片段上出现 `cacheControl` 时报 `CONFIG_INVALID`；`cacheControl` 缺省或为 `null` 表示不设断点。
+- Anthropic：断点映射为同一位置块（`text`、`image`、`document`、`tool_use`、`tool_result`、`tools[]`）的 `cache_control`，`ttl` 缺省时不发送，不发送 beta 头。`system` 一律为逐片段的 text 块数组（块之间不加分隔符），带断点的片段对应块加 `cache_control`；system 中带断点的 image 片段报 `SDK_UNSUPPORTED_FEATURE`。
 - OpenAI（两种协议）与 Gemini 不支持显式断点，任一片段或工具带非 `null` 的 `cacheControl` 时报 `SDK_UNSUPPORTED_FEATURE`（流式以 `error` 事件结束），不发出请求。
 - 断点数量上限、`1h` 须位于 `5m` 之前、最小缓存长度等厂商规则不在本地校验；缓存命中经 `usage.cachedInputTokens` 返回。Anthropic 自动缓存（顶层 `cache_control`）可经 `providerOptions` 透传。
 

@@ -273,7 +273,7 @@ function buildCacheControl(cacheControl: CacheControl): CacheControlEphemeral {
 }
 
 /**
- * 在 text、image、document 块上加 cache_control，片段未设置断点时保持原样
+ * 在 text、image、document、tool_use、tool_result 块上加 cache_control，片段未设置断点时保持原样
  */
 function applyCacheControl(block: JsonRecord, part: ContentPart): JsonRecord {
 	if (isCacheControlSet(part)) {
@@ -348,12 +348,12 @@ function buildAnthropicContent(parts: readonly ContentPart[], provider: string):
 		}
 
 		if (part.type === "tool_call") {
-			blocks.push({
+			blocks.push(applyCacheControl({
 				type: "tool_use",
 				id: part.id,
 				name: part.name,
 				input: parseToolArguments(part.arguments, provider),
-			});
+			}, part));
 			continue;
 		}
 
@@ -367,12 +367,12 @@ function buildAnthropicContent(parts: readonly ContentPart[], provider: string):
 			continue;
 		}
 
-		blocks.push({
+		blocks.push(applyCacheControl({
 			type: "tool_result",
 			tool_use_id: part.toolCallId,
 			content: part.content,
 			is_error: part.isError === true,
-		});
+		}, part));
 	}
 
 	return blocks;
