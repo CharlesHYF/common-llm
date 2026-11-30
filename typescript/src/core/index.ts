@@ -38,6 +38,8 @@ export type {
 	ApprovalHandler,
 	ApprovalKind,
 	ApprovalRequest,
+	CacheControl,
+	CacheControlTtl,
 	CallOptions,
 	ContentPart,
 	Embedding,

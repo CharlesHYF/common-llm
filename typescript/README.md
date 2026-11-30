@@ -11,7 +11,7 @@
 `@charleshyf/common-llm` 用同一套请求、响应、事件与错误结构调用 OpenAI、Anthropic、Gemini 三家模型 API，以及 Claude Code、Codex 两个 Coding Agent，底层全部走官方 SDK。业务代码只依赖统一的 `ModelRequest` / `AgentRequest` 契约，切换厂商或实例只改配置。它是一个嵌入业务进程的库，不是 HTTP 网关，也不做自动模型路由、成本优化或 Agent 编排。
 
 ## 特性
-- 模型 API：OpenAI Responses 与 Chat Completions、Anthropic Messages、Gemini generateContent；支持非流式与流式、工具调用、结构化输出、图片输入、文件输入、思考（reasoning）参数与思考内容回传。
+- 模型 API：OpenAI Responses 与 Chat Completions、Anthropic Messages、Gemini generateContent；支持非流式与流式、工具调用、结构化输出、图片输入、文件输入、思考（reasoning）参数与思考内容回传、Anthropic 显式缓存断点（prompt caching）。
 - 图片生成：OpenAI（Images API 或 Responses `image_generation` 工具，可配置）与 Gemini（generateContent 原生出图）；支持文生图、图生图、蒙版、流式部分图片与多张生成。
 - Embeddings：OpenAI（`embeddings.create`）与 Gemini（`embedContent`）的文本向量化，支持批量输入、输出维度与 Gemini 任务类型。
 - Coding Agent：Claude Code（`@anthropic-ai/claude-agent-sdk`）与 Codex（`@openai/codex-sdk`）；支持 run、流式事件、会话恢复、中断、审批回调（Claude Code）。
@@ -505,6 +505,57 @@ await llm.close();
 | Gemini | `inlineData`，`mimeType` 不拦截 | `fileData.fileUri`，`mimeType` 不拦截 | `fileData.fileUri`，`mimeType` 不拦截 | 不发送 |
 
 "不支持" 的来源或不在白名单内的 `mimeType` 报 `SDK_UNSUPPORTED_FEATURE`（流式以 `error` 事件结束），不发出请求；OpenAI Responses 与 Gemini 不在本地拦截 `mimeType`，由厂商返回错误。OpenAI（Responses 与 Chat Completions）的 `base64` 来源必须传入非空 `filename`，否则在发出请求前报 `CONFIG_INVALID`（流式以 `error` 事件结束）。响应的 `contentParts` 不含 `file` 片段。
+
+### Prompt caching
+`text`、`image`、`file` 片段与 `ToolDefinition` 可设置 `cacheControl: { type: "ephemeral", ttl?: "5m" | "1h" }` 作为缓存断点，只有 Anthropic 实例的 `supports("prompt_caching")` 为 `true`：
+
+```ts
+import { CommonLlm } from "@charleshyf/common-llm";
+
+const llm = await CommonLlm.create();
+
+const response = await llm.generate({
+	provider: "anthropic",
+	messages: [
+		{
+			role: "system",
+			content: [
+				{
+					type: "text",
+					text: "你是天气助手",
+				},
+
+				{
+					type: "text",
+					text: "以下是上海近十年的逐日气象记录，供后续问题引用。",
+					cacheControl: {
+						type: "ephemeral",
+						ttl: "1h",
+					},
+				},
+			],
+		},
+
+		{
+			role: "user",
+			content: [
+				{
+					type: "text",
+					text: "今天适合户外跑步吗",
+				},
+			],
+		},
+	],
+});
+
+console.log(response.usage.cachedInputTokens);
+await llm.close();
+```
+
+- `type` 只允许 `ephemeral`，`ttl` 只允许 `5m` / `1h`，`tool_call`、`tool_result`、`reasoning` 片段上出现 `cacheControl` 时报 `CONFIG_INVALID`；`cacheControl` 缺省或为 `null` 表示不设断点。
+- Anthropic：断点映射为同一位置块（`text`、`image`、`document`、`tools[]`）的 `cache_control`，`ttl` 缺省时不发送，不发送 beta 头。任一 system text 片段带断点时，`system` 改为逐片段的 text 块数组（块之间不加分隔符），否则保持拼接后的字符串；system 中带断点的 image 片段报 `SDK_UNSUPPORTED_FEATURE`。
+- OpenAI（两种协议）与 Gemini 不支持显式断点，任一片段或工具带非 `null` 的 `cacheControl` 时报 `SDK_UNSUPPORTED_FEATURE`（流式以 `error` 事件结束），不发出请求。
+- 断点数量上限、`1h` 须位于 `5m` 之前、最小缓存长度等厂商规则不在本地校验；缓存命中经 `usage.cachedInputTokens` 返回。Anthropic 自动缓存（顶层 `cache_control`）可经 `providerOptions` 透传。
 
 ### 图片生成
 图片生成走独立的 `generateImage()` / `streamImage()`，也可以用 `llm.image(provider)` 取得 `ImageClient`。支持的实例类型与路径：

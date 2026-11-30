@@ -18,15 +18,17 @@ import {
 	buildModelResponse,
 	collectSystemText,
 	hasReasoningSettings,
+	isCacheControlSet,
 	parseToolArguments,
 	resolveFileSource,
 	sumNullableCounts,
 } from "../../core/model-support.js";
 
-import type { DocumentBlockParam } from "@anthropic-ai/sdk/resources/messages/messages";
+import type { CacheControlEphemeral, DocumentBlockParam, TextBlockParam } from "@anthropic-ai/sdk/resources/messages/messages";
 import type { JsonRecord } from "../../core/json.js";
 import type { ModelEventSequencer } from "../../core/model-support.js";
 import type {
+	CacheControl,
 	ContentPart,
 	FilePart,
 	FinishReason,
@@ -85,7 +87,7 @@ export function buildAnthropicBody(request: ModelRequest, model: string, maxToke
 		max_tokens: maxTokens,
 		messages: buildAnthropicMessages(request.messages, request.provider),
 	};
-	const system = collectSystemText(request.messages);
+	const system = buildAnthropicSystem(request.messages, request.provider);
 
 	if (system !== null) {
 		body.system = system;
@@ -95,11 +97,17 @@ export function buildAnthropicBody(request: ModelRequest, model: string, maxToke
 		const tools: JsonRecord[] = [];
 
 		for (const tool of request.tools) {
-			tools.push({
+			const toolBlock: JsonRecord = {
 				name: tool.name,
 				description: tool.description ?? undefined,
 				input_schema: tool.parameters,
-			});
+			};
+
+			if (tool.cacheControl !== undefined && tool.cacheControl !== null) {
+				toolBlock.cache_control = buildCacheControl(tool.cacheControl);
+			}
+
+			tools.push(toolBlock);
 		}
 
 		body.tools = tools;
@@ -207,6 +215,77 @@ function mergeOutputConfig(body: JsonRecord, outputConfig: JsonRecord, provider:
 	};
 }
 
+/**
+ * 组装顶层 system：任一 system text 片段带 cacheControl 时按片段逐个转为 text 块数组，否则保持拼接后的字符串
+ */
+function buildAnthropicSystem(messages: readonly Message[], provider: string): string | TextBlockParam[] | null {
+	const systemBlocks: TextBlockParam[] = [];
+	let hasBreakpoint = false;
+
+	for (const message of messages) {
+		if (message.role !== "system") {
+			continue;
+		}
+
+		for (const part of message.content) {
+			// Anthropic 的 system 只接受 text 块，非 text 片段上的断点无法发送
+			if (part.type !== "text" && isCacheControlSet(part)) {
+				throw createError("SDK_UNSUPPORTED_FEATURE", `Anthropic 的 system 消息不支持在 ${part.type} 片段上设置 cacheControl`, {
+					provider,
+				});
+			}
+
+			if (part.type !== "text") {
+				continue;
+			}
+
+			const textBlock: TextBlockParam = {
+				type: "text",
+				text: part.text,
+			};
+
+			if (isCacheControlSet(part)) {
+				textBlock.cache_control = buildCacheControl(part.cacheControl);
+				hasBreakpoint = true;
+			}
+
+			systemBlocks.push(textBlock);
+		}
+	}
+
+	if (hasBreakpoint) {
+		return systemBlocks;
+	}
+
+	return collectSystemText(messages);
+}
+
+/**
+ * 把 cacheControl 转为 cache_control，ttl 缺省时不发送
+ */
+function buildCacheControl(cacheControl: CacheControl): CacheControlEphemeral {
+	const ephemeral: CacheControlEphemeral = {
+		type: "ephemeral",
+	};
+
+	if (cacheControl.ttl !== undefined && cacheControl.ttl !== null) {
+		ephemeral.ttl = cacheControl.ttl;
+	}
+
+	return ephemeral;
+}
+
+/**
+ * 在 text、image、document 块上加 cache_control，片段未设置断点时保持原样
+ */
+function applyCacheControl(block: JsonRecord, part: ContentPart): JsonRecord {
+	if (isCacheControlSet(part)) {
+		block.cache_control = buildCacheControl(part.cacheControl);
+	}
+
+	return block;
+}
+
 function buildAnthropicToolChoice(toolChoice: NonNullable<ModelRequest["toolChoice"]>): JsonRecord {
 	if (toolChoice.type === "tool") {
 		return {
@@ -249,25 +328,25 @@ function buildAnthropicContent(parts: readonly ContentPart[], provider: string):
 
 	for (const part of parts) {
 		if (part.type === "text") {
-			blocks.push({
+			blocks.push(applyCacheControl({
 				type: "text",
 				text: part.text,
-			});
+			}, part));
 			continue;
 		}
 
 		if (part.type === "image") {
-			blocks.push({
+			blocks.push(applyCacheControl({
 				type: "image",
 				source: buildImageSource(part.url, part.base64, part.mimeType),
-			});
+			}, part));
 			continue;
 		}
 
 		if (part.type === "file") {
-			blocks.push({
+			blocks.push(applyCacheControl({
 				...buildDocumentBlock(part, provider),
-			});
+			}, part));
 			continue;
 		}
 

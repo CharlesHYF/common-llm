@@ -8,9 +8,20 @@ import type { ErrorInfo } from "./errors.js";
 
 export type MessageRole = "system" | "user" | "assistant" | "tool";
 
+export type CacheControlTtl = "5m" | "1h";
+
+/**
+ * 缓存断点，type 只允许 ephemeral，ttl 缺省时不发送并由厂商按 5m 处理
+ */
+export interface CacheControl {
+	type: "ephemeral";
+	ttl?: CacheControlTtl | null;
+}
+
 export interface TextPart {
 	type: "text";
 	text: string;
+	cacheControl?: CacheControl | null;
 }
 
 export interface ImagePart {
@@ -18,6 +29,7 @@ export interface ImagePart {
 	url?: string;
 	base64?: string;
 	mimeType?: string;
+	cacheControl?: CacheControl | null;
 }
 
 /**
@@ -30,6 +42,7 @@ export interface FilePart {
 	url?: string | null;
 	fileId?: string | null;
 	filename?: string | null;
+	cacheControl?: CacheControl | null;
 }
 
 export interface ToolCallPart {
@@ -67,6 +80,7 @@ export interface ToolDefinition {
 	name: string;
 	description?: string | null;
 	parameters: Record<string, unknown>;
+	cacheControl?: CacheControl | null;
 }
 
 export type ToolChoice =
@@ -356,6 +370,7 @@ export type ProviderFeature =
 	| "vision"
 	| "reasoning"
 	| "file_input"
+	| "prompt_caching"
 	| "embeddings"
 	| "image_generation"
 	| "image_edit"

@@ -9,6 +9,8 @@ import { createError, isCommonLlmError } from "./errors.js";
 import type { CommonLlmLogger } from "../observability/logger.js";
 import type { CommonLlmError, ErrorInfo } from "./errors.js";
 import type {
+	CacheControl,
+	ContentPart,
 	FilePart,
 	FinishReason,
 	Message,
@@ -67,6 +69,12 @@ const MESSAGE_ROLES: ReadonlySet<string> = new Set([
 	"tool",
 ]);
 
+const CACHE_CONTROL_TTLS: ReadonlySet<string> = new Set([
+	"5m",
+
+	"1h",
+]);
+
 const REASONING_EFFORTS: ReadonlySet<string> = new Set([
 	"none",
 
@@ -100,6 +108,8 @@ export function validateModelRequest(request: ModelRequest, provider: string): v
 					provider,
 				});
 			}
+
+			validateCacheControl(tool.cacheControl, provider);
 		}
 	}
 
@@ -182,6 +192,8 @@ function validateMessage(message: Message, provider: string): void {
 	}
 
 	for (const part of message.content) {
+		validatePartCacheControl(part, provider);
+
 		if (part.type === "tool_call" && message.role !== "assistant") {
 			throw createError("CONFIG_INVALID", "tool_call 只能出现在 assistant 消息中", {
 				provider,
@@ -216,6 +228,89 @@ function validateMessage(message: Message, provider: string): void {
 			}
 		}
 	}
+}
+
+/**
+ * 校验片段的 cacheControl，tool_call、tool_result、reasoning 片段未定义该字段，出现时报 CONFIG_INVALID
+ */
+function validatePartCacheControl(part: ContentPart, provider: string): void {
+	const cacheControl: unknown = (part as {
+		cacheControl?: unknown;
+	}).cacheControl;
+
+	if (part.type === "text" || part.type === "image" || part.type === "file") {
+		validateCacheControl(cacheControl, provider);
+		return;
+	}
+
+	if (cacheControl !== undefined && cacheControl !== null) {
+		throw createError("CONFIG_INVALID", `${part.type} 片段不支持 cacheControl`, {
+			provider,
+		});
+	}
+}
+
+/**
+ * 校验 cacheControl 的取值：type 只允许 ephemeral，ttl 只允许 5m 或 1h，缺省与 null 表示不设断点
+ */
+function validateCacheControl(cacheControl: unknown, provider: string): void {
+	if (cacheControl === undefined || cacheControl === null) {
+		return;
+	}
+
+	if (typeof cacheControl !== "object" || Array.isArray(cacheControl)) {
+		throw createError("CONFIG_INVALID", "cacheControl 必须是对象", {
+			provider,
+		});
+	}
+
+	const fields = cacheControl as Record<string, unknown>;
+
+	if (fields.type !== "ephemeral") {
+		throw createError("CONFIG_INVALID", `不支持的 cacheControl.type：${String(fields.type)}`, {
+			provider,
+		});
+	}
+
+	if (fields.ttl !== undefined && fields.ttl !== null && !CACHE_CONTROL_TTLS.has(String(fields.ttl))) {
+		throw createError("CONFIG_INVALID", `不支持的 cacheControl.ttl：${String(fields.ttl)}`, {
+			provider,
+		});
+	}
+}
+
+/**
+ * 判断请求的内容片段或工具定义是否设置了缓存断点
+ */
+export function hasCacheControl(request: ModelRequest): boolean {
+	for (const message of request.messages) {
+		for (const part of message.content) {
+			if (isCacheControlSet(part)) {
+				return true;
+			}
+		}
+	}
+
+	for (const tool of request.tools ?? []) {
+		if (tool.cacheControl !== undefined && tool.cacheControl !== null) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+/**
+ * 判断 text、image、file 片段是否设置了缓存断点，其他片段一律返回 false
+ */
+export function isCacheControlSet(part: ContentPart): part is ContentPart & {
+	cacheControl: CacheControl;
+} {
+	if (part.type !== "text" && part.type !== "image" && part.type !== "file") {
+		return false;
+	}
+
+	return part.cacheControl !== undefined && part.cacheControl !== null;
 }
 
 /**
@@ -719,6 +814,10 @@ export function assertRequestFeatures(request: ModelRequest, features: readonly 
 
 	if (hasReasoningSettings(request.reasoning)) {
 		requiredFeatures.push("reasoning");
+	}
+
+	if (hasCacheControl(request)) {
+		requiredFeatures.push("prompt_caching");
 	}
 
 	for (const feature of requiredFeatures) {

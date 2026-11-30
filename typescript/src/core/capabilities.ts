@@ -19,6 +19,8 @@ export const PROVIDER_FEATURES: readonly ProviderFeature[] = [
 
 	"file_input",
 
+	"prompt_caching",
+
 	"embeddings",
 
 	"image_generation",
