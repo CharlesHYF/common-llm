@@ -18,11 +18,14 @@ import {
 	collectSystemText,
 	hasReasoningSettings,
 	parseToolArguments,
+	resolveFileSource,
 } from "../../core/model-support.js";
 
+import type { Part } from "@google/genai";
 import type { JsonRecord } from "../../core/json.js";
 import type { ModelEventSequencer } from "../../core/model-support.js";
 import type {
+	FilePart,
 	FinishReason,
 	Message,
 	ModelEvent,
@@ -220,6 +223,13 @@ function buildGeminiContents(messages: readonly Message[], provider: string): Js
 				continue;
 			}
 
+			if (part.type === "file") {
+				parts.push({
+					...buildFilePart(part),
+				});
+				continue;
+			}
+
 			if (part.type === "tool_call") {
 				toolNames.set(part.id, part.name);
 				parts.push(attachThoughtSignature({
@@ -326,6 +336,29 @@ function buildImagePart(url: string | undefined, base64: string | undefined, mim
 		inlineData: {
 			mimeType,
 			data: base64,
+		},
+	};
+}
+
+/**
+ * 把 file 片段转为 inlineData 或 fileData，mimeType 原样发送，filename 不发送
+ */
+function buildFilePart(part: FilePart): Part {
+	const source = resolveFileSource(part);
+
+	if (source.kind === "base64") {
+		return {
+			inlineData: {
+				mimeType: part.mimeType,
+				data: source.value,
+			},
+		};
+	}
+
+	return {
+		fileData: {
+			mimeType: part.mimeType,
+			fileUri: source.value,
 		},
 	};
 }

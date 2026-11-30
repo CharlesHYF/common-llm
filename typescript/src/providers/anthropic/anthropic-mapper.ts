@@ -19,13 +19,16 @@ import {
 	collectSystemText,
 	hasReasoningSettings,
 	parseToolArguments,
+	resolveFileSource,
 	sumNullableCounts,
 } from "../../core/model-support.js";
 
+import type { DocumentBlockParam } from "@anthropic-ai/sdk/resources/messages/messages";
 import type { JsonRecord } from "../../core/json.js";
 import type { ModelEventSequencer } from "../../core/model-support.js";
 import type {
 	ContentPart,
+	FilePart,
 	FinishReason,
 	Message,
 	ModelEvent,
@@ -261,6 +264,13 @@ function buildAnthropicContent(parts: readonly ContentPart[], provider: string):
 			continue;
 		}
 
+		if (part.type === "file") {
+			blocks.push({
+				...buildDocumentBlock(part, provider),
+			});
+			continue;
+		}
+
 		if (part.type === "tool_call") {
 			blocks.push({
 				type: "tool_use",
@@ -290,6 +300,50 @@ function buildAnthropicContent(parts: readonly ContentPart[], provider: string):
 	}
 
 	return blocks;
+}
+
+/**
+ * 把 file 片段转为 document 块，text/plain 只能经 fileId 使用，filename 不发送
+ */
+function buildDocumentBlock(part: FilePart, provider: string): DocumentBlockParam {
+	const source = resolveFileSource(part);
+	const isPdf = part.mimeType === "application/pdf";
+	const isFileIdText = source.kind === "fileId" && part.mimeType === "text/plain";
+
+	if (!isPdf && !isFileIdText) {
+		throw createError("SDK_UNSUPPORTED_FEATURE", `Anthropic 的 file 片段不支持 ${part.mimeType} 的 ${source.kind} 来源`, {
+			provider,
+		});
+	}
+
+	if (source.kind === "url") {
+		return {
+			type: "document",
+			source: {
+				type: "url",
+				url: source.value,
+			},
+		};
+	}
+
+	if (source.kind === "fileId") {
+		return {
+			type: "document",
+			source: {
+				type: "file",
+				file_id: source.value,
+			},
+		};
+	}
+
+	return {
+		type: "document",
+		source: {
+			type: "base64",
+			media_type: "application/pdf",
+			data: source.value,
+		},
+	};
 }
 
 /**

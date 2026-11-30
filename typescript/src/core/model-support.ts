@@ -9,6 +9,7 @@ import { createError, isCommonLlmError } from "./errors.js";
 import type { CommonLlmLogger } from "../observability/logger.js";
 import type { CommonLlmError, ErrorInfo } from "./errors.js";
 import type {
+	FilePart,
 	FinishReason,
 	Message,
 	ModelCompletedEvent,
@@ -49,6 +50,11 @@ export interface ModelStreamRun {
 	logger: CommonLlmLogger;
 	convertError: (error: unknown, isCallerAborted: boolean) => CommonLlmError;
 	produce: (sequencer: ModelEventSequencer, signal: AbortSignal) => AsyncIterable<ModelEvent>;
+}
+
+export interface FileSource {
+	kind: "base64" | "url" | "fileId";
+	value: string;
 }
 
 const MESSAGE_ROLES: ReadonlySet<string> = new Set([
@@ -194,6 +200,11 @@ function validateMessage(message: Message, provider: string): void {
 			});
 		}
 
+		if (part.type === "file") {
+			validateFilePart(part, message.role, provider);
+			continue;
+		}
+
 		if (part.type === "image") {
 			const hasUrl = typeof part.url === "string" && part.url !== "";
 			const hasBase64 = typeof part.base64 === "string" && part.base64 !== "";
@@ -205,6 +216,76 @@ function validateMessage(message: Message, provider: string): void {
 			}
 		}
 	}
+}
+
+/**
+ * 校验 file 片段的公共约束，厂商对来源与 mimeType 的限制在映射时校验
+ */
+function validateFilePart(part: FilePart, role: string, provider: string): void {
+	if (role !== "user") {
+		throw createError("CONFIG_INVALID", "file 只能出现在 user 消息中", {
+			provider,
+		});
+	}
+
+	if (typeof part.mimeType !== "string" || part.mimeType === "") {
+		throw createError("CONFIG_INVALID", "file 片段需要非空的 mimeType", {
+			provider,
+		});
+	}
+
+	const sources = [
+		part.base64,
+
+		part.url,
+
+		part.fileId,
+	];
+	let sourceCount = 0;
+
+	for (const source of sources) {
+		if (source === undefined || source === null) {
+			continue;
+		}
+
+		if (typeof source !== "string" || source === "") {
+			throw createError("CONFIG_INVALID", "file 片段的 base64、url、fileId 不能为空字符串", {
+				provider,
+			});
+		}
+
+		sourceCount += 1;
+	}
+
+	if (sourceCount !== 1) {
+		throw createError("CONFIG_INVALID", "file 片段需要 base64、url、fileId 三者之一，且只能选一种", {
+			provider,
+		});
+	}
+}
+
+/**
+ * 取 file 片段唯一的来源，调用前须已通过 validateModelRequest 校验
+ */
+export function resolveFileSource(part: FilePart): FileSource {
+	if (typeof part.base64 === "string") {
+		return {
+			kind: "base64",
+			value: part.base64,
+		};
+	}
+
+	if (typeof part.url === "string") {
+		return {
+			kind: "url",
+			value: part.url,
+		};
+	}
+
+	return {
+		kind: "fileId",
+		value: String(part.fileId),
+	};
 }
 
 /**
@@ -623,6 +704,15 @@ export function assertRequestFeatures(request: ModelRequest, features: readonly 
 
 		if (hasImage) {
 			requiredFeatures.push("vision");
+			break;
+		}
+	}
+
+	for (const message of request.messages) {
+		const hasFile = message.content.some((part) => part.type === "file");
+
+		if (hasFile) {
+			requiredFeatures.push("file_input");
 			break;
 		}
 	}

@@ -13,12 +13,19 @@ import {
 	readString,
 	toPlainRecord,
 } from "../../core/json.js";
-import { buildModelResponse, collectSystemText, hasReasoningSettings } from "../../core/model-support.js";
+import {
+	buildModelResponse,
+	collectSystemText,
+	hasReasoningSettings,
+	resolveFileSource,
+} from "../../core/model-support.js";
 
+import type { ResponseInputFile } from "openai/resources/responses/responses";
 import type { JsonRecord } from "../../core/json.js";
 import type { ModelEventSequencer } from "../../core/model-support.js";
 import type {
 	ContentPart,
+	FilePart,
 	FinishReason,
 	ModelEvent,
 	ModelRequest,
@@ -175,7 +182,7 @@ function buildResponsesInput(request: ModelRequest): JsonRecord[] {
 		if (message.role === "user") {
 			items.push({
 				role: "user",
-				content: buildUserContent(message.content),
+				content: buildUserContent(message.content, request.provider),
 			});
 			continue;
 		}
@@ -201,7 +208,7 @@ function buildResponsesInput(request: ModelRequest): JsonRecord[] {
 	return items;
 }
 
-function buildUserContent(parts: readonly ContentPart[]): JsonRecord[] {
+function buildUserContent(parts: readonly ContentPart[], provider: string): JsonRecord[] {
 	const content: JsonRecord[] = [];
 
 	for (const part of parts) {
@@ -219,10 +226,57 @@ function buildUserContent(parts: readonly ContentPart[]): JsonRecord[] {
 				image_url: buildImageUrl(part.url, part.base64, part.mimeType),
 				detail: "auto",
 			});
+			continue;
+		}
+
+		if (part.type === "file") {
+			content.push({
+				...buildInputFile(part, provider),
+			});
 		}
 	}
 
 	return content;
+}
+
+/**
+ * 校验 base64 文件的 filename，OpenAI 缺少 filename 时返回 400，因此在本地报 CONFIG_INVALID
+ */
+export function validateBase64Filename(part: FilePart, provider: string): string {
+	if (typeof part.filename !== "string" || part.filename === "") {
+		throw createError("CONFIG_INVALID", `provider ${provider} 的 base64 文件必须提供非空 filename`, {
+			provider,
+		});
+	}
+
+	return part.filename;
+}
+
+/**
+ * 把 file 片段转为 input_file 条目，filename 只在 base64 来源时发送且必须非空
+ */
+function buildInputFile(part: FilePart, provider: string): ResponseInputFile {
+	const source = resolveFileSource(part);
+
+	if (source.kind === "url") {
+		return {
+			type: "input_file",
+			file_url: source.value,
+		};
+	}
+
+	if (source.kind === "fileId") {
+		return {
+			type: "input_file",
+			file_id: source.value,
+		};
+	}
+
+	return {
+		type: "input_file",
+		file_data: `data:${part.mimeType};base64,${source.value}`,
+		filename: validateBase64Filename(part, provider),
+	};
 }
 
 /**

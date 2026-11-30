@@ -11,7 +11,7 @@
 `@charleshyf/common-llm` 用同一套请求、响应、事件与错误结构调用 OpenAI、Anthropic、Gemini 三家模型 API，以及 Claude Code、Codex 两个 Coding Agent，底层全部走官方 SDK。业务代码只依赖统一的 `ModelRequest` / `AgentRequest` 契约，切换厂商或实例只改配置。它是一个嵌入业务进程的库，不是 HTTP 网关，也不做自动模型路由、成本优化或 Agent 编排。
 
 ## 特性
-- 模型 API：OpenAI Responses 与 Chat Completions、Anthropic Messages、Gemini generateContent；支持非流式与流式、工具调用、结构化输出、图片输入、思考（reasoning）参数与思考内容回传。
+- 模型 API：OpenAI Responses 与 Chat Completions、Anthropic Messages、Gemini generateContent；支持非流式与流式、工具调用、结构化输出、图片输入、文件输入、思考（reasoning）参数与思考内容回传。
 - 图片生成：OpenAI（Images API 或 Responses `image_generation` 工具，可配置）与 Gemini（generateContent 原生出图）；支持文生图、图生图、蒙版、流式部分图片与多张生成。
 - Coding Agent：Claude Code（`@anthropic-ai/claude-agent-sdk`）与 Codex（`@openai/codex-sdk`）；支持 run、流式事件、会话恢复、中断、审批回调（Claude Code）。
 - 配置：YAML / JSON 文件、`${ENV}` 引用、注入 `ConfigProvider`、运行时覆盖，按字段合并；`reload()` 失败时保留旧配置。
@@ -458,6 +458,52 @@ const response = await llm.generate({
 console.log(response.text);
 await llm.close();
 ```
+
+### 文件输入
+`file` 片段只能放在 user 消息中，`mimeType` 必填，`base64`（不带 `data:` 前缀的标准 base64）、`url`、`fileId` 三选一，`filename` 可选，违反时报 `CONFIG_INVALID`。本库不上传文件、不下载 URL、不转换格式；`fileId` 由调用方经 `nativeClient()` 上传后传入，Gemini 传 Files API 返回的 `File.uri`（不是 `name`）。四个 Provider 的 `supports("file_input")` 均为 `true`：
+
+```ts
+import { readFile } from "node:fs/promises";
+
+import { CommonLlm } from "@charleshyf/common-llm";
+
+const llm = await CommonLlm.create();
+const fileBase64 = (await readFile("weather-report.pdf")).toString("base64");
+
+const response = await llm.generate({
+	provider: "openai",
+	messages: [
+		{
+			role: "user",
+			content: [
+				{
+					type: "file",
+					mimeType: "application/pdf",
+					base64: fileBase64,
+					filename: "weather-report.pdf",
+				},
+
+				{
+					type: "text",
+					text: "总结这份文件",
+				},
+			],
+		},
+	],
+});
+
+console.log(response.text);
+await llm.close();
+```
+
+| Provider | `base64` | `url` | `fileId` | `filename` |
+|---|---|---|---|---|
+| OpenAI Responses | `input_file.file_data`（data URL） | `input_file.file_url` | `input_file.file_id` | 只在 `base64` 时发送且必须非空 |
+| OpenAI Chat Completions | `file.file_data`（data URL），只接受 `application/pdf` | 不支持 | `file.file_id`，只接受 `application/pdf` | 只在 `base64` 时发送且必须非空 |
+| Anthropic | `document` 块 base64 来源，只接受 `application/pdf` | `document` 块 url 来源，只接受 `application/pdf` | `document` 块 file 来源，接受 `application/pdf` 与 `text/plain`，不发送 beta 头 | 不发送 |
+| Gemini | `inlineData`，`mimeType` 不拦截 | `fileData.fileUri`，`mimeType` 不拦截 | `fileData.fileUri`，`mimeType` 不拦截 | 不发送 |
+
+"不支持" 的来源或不在白名单内的 `mimeType` 报 `SDK_UNSUPPORTED_FEATURE`（流式以 `error` 事件结束），不发出请求；OpenAI Responses 与 Gemini 不在本地拦截 `mimeType`，由厂商返回错误。OpenAI（Responses 与 Chat Completions）的 `base64` 来源必须传入非空 `filename`，否则在发出请求前报 `CONFIG_INVALID`（流式以 `error` 事件结束）。响应的 `contentParts` 不含 `file` 片段。
 
 ### 图片生成
 图片生成走独立的 `generateImage()` / `streamImage()`，也可以用 `llm.image(provider)` 取得 `ImageClient`。支持的实例类型与路径：
@@ -997,6 +1043,7 @@ await llm.close();
 - Anthropic 已弃用 `temperature`，`@anthropic-ai/sdk` 1.8.0 的 Messages 参数已移除该字段：`ModelRequest.temperature` 非空时报 `SDK_UNSUPPORTED_FEATURE`（流式以 `error` 事件结束），需要时通过 `providerOptions` 透传。
 - `reasoning` 的厂商差异：OpenAI 两种协议都不支持 `budgetTokens`，Chat Completions 没有请求思考内容的参数，`includeContent: true` 报 `SDK_UNSUPPORTED_FEATURE`（兼容端点是否返回 `reasoning_content` 由端点自行决定）；Anthropic 不支持 `effort: "minimal"`。某个模型不接受的取值（如 Anthropic 新模型拒绝 `thinking.type=enabled`）由厂商返回错误，本地不拦截。
 - OpenAI Responses 的多段思考摘要合并为一段文本（以空行连接），回传时作为一段 summary 发送；`reasoning_text` 类型的思考内容本版不映射。Chat Completions 的 `reasoning_content` 是 DeepSeek 等兼容端点的扩展字段，响应中的 `reasoning` 片段 `signature` 恒为 `null`。
+- 文件输入不做本地转换：Anthropic 的 `text/plain` 只能经 `fileId` 使用，`base64` 或 `url` 来源报 `SDK_UNSUPPORTED_FEATURE`（纯文本请改用 `text` 片段）；Chat Completions 不支持 `url` 来源。OpenAI `base64` 未传 `filename` 时本库不补默认文件名，直接报 `CONFIG_INVALID`，因为厂商对不带 `filename` 的 `file_data` 返回 400。
 - `@anthropic-ai/sdk` 1.8.0 以 `Authorization: Bearer` 发送 API key，而不是 `x-api-key` 请求头，经代理转发时需注意。
 - `common.connect_timeout_seconds` 在本实现中不生效，三个模型 SDK 都不支持单独设置连接超时。
 - Codex TypeScript SDK 没有审批回调：`approvalPolicy` 固定为 `never`，`capabilities().features` 不含 `approvals`，传入 `approvalHandler` 报 `SDK_UNSUPPORTED_FEATURE`。

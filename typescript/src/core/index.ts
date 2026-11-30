@@ -42,6 +42,7 @@ export type {
 	ContentPart,
 	FileChange,
 	FileChangeKind,
+	FilePart,
 	FinishReason,
 	GeneratedImage,
 	ImageEvent,

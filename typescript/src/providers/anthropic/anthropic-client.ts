@@ -55,6 +55,8 @@ const ANTHROPIC_FEATURES: readonly ProviderFeature[] = [
 	"vision",
 
 	"reasoning",
+
+	"file_input",
 ];
 
 export class AnthropicModelClient implements ModelClient {

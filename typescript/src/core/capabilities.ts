@@ -1,7 +1,7 @@
 /**
  * 定义 Provider 与 Agent 能力枚举及能力查询函数
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-11-30
  */
 
 import type { AgentFeature, ProviderFeature } from "./types.js";
@@ -16,6 +16,8 @@ export const PROVIDER_FEATURES: readonly ProviderFeature[] = [
 	"vision",
 
 	"reasoning",
+
+	"file_input",
 
 	"image_generation",
 

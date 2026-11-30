@@ -1,7 +1,7 @@
 /**
  * 基于官方 Google GenAI SDK 的 generateContent 实现 ModelClient
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-11-30
  */
 
 import { GoogleGenAI } from "@google/genai";
@@ -51,6 +51,8 @@ const GEMINI_FEATURES: readonly ProviderFeature[] = [
 	"vision",
 
 	"reasoning",
+
+	"file_input",
 ];
 
 export class GeminiModelClient implements ModelClient {

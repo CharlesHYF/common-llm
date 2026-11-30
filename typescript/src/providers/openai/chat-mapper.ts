@@ -12,12 +12,14 @@ import {
 	readString,
 	toPlainRecord,
 } from "../../core/json.js";
-import { buildModelResponse, hasReasoningSettings } from "../../core/model-support.js";
-import { buildImageUrl } from "./responses-mapper.js";
+import { buildModelResponse, hasReasoningSettings, resolveFileSource } from "../../core/model-support.js";
+import { buildImageUrl, validateBase64Filename } from "./responses-mapper.js";
 
+import type { ChatCompletionContentPart } from "openai/resources/chat/completions";
 import type { JsonRecord } from "../../core/json.js";
 import type { ModelEventSequencer } from "../../core/model-support.js";
 import type {
+	FilePart,
 	FinishReason,
 	Message,
 	ModelEvent,
@@ -69,7 +71,7 @@ export function buildChatBody(request: ModelRequest, model: string, extraBody: J
 	const body: JsonRecord = {
 		...extraBody,
 		model,
-		messages: buildChatMessages(request.messages),
+		messages: buildChatMessages(request.messages, request.provider),
 	};
 
 	if (request.temperature !== undefined && request.temperature !== null) {
@@ -151,7 +153,7 @@ function applyChatReasoning(reasoning: NonNullable<ModelRequest["reasoning"]>, b
 	}
 }
 
-function buildChatMessages(messages: readonly Message[]): JsonRecord[] {
+function buildChatMessages(messages: readonly Message[], provider: string): JsonRecord[] {
 	const chatMessages: JsonRecord[] = [];
 
 	for (const message of messages) {
@@ -178,17 +180,17 @@ function buildChatMessages(messages: readonly Message[]): JsonRecord[] {
 
 		chatMessages.push({
 			role: message.role,
-			content: buildChatContent(message),
+			content: buildChatContent(message, provider),
 		});
 	}
 
 	return chatMessages;
 }
 
-function buildChatContent(message: Message): string | JsonRecord[] {
-	const hasImage = message.content.some((part) => part.type === "image");
+function buildChatContent(message: Message, provider: string): string | JsonRecord[] {
+	const hasMediaPart = message.content.some((part) => part.type === "image" || part.type === "file");
 
-	if (!hasImage) {
+	if (!hasMediaPart) {
 		const texts: string[] = [];
 
 		for (const part of message.content) {
@@ -218,10 +220,53 @@ function buildChatContent(message: Message): string | JsonRecord[] {
 					url: buildImageUrl(part.url, part.base64, part.mimeType),
 				},
 			});
+			continue;
+		}
+
+		if (part.type === "file") {
+			content.push({
+				...buildChatFilePart(part, provider),
+			});
 		}
 	}
 
 	return content;
+}
+
+/**
+ * 把 file 片段转为 file 内容片段，Chat Completions 只接受 PDF 且没有 URL 来源，base64 必须带非空 filename
+ */
+function buildChatFilePart(part: FilePart, provider: string): ChatCompletionContentPart.File {
+	const source = resolveFileSource(part);
+
+	if (source.kind === "url") {
+		throw createError("SDK_UNSUPPORTED_FEATURE", "OpenAI Chat Completions 不支持 url 来源的 file 片段", {
+			provider,
+		});
+	}
+
+	if (part.mimeType !== "application/pdf") {
+		throw createError("SDK_UNSUPPORTED_FEATURE", `OpenAI Chat Completions 的 file 片段只支持 application/pdf，不支持 ${part.mimeType}`, {
+			provider,
+		});
+	}
+
+	if (source.kind === "fileId") {
+		return {
+			type: "file",
+			file: {
+				file_id: source.value,
+			},
+		};
+	}
+
+	return {
+		type: "file",
+		file: {
+			file_data: `data:${part.mimeType};base64,${source.value}`,
+			filename: validateBase64Filename(part, provider),
+		},
+	};
 }
 
 /**

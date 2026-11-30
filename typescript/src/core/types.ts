@@ -20,6 +20,18 @@ export interface ImagePart {
 	mimeType?: string;
 }
 
+/**
+ * 文件输入片段，base64、url、fileId 三选一，只能出现在 user 消息中
+ */
+export interface FilePart {
+	type: "file";
+	mimeType: string;
+	base64?: string | null;
+	url?: string | null;
+	fileId?: string | null;
+	filename?: string | null;
+}
+
 export interface ToolCallPart {
 	type: "tool_call";
 	id: string;
@@ -42,7 +54,7 @@ export interface ReasoningPart {
 	redacted: boolean;
 }
 
-export type ContentPart = TextPart | ImagePart | ToolCallPart | ToolResultPart | ReasoningPart;
+export type ContentPart = TextPart | ImagePart | FilePart | ToolCallPart | ToolResultPart | ReasoningPart;
 
 export type ResponseContentPart = TextPart | ToolCallPart | ReasoningPart;
 
@@ -343,6 +355,7 @@ export type ProviderFeature =
 	| "structured_output"
 	| "vision"
 	| "reasoning"
+	| "file_input"
 	| "image_generation"
 	| "image_edit"
 	| "image_mask"

@@ -62,6 +62,8 @@ const RESPONSES_FEATURES: readonly ProviderFeature[] = [
 	"vision",
 
 	"reasoning",
+
+	"file_input",
 ];
 
 const CHAT_FEATURES: readonly ProviderFeature[] = [
@@ -74,6 +76,8 @@ const CHAT_FEATURES: readonly ProviderFeature[] = [
 	"vision",
 
 	"reasoning",
+
+	"file_input",
 ];
 
 export class OpenAiModelClient implements ModelClient {
