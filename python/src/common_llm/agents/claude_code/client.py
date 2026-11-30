@@ -197,7 +197,7 @@ class ClaudeCodeAgentClient(BaseAgentClient):
                 return self._probe_result
 
             executable = resolve_executable(self.settings.executable_path, ["claude"], self.agent_name)
-            version = await probe_version(executable, MINIMUM_CLAUDE_VERSION, self.agent_name)
+            version = await probe_version(executable, MINIMUM_CLAUDE_VERSION, self.agent_name, "Claude Code")
             help_text = await run_probe_command(executable, ["-p", "--help"], self.agent_name)
             self._probe_result = ClaudeProbeResult(
                 executable_path=executable,

@@ -2,7 +2,7 @@
 """
 Agent 适配层共用的工作目录校验、环境变量组装、运行时探测、并发限制与事件缓冲工具
 创建日期：2026-11-16
-修改日期：2026-11-16
+修改日期：2026-11-30
 """
 import asyncio
 import os
@@ -13,7 +13,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
-from common_llm.core.errors import ErrorCategory, ErrorInfo, build_error
+from common_llm.core.errors import CommonLlmError, ErrorCategory, ErrorInfo, build_error
 from common_llm.core.types import (
     AgentApprovalRequestedEvent,
     AgentCancelledEvent,
@@ -59,6 +59,12 @@ BASE_ENV_NAMES = (
     "LOCALAPPDATA",
 )
 VERSION_PATTERN = re.compile(r"(\d+)\.(\d+)\.(\d+)")
+# 单条探测命令的最长执行秒数
+PROBE_TIMEOUT_SECONDS = 30
+# 版本探测失败时消息中保留的 stderr 末尾字符数
+PROBE_STDERR_TAIL_CHARS = 500
+# 版本号无法解析时消息中保留的 stdout 字符数
+PROBE_STDOUT_PREVIEW_CHARS = 200
 
 
 def resolve_working_directory(requested: str | None, configured: str | None, agent: str) -> str:
@@ -170,23 +176,73 @@ async def run_probe_command(executable: str, arguments: list[str], agent: str) -
     return stdout.decode("utf-8", errors="replace") + stderr.decode("utf-8", errors="replace")
 
 
-async def probe_version(executable: str, minimum: tuple[int, int, int], agent: str) -> str:
+async def probe_version(executable: str, minimum: tuple[int, int, int], agent: str, display_name: str) -> str:
     """
-    执行 --version 并校验最低版本，低于最低版本时报 CLI_VERSION_UNSUPPORTED
+    执行 --version 并校验最低版本，进程失败报 CLI_PROCESS_FAILED，输出无法解析报 CLI_PROTOCOL_ERROR，版本过低报 CLI_VERSION_UNSUPPORTED
     """
-    output = await run_probe_command(executable, ["--version"], agent)
-    version = parse_version(output)
+    command_text = f"{executable} --version"
+    try:
+        process = await asyncio.create_subprocess_exec(
+            executable,
+            "--version",
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+    except FileNotFoundError as error:
+        raise build_error(ErrorCategory.CLI_NOT_FOUND, f"找不到 {display_name} 可执行文件：{executable}", provider=agent, cause=error) from error
+    except OSError as error:
+        raise build_error(ErrorCategory.CLI_PROCESS_FAILED, f"无法启动 {command_text}", provider=agent, retriable=False, cause=error) from error
+
+    try:
+        stdout, stderr = await asyncio.wait_for(process.communicate(), PROBE_TIMEOUT_SECONDS)
+    except TimeoutError as error:
+        process.kill()
+        await process.wait()
+        raise build_error(
+            ErrorCategory.CLI_PROCESS_FAILED,
+            f"执行 {command_text} 超时，超过 {PROBE_TIMEOUT_SECONDS} 秒未结束",
+            provider=agent,
+            retriable=False,
+            cause=error,
+        ) from error
+
+    return_code = process.returncode if process.returncode is not None else 0
+    if return_code != 0:
+        raise build_version_probe_exit_error(command_text, return_code, stderr.decode("utf-8", errors="replace"), agent)
+
+    stdout_text = stdout.decode("utf-8", errors="replace")
+    version = parse_version(stdout_text)
     if version is None:
-        raise build_error(ErrorCategory.CLI_VERSION_UNSUPPORTED, f"无法从 {agent} --version 输出中解析版本号", provider=agent)
+        stdout_preview = stdout_text.strip()[:PROBE_STDOUT_PREVIEW_CHARS]
+        raise build_error(ErrorCategory.CLI_PROTOCOL_ERROR, f"无法从 {command_text} 的输出解析版本号：{stdout_preview}", provider=agent)
 
     if version < minimum:
         raise build_error(
             ErrorCategory.CLI_VERSION_UNSUPPORTED,
-            f"{agent} 版本 {format_version(version)} 低于最低支持版本 {format_version(minimum)}",
+            f"{display_name} 当前版本 {format_version(version)}，最低要求 {format_version(minimum)}",
             provider=agent,
         )
 
     return format_version(version)
+
+
+def build_version_probe_exit_error(command_text: str, return_code: int, stderr_text: str, agent: str) -> CommonLlmError:
+    """
+    组装 --version 非零退出或被信号结束时的 CLI_PROCESS_FAILED，附带 stderr 末尾内容
+    """
+    status_code: int | None = return_code
+    message = f"执行 {command_text} 失败，退出码 {return_code}"
+    # asyncio 子进程被信号结束时 returncode 为负的信号编号
+    if return_code < 0:
+        status_code = None
+        message = f"执行 {command_text} 失败，进程被信号 {-return_code} 结束"
+
+    stderr_tail = stderr_text.strip()[-PROBE_STDERR_TAIL_CHARS:]
+    if stderr_tail:
+        message = f"{message}，stderr：{stderr_tail}"
+
+    return build_error(ErrorCategory.CLI_PROCESS_FAILED, message, provider=agent, retriable=False, status_code=status_code)
 
 
 def truncate_by_code_points(text: str | None, limit: int) -> str | None:

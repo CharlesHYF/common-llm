@@ -154,7 +154,7 @@ class CodexAgentClient(BaseAgentClient):
                 return self._probe_result
 
             executable = resolve_executable(self.settings.executable_path, ["codex"], self.agent_name)
-            version = await probe_version(executable, MINIMUM_CODEX_VERSION, self.agent_name)
+            version = await probe_version(executable, MINIMUM_CODEX_VERSION, self.agent_name, "Codex")
             self._probe_result = CodexProbeResult(executable_path=executable, version=version)
             return self._probe_result
 
