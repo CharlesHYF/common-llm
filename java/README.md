@@ -87,7 +87,7 @@ public class QuickStart {
 
 ## 使用说明
 ### 文本生成
-`generate` 同步阻塞并返回 `ModelResponse`。`model` 缺省时取配置的 `default_model`；`system` 消息会分别映射为 OpenAI `instructions`、Anthropic `system`、Gemini `systemInstruction`。
+`generate` 同步阻塞并返回 `ModelResponse`。`model` 缺省时取配置的 `default_model`；`system` 消息会分别映射为 OpenAI `instructions`、Anthropic `system`、Gemini `systemInstruction`，多个 system text 片段在 Anthropic `system` 中按顺序各为一个 text 块（`system` 一律为数组），在 Gemini `systemInstruction` 中各为一个 part，在 OpenAI Responses 中以 `\n\n` 连接为 `instructions` 字符串；Chat Completions 中每条 system 消息保留为一条 system 角色消息，content 为该消息全部 text 片段直接拼接的字符串；空字符串的 system text 片段一律跳过，跳过后没有非空文本时不发送对应字段，空字符串片段带 `cacheControl` 报 `CONFIG_INVALID`。
 ```java
 import io.github.charleshyf.commonllm.CommonLlm;
 import io.github.charleshyf.commonllm.core.Message;
@@ -407,7 +407,7 @@ public class PromptCaching {
 | OpenAI Responses / Chat Completions | 任一片段或工具定义带 `cacheControl` 时报 `SDK_UNSUPPORTED_FEATURE`（官方为自动前缀缓存） |
 | Gemini | 同 OpenAI，报 `SDK_UNSUPPORTED_FEATURE`（本库不管理 `cachedContent` 资源） |
 
-Anthropic system 消息：任一 system text 片段带 `cacheControl` 时，`system` 改为 text 块数组，每个 system text 片段一个块，块之间不插入分隔符；都不带时保持原有的字符串形式（多条 system 消息以 `\n\n` 连接）。system 中带 `cacheControl` 的 image 片段报 `SDK_UNSUPPORTED_FEATURE`。
+Anthropic system 消息：`system` 一律为 text 块数组，每个 system text 片段一个块，块之间不插入分隔符，带 `cacheControl` 的片段对应块加 `cache_control`。system 中带 `cacheControl` 的 image 片段报 `SDK_UNSUPPORTED_FEATURE`。
 
 校验规则：`type` 不是 `ephemeral`、`ttl` 不为 `null` 且不是 `5m` / `1h`、`cacheControl` 出现在 tool_call / tool_result / reasoning 片段上时，在 Provider 映射之前报 `CONFIG_INVALID`。断点数量上限（4 个）、TTL 顺序、空文本块与最小缓存长度属于厂商规则，不在本地校验，由厂商返回错误或按厂商行为处理。`cacheControl` 不新增 `providerOptions` 冲突键，Anthropic 顶层 `cache_control`（自动缓存）可经 `providerOptions` 透传。
 

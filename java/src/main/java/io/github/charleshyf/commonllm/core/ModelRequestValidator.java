@@ -150,6 +150,11 @@ public final class ModelRequestValidator {
 			}
 
 			validateCacheControl(contentPart.getCacheControl(), provider);
+
+			// 空文本的 system 片段会被跳过，不能承载缓存断点
+			if (message.getRole() == MessageRole.SYSTEM && partType == ContentPartType.TEXT && (contentPart.getText() == null || contentPart.getText().isEmpty())) {
+				throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "空文本的 system 片段不能设置 cacheControl", provider);
+			}
 		}
 	}
 

@@ -92,19 +92,13 @@ final class AnthropicMessagesApi {
 	 */
 	static MessageCreateParams buildParams(ModelRequest request, String model, long maxTokens, Map<String, Object> extraBody, String provider) {
 		MessageCreateParams.Builder builder = MessageCreateParams.builder().model(model).maxTokens(maxTokens);
-		boolean shouldSendSystemBlocks = hasSystemCacheControl(request, provider);
-		List<String> systemTexts = new ArrayList<>();
+		validateSystemCacheControl(request, provider);
 		List<TextBlockParam> systemBlocks = new ArrayList<>();
 		List<ContentBlockParam> pendingToolResults = new ArrayList<>();
 
 		for (Message message : request.getMessages()) {
-			if (message.getRole() == MessageRole.SYSTEM && shouldSendSystemBlocks) {
-				appendSystemBlocks(message, systemBlocks);
-				continue;
-			}
-
 			if (message.getRole() == MessageRole.SYSTEM) {
-				systemTexts.add(message.joinText());
+				appendSystemBlocks(message, systemBlocks);
 				continue;
 			}
 
@@ -127,10 +121,6 @@ final class AnthropicMessagesApi {
 
 		if (!systemBlocks.isEmpty()) {
 			builder.systemOfTextBlockParams(systemBlocks);
-		}
-
-		if (!systemTexts.isEmpty()) {
-			builder.system(String.join("\n\n", systemTexts));
 		}
 
 		for (ToolDefinition tool : request.getTools()) {
@@ -239,11 +229,9 @@ final class AnthropicMessagesApi {
 	}
 
 	/**
-	 * 检查 system 消息是否有带 cacheControl 的 text 片段；带 cacheControl 的 image 片段报 SDK_UNSUPPORTED_FEATURE，system 只接受 text 块
+	 * 校验 system 消息的 cacheControl，system 只接受 text 块，带 cacheControl 的非 text 片段报 SDK_UNSUPPORTED_FEATURE
 	 */
-	private static boolean hasSystemCacheControl(ModelRequest request, String provider) {
-		boolean hasCacheControl = false;
-
+	private static void validateSystemCacheControl(ModelRequest request, String provider) {
 		for (Message message : request.getMessages()) {
 			if (message.getRole() != MessageRole.SYSTEM) {
 				continue;
@@ -257,20 +245,16 @@ final class AnthropicMessagesApi {
 				if (contentPart.getType() != ContentPartType.TEXT) {
 					throw CommonLlmException.of(ErrorCategory.SDK_UNSUPPORTED_FEATURE, "Anthropic system 不支持带 cacheControl 的 " + contentPart.getType().getValue() + " 片段", provider);
 				}
-
-				hasCacheControl = true;
 			}
 		}
-
-		return hasCacheControl;
 	}
 
 	/**
-	 * 每个 system text 片段组装为一个 text 块，块之间不插入分隔符，非 text 片段沿用 joinText 的处理跳过
+	 * 每个非空 system text 片段组装为一个 text 块，块之间不插入分隔符，非 text 片段与空文本跳过
 	 */
 	private static void appendSystemBlocks(Message message, List<TextBlockParam> systemBlocks) {
 		for (ContentPart contentPart : message.getContentParts()) {
-			if (contentPart.getType() != ContentPartType.TEXT || contentPart.getText() == null) {
+			if (contentPart.getType() != ContentPartType.TEXT || contentPart.getText() == null || contentPart.getText().isEmpty()) {
 				continue;
 			}
 

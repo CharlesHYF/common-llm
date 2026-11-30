@@ -198,8 +198,14 @@ final class OpenAiChatApi {
 	}
 
 	private static void appendMessage(ChatCompletionCreateParams.Builder builder, Message message, String provider) {
+		// 没有非空文本的 system 消息不发送
 		if (message.getRole() == MessageRole.SYSTEM) {
-			builder.addMessage(ChatCompletionSystemMessageParam.builder().content(message.joinText()).build());
+			String systemText = message.joinText();
+
+			if (!systemText.isEmpty()) {
+				builder.addMessage(ChatCompletionSystemMessageParam.builder().content(systemText).build());
+			}
+
 			return;
 		}
 

@@ -89,13 +89,14 @@ final class OpenAiResponsesApi {
 
 		for (Message message : request.getMessages()) {
 			if (message.getRole() == MessageRole.SYSTEM) {
-				systemTexts.add(message.joinText());
+				appendSystemTexts(message, systemTexts);
 				continue;
 			}
 
 			appendMessageItems(message, inputItems, provider);
 		}
 
+		// instructions 只接受字符串，全部 system text 片段按顺序用空行连接
 		if (!systemTexts.isEmpty()) {
 			builder.instructions(String.join("\n\n", systemTexts));
 		}
@@ -130,6 +131,17 @@ final class OpenAiResponsesApi {
 		}
 
 		return builder.build();
+	}
+
+	/**
+	 * 按片段顺序收集 system 消息的非空 text 片段，非 text 片段与空文本跳过
+	 */
+	private static void appendSystemTexts(Message message, List<String> systemTexts) {
+		for (ContentPart contentPart : message.getContentParts()) {
+			if (contentPart.getType() == ContentPartType.TEXT && contentPart.getText() != null && !contentPart.getText().isEmpty()) {
+				systemTexts.add(contentPart.getText());
+			}
+		}
 	}
 
 	/**

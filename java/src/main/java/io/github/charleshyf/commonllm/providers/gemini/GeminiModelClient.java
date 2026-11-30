@@ -328,16 +328,23 @@ public final class GeminiModelClient implements ModelClient {
 	private GenerateContentConfig buildConfig(ModelRequest request) {
 		String provider = config.getInstanceName();
 		GenerateContentConfig.Builder builder = GenerateContentConfig.builder();
-		List<String> systemTexts = new ArrayList<>();
+		List<Part> systemParts = new ArrayList<>();
 
+		// 每个非空 system text 片段映射为 systemInstruction 的一个 part，非 text 片段与空文本跳过
 		for (Message message : request.getMessages()) {
-			if (message.getRole() == MessageRole.SYSTEM) {
-				systemTexts.add(message.joinText());
+			if (message.getRole() != MessageRole.SYSTEM) {
+				continue;
+			}
+
+			for (ContentPart contentPart : message.getContentParts()) {
+				if (contentPart.getType() == ContentPartType.TEXT && contentPart.getText() != null && !contentPart.getText().isEmpty()) {
+					systemParts.add(Part.fromText(contentPart.getText()));
+				}
 			}
 		}
 
-		if (!systemTexts.isEmpty()) {
-			builder.systemInstruction(Content.builder().parts(List.of(Part.fromText(String.join("\n\n", systemTexts)))).build());
+		if (!systemParts.isEmpty()) {
+			builder.systemInstruction(Content.builder().parts(systemParts).build());
 		}
 
 		if (request.getTemperature() != null) {
