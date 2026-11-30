@@ -11,7 +11,7 @@
 common-llm 是一个可直接复制进项目的 Python 库，把三家模型 API、OpenAI 与 Gemini 图片生成和两个 Coding Agent 的调用、流式事件、错误与配置统一成同一套契约，底层全部经由各厂商官方 SDK 调用。它解决的是每个项目重复封装 SDK、CLI、凭证与错误处理的问题。它不是 HTTP 网关，不做自动模型路由、成本优化或 Agent 编排，调用方始终显式指定 Provider 与模型。
 
 ## 特性
-- 模型 API：OpenAI（Responses 与 Chat Completions）、Anthropic Messages、Gemini generateContent；支持非流式与流式生成、工具调用、结构化输出、图片输入、思考（reasoning）参数与思考内容回传，厂商原生参数经 SDK 的 extra body 机制透传。
+- 模型 API：OpenAI（Responses 与 Chat Completions）、Anthropic Messages、Gemini generateContent；支持非流式与流式生成、工具调用、结构化输出、图片输入、文件输入、思考（reasoning）参数与思考内容回传，厂商原生参数经 SDK 的 extra body 机制透传。
 - 图片生成：OpenAI（Images API 或 Responses `image_generation` 工具，可配置）与 Gemini（generateContent 原生出图）；支持文生图、图生图、蒙版、流式部分图片与多张生成，路径不支持原生多张时按配置并发库内循环。
 - Coding Agent：Claude Code（`claude-agent-sdk`）与 Codex（`openai-codex`，App Server），支持流式事件、会话恢复、中断与运行中审批。
 - 配置：YAML / JSON 文件、`${ENV}` 引用、可注入的 `ConfigProvider`（如数据库），按字段合并，`reload()` 失败时保留旧配置。
@@ -252,6 +252,40 @@ async def describe_image(llm: CommonLlm, image_path: Path) -> str:
         ],
     )
     response = await llm.generate(ModelRequest(provider="anthropic", messages=[message]))
+    return response.text
+```
+
+### 文件输入
+`FilePart` 只能放在 user 消息中，必须提供 `mime_type`，`base64`（标准 base64，不带 `data:` 前缀）、`url`、`file_id` 三者只能提供一个；`filename` 可选。四种 Provider 模式都声明 `file_input` 能力。本库不上传文件、不下载 URL、不转换格式，`file_id` 由调用方经 `native_client()` 调用厂商 Files API 上传后传入（Gemini 传上传结果的 `File.uri`，不是 `name`）。
+
+| Provider | `base64` | `url` | `file_id` | `filename` |
+|---|---|---|---|---|
+| OpenAI Responses | `input_file.file_data`（data URL） | `input_file.file_url` | `input_file.file_id` | 只在 `base64` 时发送且必须非空 |
+| OpenAI Chat Completions | `file.file_data`（data URL），只接受 `application/pdf` | 不支持 | `file.file_id`，只接受 `application/pdf` | 只在 `base64` 时发送且必须非空 |
+| Anthropic | `document` 块 base64 来源，只接受 `application/pdf` | `document` 块 url 来源，只接受 `application/pdf` | `document` 块 file 来源，接受 `application/pdf` 与 `text/plain`，不发送 beta 头 | 不发送 |
+| Gemini | `inlineData` | `fileData.fileUri` | `fileData.fileUri` | 不发送 |
+
+- 片段出现在 user 以外的消息、`mime_type` 缺失或为空、来源缺失、多于一个或为空字符串时报 `CONFIG_INVALID`，在 Provider 映射之前校验。
+- `filename` 为空字符串时视为未提供，不发送；OpenAI（Responses 与 Chat）的 `base64` 来源缺少非空 `filename` 时报 `CONFIG_INVALID`（流式以 `error` 事件结束），不发出请求。
+- 表中 "不支持" 与 `mime_type` 不在 "只接受" 范围内时报 `SDK_UNSUPPORTED_FEATURE`，不发出请求；OpenAI Responses 与 Gemini 不在本地拦截 `mime_type`，由厂商返回错误。
+
+```python
+import base64
+from pathlib import Path
+
+from common_llm import CommonLlm, FilePart, Message, ModelRequest, TextPart
+
+
+async def summarize_pdf(llm: CommonLlm, pdf_path: Path) -> str:
+    encoded = base64.b64encode(pdf_path.read_bytes()).decode("ascii")
+    message = Message(
+        role="user",
+        content=[
+            FilePart(mime_type="application/pdf", base64=encoded, filename=pdf_path.name),
+            TextPart(text="总结这份文件"),
+        ],
+    )
+    response = await llm.generate(ModelRequest(provider="openai", messages=[message]))
     return response.text
 ```
 
@@ -636,6 +670,7 @@ async def generate_or_none(llm: CommonLlm) -> str | None:
 - Claude Code 不发出 `file_changed` 事件（从 Edit / Write 工具调用推断属于猜测）；Codex 不提供成本，`cost_usd` 为 `None`。
 - Gemini 图片生成不支持蒙版、部分图片（`partial_images`）、`size`、`quality`、`output_format`、`output_compression`、`background`，也不支持 URL 输入图片，传入时报 `SDK_UNSUPPORTED_FEATURE`；不支持 Imagen（只在 Vertex AI 可用）。
 - OpenAI Images 路径不支持 URL 输入图片，本库不代为下载；Images API 用量没有缓存与推理明细，`cached_input_tokens` 与 `reasoning_tokens` 为 `None`。
+- 文件输入：OpenAI（Responses 与 Chat）`base64` 未传 `filename` 时不补默认文件名，直接报 `CONFIG_INVALID`，因为厂商对不带 `filename` 的 `file_data` 返回 400；Anthropic `text/plain` 只能经 `file_id` 使用，纯文本内容请改用 `TextPart`；Gemini `base64` 先解码为 bytes 再由 SDK 编码发送，不是合法标准 base64 时报 `CONFIG_INVALID`。
 
 ## 示例
 | 文件 | 用途 | 运行命令 |

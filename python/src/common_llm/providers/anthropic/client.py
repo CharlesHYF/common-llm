@@ -18,6 +18,7 @@ from common_llm.core.model_support import (
     ModelCallContext,
     ModelEventSequencer,
     build_model_response,
+    build_unsupported_file_error,
     build_unsupported_reasoning_error,
     collect_text,
     compact_json,
@@ -29,11 +30,13 @@ from common_llm.core.model_support import (
 )
 from common_llm.core.settings import ProviderSettings
 from common_llm.core.types import (
+    FEATURE_FILE_INPUT,
     FEATURE_REASONING,
     FEATURE_STREAMING,
     FEATURE_STRUCTURED_OUTPUT,
     FEATURE_TOOL_CALLS,
     FEATURE_VISION,
+    FilePart,
     FinishReason,
     ImagePart,
     Message,
@@ -113,6 +116,25 @@ def build_image_block(part: ImagePart) -> dict[str, Any]:
     return {"type": "image", "source": {"type": "base64", "media_type": part.mime_type, "data": part.base64}}
 
 
+def build_document_block(part: FilePart, provider: str) -> dict[str, Any]:
+    """
+    把文件片段转为 document 块，base64 与 url 只接受 application/pdf，fileId 另接受 text/plain，filename 不发送
+    """
+    if part.file_id is not None:
+        if part.mime_type != "application/pdf" and part.mime_type != "text/plain":
+            raise build_unsupported_file_error(provider, f"mimeType 为 {part.mime_type} 的 fileId 文件")
+
+        return {"type": "document", "source": {"type": "file", "file_id": part.file_id}}
+
+    if part.mime_type != "application/pdf":
+        raise build_unsupported_file_error(provider, f"mimeType 为 {part.mime_type} 的 base64 或 url 文件")
+
+    if part.url is not None:
+        return {"type": "document", "source": {"type": "url", "url": part.url}}
+
+    return {"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": part.base64}}
+
+
 def parse_tool_arguments(arguments: str) -> Any:
     """
     把 JSON 字符串参数解析为对象，空字符串按空对象处理
@@ -136,7 +158,7 @@ def build_thinking_block(part: ReasoningPart) -> dict[str, Any] | None:
     return {"type": "thinking", "thinking": part.text or "", "signature": part.signature}
 
 
-def build_anthropic_messages(messages: list[Message]) -> tuple[str | None, list[dict[str, Any]]]:
+def build_anthropic_messages(messages: list[Message], provider: str) -> tuple[str | None, list[dict[str, Any]]]:
     """
     system 消息合并为 system 参数，tool 消息转为 user 角色的 tool_result 块
     """
@@ -153,6 +175,8 @@ def build_anthropic_messages(messages: list[Message]) -> tuple[str | None, list[
                 blocks.append({"type": "text", "text": part.text})
             elif isinstance(part, ImagePart):
                 blocks.append(build_image_block(part))
+            elif isinstance(part, FilePart):
+                blocks.append(build_document_block(part, provider))
             elif isinstance(part, ToolCallPart):
                 blocks.append({"type": "tool_use", "id": part.id, "name": part.name, "input": parse_tool_arguments(part.arguments)})
             elif isinstance(part, ReasoningPart):
@@ -257,7 +281,7 @@ class AnthropicModelClient(BaseModelClient):
 
     mapped_option_keys = MAPPED_KEYS
     reasoning_option_keys = REASONING_KEYS
-    features = (FEATURE_STREAMING, FEATURE_TOOL_CALLS, FEATURE_STRUCTURED_OUTPUT, FEATURE_VISION, FEATURE_REASONING)
+    features = (FEATURE_STREAMING, FEATURE_TOOL_CALLS, FEATURE_STRUCTURED_OUTPUT, FEATURE_VISION, FEATURE_REASONING, FEATURE_FILE_INPUT)
 
     def __init__(self, settings: ProviderSettings, trace_id_factory: IdFactory | None = None) -> None:
         super().__init__(settings, trace_id_factory)
@@ -342,7 +366,7 @@ class AnthropicModelClient(BaseModelClient):
                 provider=self.name,
             )
 
-        system_text, messages = build_anthropic_messages(request.messages)
+        system_text, messages = build_anthropic_messages(request.messages, self.name)
         params: dict[str, Any] = {
             "model": context.model,
             "messages": messages,

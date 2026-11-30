@@ -9,11 +9,13 @@ from typing import Any
 from common_llm.core.model_support import (
     ModelCallContext,
     build_model_response,
+    build_unsupported_file_error,
     build_unsupported_reasoning_error,
     collect_text,
     read_mapping,
 )
 from common_llm.core.types import (
+    FilePart,
     FinishReason,
     ImagePart,
     Message,
@@ -26,7 +28,7 @@ from common_llm.core.types import (
     ToolResultPart,
     Usage,
 )
-from common_llm.providers.openai.responses_mapping import build_image_url
+from common_llm.providers.openai.responses_mapping import build_file_data, build_image_url, validate_base64_filename
 
 # Chat Completions 中由统一请求字段负责的参数名
 CHAT_MAPPED_KEYS = (
@@ -43,7 +45,28 @@ CHAT_MAPPED_KEYS = (
 CHAT_REASONING_KEYS = ("reasoning_effort",)
 
 
-def build_chat_messages(messages: list[Message]) -> list[dict[str, Any]]:
+def build_chat_file(part: FilePart, provider: str) -> dict[str, Any]:
+    """
+    把文件片段转为 file 内容片段，只接受 application/pdf 的 base64 与 fileId 来源，base64 必须带非空 filename
+    """
+    if part.url is not None:
+        raise build_unsupported_file_error(provider, "文件的 url 来源")
+
+    if part.mime_type != "application/pdf":
+        raise build_unsupported_file_error(provider, f"mimeType 为 {part.mime_type} 的文件")
+
+    if part.file_id is not None:
+        return {"type": "file", "file": {"file_id": part.file_id}}
+
+    validate_base64_filename(part, provider)
+    file_param: dict[str, Any] = {
+        "file_data": build_file_data(part),
+        "filename": part.filename,
+    }
+    return {"type": "file", "file": file_param}
+
+
+def build_chat_messages(messages: list[Message], provider: str) -> list[dict[str, Any]]:
     """
     转为 Chat Completions messages，system 保留为 system 角色
     """
@@ -60,6 +83,8 @@ def build_chat_messages(messages: list[Message]) -> list[dict[str, Any]]:
                     content.append({"type": "text", "text": part.text})
                 elif isinstance(part, ImagePart):
                     content.append({"type": "image_url", "image_url": {"url": build_image_url(part)}})
+                elif isinstance(part, FilePart):
+                    content.append(build_chat_file(part, provider))
 
             chat_messages.append({"role": "user", "content": content})
             continue
@@ -124,7 +149,7 @@ def build_chat_params(context: ModelCallContext, provider: str, is_stream: bool)
     request = context.request
     params: dict[str, Any] = {
         "model": context.model,
-        "messages": build_chat_messages(request.messages),
+        "messages": build_chat_messages(request.messages, provider),
         "timeout": context.timeout_seconds,
     }
     if is_stream:

@@ -6,6 +6,7 @@
 """
 from typing import Any
 
+from common_llm.core.errors import ErrorCategory, build_error
 from common_llm.core.model_support import (
     ModelCallContext,
     build_model_response,
@@ -14,6 +15,7 @@ from common_llm.core.model_support import (
     read_mapping,
 )
 from common_llm.core.types import (
+    FilePart,
     FinishReason,
     ImagePart,
     Message,
@@ -54,9 +56,42 @@ def build_image_url(part: ImagePart) -> str:
     return f"data:{part.mime_type};base64,{part.base64}"
 
 
-def build_user_content(message: Message) -> list[dict[str, Any]]:
+def build_file_data(part: FilePart) -> str:
     """
-    把 user 消息内容转为 input_text 与 input_image 片段
+    把 base64 文件内容转为带 mimeType 的 data URL
+    """
+    return f"data:{part.mime_type};base64,{part.base64}"
+
+
+def validate_base64_filename(part: FilePart, provider: str) -> None:
+    """
+    校验 base64 文件的 filename，OpenAI 缺少 filename 时返回 400，因此在本地报 CONFIG_INVALID
+    """
+    if not part.filename:
+        raise build_error(ErrorCategory.CONFIG_INVALID, f"provider {provider} 的 base64 文件必须提供非空 filename", provider=provider)
+
+
+def build_input_file(part: FilePart, provider: str) -> dict[str, Any]:
+    """
+    把文件片段转为 input_file 条目，filename 只在 base64 来源时发送且必须非空
+    """
+    if part.url is not None:
+        return {"type": "input_file", "file_url": part.url}
+
+    if part.file_id is not None:
+        return {"type": "input_file", "file_id": part.file_id}
+
+    validate_base64_filename(part, provider)
+    return {
+        "type": "input_file",
+        "file_data": build_file_data(part),
+        "filename": part.filename,
+    }
+
+
+def build_user_content(message: Message, provider: str) -> list[dict[str, Any]]:
+    """
+    把 user 消息内容转为 input_text、input_image 与 input_file 片段
     """
     content: list[dict[str, Any]] = []
     for part in message.content:
@@ -64,6 +99,8 @@ def build_user_content(message: Message) -> list[dict[str, Any]]:
             content.append({"type": "input_text", "text": part.text})
         elif isinstance(part, ImagePart):
             content.append({"type": "input_image", "image_url": build_image_url(part), "detail": "auto"})
+        elif isinstance(part, FilePart):
+            content.append(build_input_file(part, provider))
 
     return content
 
@@ -113,7 +150,7 @@ def build_responses_reasoning(reasoning: Reasoning | None, provider: str) -> dic
     return reasoning_param
 
 
-def build_responses_input(messages: list[Message]) -> tuple[str | None, list[dict[str, Any]]]:
+def build_responses_input(messages: list[Message], provider: str) -> tuple[str | None, list[dict[str, Any]]]:
     """
     system 消息合并为 instructions，其余消息转为 input 条目
     """
@@ -125,7 +162,7 @@ def build_responses_input(messages: list[Message]) -> tuple[str | None, list[dic
             continue
 
         if message.role == "user":
-            items.append({"role": "user", "content": build_user_content(message)})
+            items.append({"role": "user", "content": build_user_content(message, provider)})
             continue
 
         for part in message.content:
@@ -151,7 +188,7 @@ def build_responses_params(context: ModelCallContext, provider: str) -> dict[str
     组装 responses.create 的参数，providerOptions 经 extra_body 透传
     """
     request = context.request
-    instructions, input_items = build_responses_input(request.messages)
+    instructions, input_items = build_responses_input(request.messages, provider)
     params: dict[str, Any] = {
         "model": context.model,
         "input": input_items,

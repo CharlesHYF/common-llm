@@ -11,6 +11,7 @@ from typing import Any
 
 from common_llm.core.errors import CommonLlmError, ErrorCategory, ErrorInfo, build_error
 from common_llm.core.types import (
+    FilePart,
     FinishReason,
     ImagePart,
     ModelCompletedEvent,
@@ -90,6 +91,8 @@ def validate_model_request(request: ModelRequest, provider: str) -> None:
         for part in message.content:
             if isinstance(part, ImagePart):
                 validate_image_part(part, provider)
+            elif isinstance(part, FilePart):
+                validate_file_part(part, message.role, provider)
             elif isinstance(part, ReasoningPart) and message.role != "assistant":
                 raise build_error(ErrorCategory.CONFIG_INVALID, "reasoning 片段只能出现在 assistant 消息中", provider=provider)
 
@@ -139,6 +142,37 @@ def validate_image_part(part: ImagePart, provider: str) -> None:
 
     if has_base64 and not part.mime_type:
         raise build_error(ErrorCategory.CONFIG_INVALID, "base64 图片必须提供 mimeType", provider=provider)
+
+
+def validate_file_part(part: FilePart, role: str, provider: str) -> None:
+    """
+    校验文件片段只出现在 user 消息中，mimeType 非空且 base64、url、fileId 恰好提供一个非空值
+    """
+    if role != "user":
+        raise build_error(ErrorCategory.CONFIG_INVALID, "file 片段只能出现在 user 消息中", provider=provider)
+
+    if not part.mime_type:
+        raise build_error(ErrorCategory.CONFIG_INVALID, "file 片段必须提供 mimeType", provider=provider)
+
+    source_count = 0
+    for source in (part.base64, part.url, part.file_id):
+        if source is None:
+            continue
+
+        if source == "":
+            raise build_error(ErrorCategory.CONFIG_INVALID, "file 片段的 base64、url、fileId 不能为空字符串", provider=provider)
+
+        source_count += 1
+
+    if source_count != 1:
+        raise build_error(ErrorCategory.CONFIG_INVALID, "file 片段必须且只能提供 base64、url、fileId 其中之一", provider=provider)
+
+
+def build_unsupported_file_error(provider: str, description: str) -> CommonLlmError:
+    """
+    组装 Provider 不接受某种文件来源或 mimeType 时的 SDK_UNSUPPORTED_FEATURE 错误
+    """
+    return build_error(ErrorCategory.SDK_UNSUPPORTED_FEATURE, f"provider {provider} 不支持{description}", provider=provider)
 
 
 def resolve_model_name(request: ModelRequest, default_model: str | None, provider: str) -> str:

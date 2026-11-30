@@ -32,6 +32,7 @@ FEATURE_TOOL_CALLS = "tool_calls"
 FEATURE_STRUCTURED_OUTPUT = "structured_output"
 FEATURE_VISION = "vision"
 FEATURE_REASONING = "reasoning"
+FEATURE_FILE_INPUT = "file_input"
 FEATURE_SESSION_RESUME = "session_resume"
 FEATURE_APPROVALS = "approvals"
 FEATURE_INTERRUPT = "interrupt"
@@ -56,6 +57,19 @@ class ImagePart(ContractModel):
     url: str | None = None
     base64: str | None = None
     mime_type: str | None = None
+
+
+class FilePart(ContractModel):
+    """
+    user 消息中的文件输入，base64、url、file_id 三选一，必须带 mime_type
+    """
+
+    type: Literal["file"] = "file"
+    mime_type: str | None = None
+    base64: str | None = None
+    url: str | None = None
+    file_id: str | None = None
+    filename: str | None = None
 
 
 class ToolCallPart(ContractModel):
@@ -92,7 +106,7 @@ class ReasoningPart(ContractModel):
     redacted: bool = False
 
 
-ContentPart = Annotated[TextPart | ImagePart | ToolCallPart | ToolResultPart | ReasoningPart, Field(discriminator="type")]
+ContentPart = Annotated[TextPart | ImagePart | FilePart | ToolCallPart | ToolResultPart | ReasoningPart, Field(discriminator="type")]
 ResponseContentPart = Annotated[TextPart | ToolCallPart | ReasoningPart, Field(discriminator="type")]
 
 

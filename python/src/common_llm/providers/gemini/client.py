@@ -28,11 +28,13 @@ from common_llm.core.model_support import (
 )
 from common_llm.core.settings import ProviderSettings
 from common_llm.core.types import (
+    FEATURE_FILE_INPUT,
     FEATURE_REASONING,
     FEATURE_STREAMING,
     FEATURE_STRUCTURED_OUTPUT,
     FEATURE_TOOL_CALLS,
     FEATURE_VISION,
+    FilePart,
     FinishReason,
     ImagePart,
     Message,
@@ -244,6 +246,22 @@ def build_media_part(part: ImagePart) -> types.Part:
     return types.Part(inline_data=types.Blob(data=base64.b64decode(part.base64 or ""), mime_type=part.mime_type))
 
 
+def build_file_part(part: FilePart, provider: str) -> types.Part:
+    """
+    base64 解码后转为 inline_data，url 与 fileId 转为 file_data，filename 不发送，base64 不合法时报 CONFIG_INVALID
+    """
+    if part.base64 is not None:
+        try:
+            data = base64.b64decode(part.base64, validate=True)
+        except ValueError as error:
+            raise build_error(ErrorCategory.CONFIG_INVALID, "file 片段的 base64 不是合法的标准 base64", provider=provider) from error
+
+        return types.Part(inline_data=types.Blob(data=data, mime_type=part.mime_type))
+
+    file_uri = part.url if part.url is not None else part.file_id
+    return types.Part(file_data=types.FileData(file_uri=file_uri, mime_type=part.mime_type))
+
+
 def find_tool_names(messages: list[Message]) -> dict[str, str]:
     """
     记录工具调用 id 与函数名的对应关系，用于组装 functionResponse
@@ -287,7 +305,7 @@ def build_thinking_config(reasoning: Reasoning | None) -> types.ThinkingConfig |
     return thinking_config
 
 
-def build_message_parts(message: Message, tool_names: dict[str, str]) -> list[types.Part]:
+def build_message_parts(message: Message, tool_names: dict[str, str], provider: str) -> list[types.Part]:
     """
     转换单条消息的内容片段，只含签名的 reasoning 片段把签名挂到其后的文本或函数调用片段上
     """
@@ -308,6 +326,8 @@ def build_message_parts(message: Message, tool_names: dict[str, str]) -> list[ty
             pending_signature = None
         elif isinstance(part, ImagePart):
             parts.append(build_media_part(part))
+        elif isinstance(part, FilePart):
+            parts.append(build_file_part(part, provider))
         elif isinstance(part, ToolCallPart):
             arguments = json.loads(part.arguments) if part.arguments else {}
             function_call = types.FunctionCall(id=part.id, name=part.name, args=arguments)
@@ -324,7 +344,7 @@ def build_message_parts(message: Message, tool_names: dict[str, str]) -> list[ty
     return parts
 
 
-def build_gemini_contents(messages: list[Message]) -> tuple[str | None, list[types.Content]]:
+def build_gemini_contents(messages: list[Message], provider: str) -> tuple[str | None, list[types.Content]]:
     """
     system 消息合并为 systemInstruction，assistant 映射为 model 角色，tool 结果映射为 functionResponse
     """
@@ -337,7 +357,7 @@ def build_gemini_contents(messages: list[Message]) -> tuple[str | None, list[typ
             continue
 
         role = "model" if message.role == "assistant" else "user"
-        contents.append(types.Content(role=role, parts=build_message_parts(message, tool_names)))
+        contents.append(types.Content(role=role, parts=build_message_parts(message, tool_names, provider)))
 
     if not system_texts:
         return None, contents
@@ -361,7 +381,7 @@ class GeminiModelClient(BaseModelClient):
     Gemini 适配器，providerOptions 经 HttpOptions.extra_body 透传
     """
 
-    features = (FEATURE_STREAMING, FEATURE_TOOL_CALLS, FEATURE_STRUCTURED_OUTPUT, FEATURE_VISION, FEATURE_REASONING)
+    features = (FEATURE_STREAMING, FEATURE_TOOL_CALLS, FEATURE_STRUCTURED_OUTPUT, FEATURE_VISION, FEATURE_REASONING, FEATURE_FILE_INPUT)
     mapped_option_keys = MAPPED_KEYS
 
     def __init__(self, settings: ProviderSettings, trace_id_factory: IdFactory | None = None) -> None:
@@ -454,7 +474,7 @@ class GeminiModelClient(BaseModelClient):
         return config
 
     async def invoke_generate(self, context: ModelCallContext) -> ModelResponse:
-        system_text, contents = build_gemini_contents(context.request.messages)
+        system_text, contents = build_gemini_contents(context.request.messages, self.name)
         response = await self._client.aio.models.generate_content(model=context.model, contents=contents, config=self.build_config(context, system_text))
         fragments, finish_reason = collect_response_parts(response, 0)
         content_parts = extract_content_parts(fragments)
@@ -476,7 +496,7 @@ class GeminiModelClient(BaseModelClient):
         )
 
     async def invoke_stream(self, context: ModelCallContext, sequencer: ModelEventSequencer) -> AsyncGenerator[ModelEvent, None]:
-        system_text, contents = build_gemini_contents(context.request.messages)
+        system_text, contents = build_gemini_contents(context.request.messages, self.name)
         chunks = await self._client.aio.models.generate_content_stream(model=context.model, contents=contents, config=self.build_config(context, system_text))
         is_started = False
         model: str | None = None

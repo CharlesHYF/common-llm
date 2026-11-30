@@ -23,6 +23,7 @@ from common_llm.core.model_support import (
 )
 from common_llm.core.settings import ProviderSettings
 from common_llm.core.types import (
+    FEATURE_FILE_INPUT,
     FEATURE_REASONING,
     FEATURE_STREAMING,
     FEATURE_STRUCTURED_OUTPUT,
@@ -138,7 +139,7 @@ class OpenAiResponsesClient(OpenAiBaseClient):
 
     mapped_option_keys = RESPONSES_MAPPED_KEYS
     reasoning_option_keys = RESPONSES_REASONING_KEYS
-    features = (FEATURE_STREAMING, FEATURE_TOOL_CALLS, FEATURE_STRUCTURED_OUTPUT, FEATURE_VISION, FEATURE_REASONING)
+    features = (FEATURE_STREAMING, FEATURE_TOOL_CALLS, FEATURE_STRUCTURED_OUTPUT, FEATURE_VISION, FEATURE_REASONING, FEATURE_FILE_INPUT)
 
     async def invoke_generate(self, context: ModelCallContext) -> ModelResponse:
         create_response: Any = self._client.responses.create
@@ -232,7 +233,7 @@ class OpenAiChatClient(OpenAiBaseClient):
 
     mapped_option_keys = CHAT_MAPPED_KEYS
     reasoning_option_keys = CHAT_REASONING_KEYS
-    features = (FEATURE_STREAMING, FEATURE_TOOL_CALLS, FEATURE_STRUCTURED_OUTPUT, FEATURE_VISION, FEATURE_REASONING)
+    features = (FEATURE_STREAMING, FEATURE_TOOL_CALLS, FEATURE_STRUCTURED_OUTPUT, FEATURE_VISION, FEATURE_REASONING, FEATURE_FILE_INPUT)
 
     async def invoke_generate(self, context: ModelCallContext) -> ModelResponse:
         create_completion: Any = self._client.chat.completions.create
