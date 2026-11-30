@@ -1,6 +1,6 @@
 // Claude Code CLI 适配器：以 claude -p stream-json 子进程执行 run 并映射为统一事件
 // 创建日期：2026-11-16
-// 修改日期：2026-11-16
+// 修改日期：2026-11-30
 
 package claudecode
 
@@ -432,18 +432,9 @@ func (c *Client) ensureProbe(ctx context.Context) (*probeResult, error) {
 	}
 
 	probeEnv := agentruntime.BuildEnvironment([][]string{c.config.EnvAllowlist}, nil)
-	versionOutput, _, err := agentruntime.RunProbe(ctx, executablePath, []string{"--version"}, probeEnv, core.AgentClaudeCode)
+	version, err := agentruntime.ProbeVersion(ctx, executablePath, probeEnv, MinimumVersion, "Claude Code", core.AgentClaudeCode)
 	if err != nil {
 		return nil, err
-	}
-
-	version := agentruntime.ParseVersion(versionOutput)
-	if version == "" {
-		return nil, core.NewError(core.CategoryCLIVersionUnsupported, "无法从 --version 输出解析版本号", core.AgentClaudeCode)
-	}
-
-	if agentruntime.CompareVersions(version, MinimumVersion) < 0 {
-		return nil, core.NewError(core.CategoryCLIVersionUnsupported, "Claude Code 版本 "+version+" 低于最低支持版本 "+MinimumVersion, core.AgentClaudeCode)
 	}
 
 	helpOutput, _, err := agentruntime.RunProbe(ctx, executablePath, []string{flagPrint, "--help"}, probeEnv, core.AgentClaudeCode)

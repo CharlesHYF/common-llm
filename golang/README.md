@@ -846,9 +846,9 @@ if errors.As(err, &commonErr) {
 | `PROVIDER_ERROR` | 5xx（可重试）、其余 4xx 与 Agent 报告的失败（不可重试） | 视状态码 |
 | `SDK_UNSUPPORTED_FEATURE` | 请求了 Provider、Agent 或 CLI 版本不支持的能力 | 否 |
 | `CLI_NOT_FOUND` | 可执行文件不存在 | 否 |
-| `CLI_VERSION_UNSUPPORTED` | CLI 版本低于最低支持版本 | 否 |
-| `CLI_PROCESS_FAILED` | 非零退出且无可解析的结果、输出超限 | 否 |
-| `CLI_PROTOCOL_ERROR` | JSONL / JSON-RPC 不符合协议、握手失败、单行超限 | 否 |
+| `CLI_VERSION_UNSUPPORTED` | `--version` 解析出的版本低于最低支持版本 | 否 |
+| `CLI_PROCESS_FAILED` | 非零退出且无可解析的结果、输出超限；`--version` 非零退出、被信号结束、超时或无法启动（消息含命令、退出码或原因与 stderr 末尾） | 否 |
+| `CLI_PROTOCOL_ERROR` | JSONL / JSON-RPC 不符合协议、握手失败、单行超限；`--version` 退出码为 0 但解析不到版本号 | 否 |
 | `AGENT_APPROVAL_REQUIRED` | 操作需要审批但被拒绝导致 run 失败 | 否 |
 | `SANDBOX_DENIED` | 沙箱拒绝的操作导致 run 失败 | 否 |
 | `INTERNAL_ERROR` | 本库自身缺陷 | 否 |

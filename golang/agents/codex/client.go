@@ -1,6 +1,6 @@
 // Codex App Server 适配器：通过 codex app-server 的 stdio JSON-RPC 执行 run
 // 创建日期：2026-11-16
-// 修改日期：2026-11-16
+// 修改日期：2026-11-30
 
 package codex
 
@@ -303,18 +303,9 @@ func (c *Client) ensureProbe(ctx context.Context, withHandshake bool) (*probeRes
 	}
 
 	probeEnv := agentruntime.BuildEnvironment([][]string{c.config.EnvAllowlist}, nil)
-	versionOutput, _, err := agentruntime.RunProbe(ctx, executablePath, []string{"--version"}, probeEnv, core.AgentCodex)
+	version, err := agentruntime.ProbeVersion(ctx, executablePath, probeEnv, MinimumVersion, "Codex", core.AgentCodex)
 	if err != nil {
 		return nil, err
-	}
-
-	version := agentruntime.ParseVersion(versionOutput)
-	if version == "" {
-		return nil, core.NewError(core.CategoryCLIVersionUnsupported, "无法从 --version 输出解析版本号", core.AgentCodex)
-	}
-
-	if agentruntime.CompareVersions(version, MinimumVersion) < 0 {
-		return nil, core.NewError(core.CategoryCLIVersionUnsupported, "Codex 版本 "+version+" 低于最低支持版本 "+MinimumVersion, core.AgentCodex)
 	}
 
 	if withHandshake {

@@ -1,6 +1,6 @@
 // Agent 运行时公共能力：可执行文件解析、版本探测、环境变量组装、工作目录校验与并发限制
 // 创建日期：2026-11-16
-// 修改日期：2026-11-16
+// 修改日期：2026-11-30
 
 package agentruntime
 
@@ -23,6 +23,15 @@ import (
 
 // probeOutputLimitBytes 探测命令输出的最大读取字节数
 const probeOutputLimitBytes = 1024 * 1024
+
+// probeTimeout 单条探测命令的最长执行时间
+const probeTimeout = 30 * time.Second
+
+// probeStderrTailRunes 版本探测失败时消息中保留的 stderr 末尾码点数
+const probeStderrTailRunes = 500
+
+// probeStdoutPreviewRunes 版本号无法解析时消息中保留的 stdout 码点数
+const probeStdoutPreviewRunes = 200
 
 // semanticVersionParts 语义化版本的段数
 const semanticVersionParts = 3
@@ -70,9 +79,92 @@ func ResolveExecutable(executablePath string, provider string) (string, error) {
 	return absolute, nil
 }
 
+// probeOutput 探测命令的标准输出、标准错误末尾与退出状态，isTimedOut 表示超过探测自身时限被结束
+type probeOutput struct {
+	stdout     string
+	stderr     string
+	exitCode   int
+	exitStatus string
+	isTimedOut bool
+}
+
 // RunProbe 执行探测命令并返回标准输出与标准错误合并后的文本。
 func RunProbe(ctx context.Context, executablePath string, args []string, env []string, provider string) (string, int, error) {
-	probeContext, cancel := context.WithTimeout(ctx, 30*time.Second)
+	output, err := runProbeProcess(ctx, executablePath, args, env, provider)
+	if err != nil {
+		return "", 0, err
+	}
+
+	if output.isTimedOut {
+		return "", 0, core.WrapError(core.CategoryTimeout, "执行探测命令超时："+strings.Join(args, " "), provider, context.DeadlineExceeded)
+	}
+
+	return output.stdout + output.stderr, output.exitCode, nil
+}
+
+// ProbeVersion 执行 --version 并校验最低版本，进程失败报 CLI_PROCESS_FAILED，输出无法解析报 CLI_PROTOCOL_ERROR，版本过低报 CLI_VERSION_UNSUPPORTED。
+func ProbeVersion(ctx context.Context, executablePath string, env []string, minimumVersion string, displayName string, provider string) (string, error) {
+	commandText := executablePath + " --version"
+	output, err := runProbeProcess(ctx, executablePath, []string{"--version"}, env, provider)
+	if err != nil {
+		return "", err
+	}
+
+	if output.isTimedOut {
+		message := fmt.Sprintf("执行 %s 超时，超过 %d 秒未结束", commandText, int(probeTimeout/time.Second))
+		return "", core.NewError(core.CategoryCLIProcessFailed, message, provider).WithRetriable(false)
+	}
+
+	if output.exitCode != 0 {
+		return "", buildVersionProbeExitError(commandText, output, provider)
+	}
+
+	version := ParseVersion(output.stdout)
+	if version == "" {
+		stdoutPreview := core.TruncateRunes(strings.TrimSpace(output.stdout), probeStdoutPreviewRunes)
+		return "", core.NewError(core.CategoryCLIProtocolError, "无法从 "+commandText+" 的输出解析版本号："+core.SanitizeText(stdoutPreview), provider)
+	}
+
+	if CompareVersions(version, minimumVersion) < 0 {
+		return "", core.NewError(core.CategoryCLIVersionUnsupported, displayName+" 当前版本 "+version+"，最低要求 "+minimumVersion, provider)
+	}
+
+	return version, nil
+}
+
+// buildVersionProbeExitError 组装 --version 非零退出或被信号结束时的错误，附带 stderr 末尾内容
+func buildVersionProbeExitError(commandText string, output *probeOutput, provider string) *core.Error {
+	message := fmt.Sprintf("执行 %s 失败，退出码 %d", commandText, output.exitCode)
+	if output.exitCode == unknownExitCode {
+		message = fmt.Sprintf("执行 %s 失败，进程未正常退出：%s", commandText, output.exitStatus)
+	}
+
+	stderrTail := takeTailRunes(strings.TrimSpace(output.stderr), probeStderrTailRunes)
+	if stderrTail != "" {
+		message += "，stderr：" + stderrTail
+	}
+
+	probeErr := core.NewError(core.CategoryCLIProcessFailed, message, provider).WithRetriable(false)
+	if output.exitCode != unknownExitCode {
+		probeErr.WithStatusCode(output.exitCode)
+	}
+
+	return probeErr
+}
+
+// takeTailRunes 截取字符串末尾 maxRunes 个码点
+func takeTailRunes(text string, maxRunes int) string {
+	runes := []rune(text)
+	if len(runes) <= maxRunes {
+		return text
+	}
+
+	return string(runes[len(runes)-maxRunes:])
+}
+
+// runProbeProcess 执行探测命令并分别收集标准输出与标准错误，超过探测时限时结束进程并标记 isTimedOut，调用方 ctx 结束时报 TIMEOUT
+func runProbeProcess(ctx context.Context, executablePath string, args []string, env []string, provider string) (*probeOutput, error) {
+	probeContext, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
 
 	process, err := StartProcess(ProcessOptions{
@@ -86,7 +178,7 @@ func RunProbe(ctx context.Context, executablePath string, args []string, env []s
 		Provider:       provider,
 	})
 	if err != nil {
-		return "", 0, err
+		return nil, err
 	}
 
 	process.CloseStdin()
@@ -97,14 +189,23 @@ func RunProbe(ctx context.Context, executablePath string, args []string, env []s
 		case result, isOpen := <-process.Lines():
 			if !isOpen {
 				exitCode := process.Wait()
-				builder.WriteString(process.StderrTail())
-				return builder.String(), exitCode, nil
+				output := &probeOutput{
+					stdout:   builder.String(),
+					stderr:   process.StderrTail(),
+					exitCode: exitCode,
+				}
+
+				if process.cmd.ProcessState != nil {
+					output.exitStatus = process.cmd.ProcessState.String()
+				}
+
+				return output, nil
 			}
 
 			if result.Err != nil {
 				process.Terminate()
 				DrainLines(process.Lines())
-				return "", 0, result.Err
+				return nil, result.Err
 			}
 
 			builder.Write(result.Line)
@@ -112,7 +213,12 @@ func RunProbe(ctx context.Context, executablePath string, args []string, env []s
 		case <-probeContext.Done():
 			process.Terminate()
 			DrainLines(process.Lines())
-			return "", 0, core.WrapError(core.CategoryTimeout, "执行探测命令超时："+strings.Join(args, " "), provider, probeContext.Err())
+
+			if ctx.Err() != nil {
+				return nil, core.WrapError(core.CategoryTimeout, "执行探测命令超时："+strings.Join(args, " "), provider, probeContext.Err())
+			}
+
+			return &probeOutput{isTimedOut: true}, nil
 		}
 	}
 }
