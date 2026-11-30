@@ -1,7 +1,7 @@
 /**
  * 基于官方 Codex TypeScript SDK 实现 Codex AgentClient，SDK 无审批回调因此固定 approvalPolicy=never
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-11-30
  */
 
 import {
@@ -349,6 +349,12 @@ export class CodexAgentClient implements AgentClient {
 
 		if (options.approvalHandler) {
 			throw createError("SDK_UNSUPPORTED_FEATURE", "Codex TypeScript SDK 不提供审批回调，无法使用 approvalHandler", {
+				provider: AGENT_NAME,
+			});
+		}
+
+		if (request.permissionMode != null || request.allowedTools != null) {
+			throw createError("SDK_UNSUPPORTED_FEATURE", "Codex 不支持 permissionMode 与 allowedTools，请使用 sandboxMode", {
 				provider: AGENT_NAME,
 			});
 		}

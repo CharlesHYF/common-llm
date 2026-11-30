@@ -1,7 +1,7 @@
 /**
  * 基于官方 Claude Agent SDK 的 query() 实现 Claude Code AgentClient
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-11-30
  */
 
 import {
@@ -289,6 +289,12 @@ export class ClaudeCodeAgentClient implements AgentClient {
 
 		if (!request.prompt) {
 			throw createError("CONFIG_INVALID", "AgentRequest.prompt 不能为空", {
+				provider: AGENT_NAME,
+			});
+		}
+
+		if (request.sandboxMode != null) {
+			throw createError("SDK_UNSUPPORTED_FEATURE", "Claude Code 不支持 sandboxMode，该字段只适用于 Codex", {
 				provider: AGENT_NAME,
 			});
 		}
