@@ -30,6 +30,7 @@ from common_llm.core.types import (
     TextPart,
     ToolCall,
     ToolCallPart,
+    ToolResultPart,
     Usage,
 )
 
@@ -198,7 +199,7 @@ def validate_request_cache_control(request: ModelRequest, provider: str) -> None
     """
     for message in request.messages:
         for part in message.content:
-            if isinstance(part, TextPart | ImagePart | FilePart):
+            if isinstance(part, TextPart | ImagePart | FilePart | ToolCallPart | ToolResultPart):
                 validate_cache_control(part.cache_control, provider)
 
             # 空文本的 system 片段会被跳过，不能承载缓存断点
@@ -215,7 +216,7 @@ def has_cache_control(request: ModelRequest) -> bool:
     """
     for message in request.messages:
         for part in message.content:
-            if isinstance(part, TextPart | ImagePart | FilePart) and part.cache_control is not None:
+            if isinstance(part, TextPart | ImagePart | FilePart | ToolCallPart | ToolResultPart) and part.cache_control is not None:
                 return True
 
     for tool in request.tools or []:

@@ -291,14 +291,14 @@ async def summarize_pdf(llm: CommonLlm, pdf_path: Path) -> str:
 ```
 
 ### Prompt caching
-`TextPart`、`ImagePart`、`FilePart` 与 `ToolDefinition` 可设置 `cache_control=CacheControl(type="ephemeral", ttl=...)` 作为缓存断点，`ttl` 可选 `5m` / `1h`，未设置时不发送，由厂商按 `5m` 处理。只有 `type=anthropic` 的实例声明 `prompt_caching` 能力，可先用 `supports("prompt_caching")` 判断。
+`TextPart`、`ImagePart`、`FilePart`、`ToolCallPart`、`ToolResultPart` 与 `ToolDefinition` 可设置 `cache_control=CacheControl(type="ephemeral", ttl=...)` 作为缓存断点，`ttl` 可选 `5m` / `1h`，未设置时不发送，由厂商按 `5m` 处理。只有 `type=anthropic` 的实例声明 `prompt_caching` 能力，可先用 `supports("prompt_caching")` 判断。
 
 | Provider | 处理 |
 |---|---|
-| Anthropic | 同位置的 `text` / `image` / `document` 块或 `tools[]` 中的工具定义加 `cache_control`，不发送 beta 头 |
+| Anthropic | 同位置的 `text` / `image` / `document` / `tool_use` / `tool_result` 块或 `tools[]` 中的工具定义加 `cache_control`，不发送 beta 头 |
 | OpenAI（Responses 与 Chat Completions）、Gemini | 任一片段或工具定义带 `cache_control` 时报 `SDK_UNSUPPORTED_FEATURE`，不发出请求；OpenAI 为自动前缀缓存，Gemini 显式缓存需先创建 `cachedContent` 资源 |
 
-- `type` 不是 `ephemeral`、`ttl` 不是 `5m` / `1h` 时报 `CONFIG_INVALID`，先于 Provider 能力检查；`ToolCallPart`、`ToolResultPart`、`ReasoningPart` 没有该字段，构造时报 `ValidationError`。
+- `type` 不是 `ephemeral`、`ttl` 不是 `5m` / `1h` 时报 `CONFIG_INVALID`，先于 Provider 能力检查；`ReasoningPart` 没有该字段，构造时报 `ValidationError`。
 - Anthropic `system` 一律为 text 块数组，每个 system 文本片段一个块，块之间不插入分隔符，带断点的片段对应块加 `cache_control`。system 消息中带断点的图片报 `SDK_UNSUPPORTED_FEATURE`。
 - 断点数量上限（4 个）、`1h` 断点须位于 `5m` 断点之前等厂商规则不在本地校验，由厂商返回错误；Anthropic 顶层自动缓存 `cache_control` 可经 `provider_options` 传入。缓存命中经 `usage.cached_input_tokens` 返回。
 
@@ -730,7 +730,7 @@ async def generate_or_none(llm: CommonLlm) -> str | None:
 - Gemini 图片生成不支持蒙版、部分图片（`partial_images`）、`size`、`quality`、`output_format`、`output_compression`、`background`，也不支持 URL 输入图片，传入时报 `SDK_UNSUPPORTED_FEATURE`；不支持 Imagen（只在 Vertex AI 可用）。
 - OpenAI Images 路径不支持 URL 输入图片，本库不代为下载；Images API 用量没有缓存与推理明细，`cached_input_tokens` 与 `reasoning_tokens` 为 `None`。
 - 文件输入：OpenAI（Responses 与 Chat）`base64` 未传 `filename` 时不补默认文件名，直接报 `CONFIG_INVALID`，因为厂商对不带 `filename` 的 `file_data` 返回 400；Anthropic `text/plain` 只能经 `file_id` 使用，纯文本内容请改用 `TextPart`；Gemini `base64` 先解码为 bytes 再由 SDK 编码发送，不是合法标准 base64 时报 `CONFIG_INVALID`。
-- Prompt caching：只支持 Anthropic 显式断点，OpenAI 与 Gemini 传入 `cache_control` 报 `SDK_UNSUPPORTED_FEATURE`；不管理 Gemini `cachedContent` 资源；Anthropic `tool_use` / `tool_result` 块的断点未开放。本地不计数断点，超过 4 个由厂商返回 400。
+- Prompt caching：只支持 Anthropic 显式断点，OpenAI 与 Gemini 传入 `cache_control` 报 `SDK_UNSUPPORTED_FEATURE`；不管理 Gemini `cachedContent` 资源。本地不计数断点，超过 4 个由厂商返回 400。
 - Embeddings：只支持 OpenAI 与 Gemini 官方接口，不针对 OpenAI 兼容端点做适配与测试；Anthropic 没有 embedding 接口。超过厂商单次上限（OpenAI 最多 2048 条、单条 8192 token、合计 300000 token）时由厂商返回错误，本库不自动分批，也不提供向量存储与相似度计算。Gemini 响应中的 `usageMetadata` 不映射（Go SDK 不提供该字段，为保持四语言一致），`input_tokens` 始终为 `None`。不提供 `include_raw_response`，需要原始响应时经 `native_client()` 调用。
 
 ## 示例

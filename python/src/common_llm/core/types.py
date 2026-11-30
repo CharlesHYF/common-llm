@@ -101,6 +101,7 @@ class ToolCallPart(ContractModel):
     id: str
     name: str
     arguments: str
+    cache_control: CacheControl | None = Field(default=None, exclude_if=is_unset_value)
 
 
 class ToolResultPart(ContractModel):
@@ -112,6 +113,7 @@ class ToolResultPart(ContractModel):
     tool_call_id: str
     content: str
     is_error: bool | None = None
+    cache_control: CacheControl | None = Field(default=None, exclude_if=is_unset_value)
 
 
 class ReasoningPart(ContractModel):

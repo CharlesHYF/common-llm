@@ -225,7 +225,7 @@ def build_anthropic_messages(messages: list[Message], provider: str) -> tuple[li
             elif isinstance(part, FilePart):
                 blocks.append(build_document_block(part, provider))
             elif isinstance(part, ToolCallPart):
-                blocks.append({"type": "tool_use", "id": part.id, "name": part.name, "input": parse_tool_arguments(part.arguments)})
+                blocks.append(add_cache_control({"type": "tool_use", "id": part.id, "name": part.name, "input": parse_tool_arguments(part.arguments)}, part.cache_control))
             elif isinstance(part, ReasoningPart):
                 thinking_block = build_thinking_block(part)
                 if thinking_block is not None:
@@ -239,7 +239,7 @@ def build_anthropic_messages(messages: list[Message], provider: str) -> tuple[li
                 if part.is_error is not None:
                     result_block["is_error"] = part.is_error
 
-                blocks.append(result_block)
+                blocks.append(add_cache_control(result_block, part.cache_control))
 
         role = "assistant" if message.role == "assistant" else "user"
         converted.append({"role": role, "content": blocks})
