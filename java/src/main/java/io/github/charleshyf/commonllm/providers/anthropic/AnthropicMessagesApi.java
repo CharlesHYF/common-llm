@@ -10,6 +10,11 @@ import com.anthropic.models.messages.JsonOutputFormat;
 import com.anthropic.models.messages.MessageCreateParams;
 import com.anthropic.models.messages.MessageParam;
 import com.anthropic.models.messages.OutputConfig;
+import com.anthropic.models.messages.RedactedThinkingBlockParam;
+import com.anthropic.models.messages.ThinkingBlockParam;
+import com.anthropic.models.messages.ThinkingConfigAdaptive;
+import com.anthropic.models.messages.ThinkingConfigDisabled;
+import com.anthropic.models.messages.ThinkingConfigEnabled;
 import com.anthropic.models.messages.Tool;
 import com.anthropic.models.messages.ToolChoiceAny;
 import com.anthropic.models.messages.ToolChoiceAuto;
@@ -28,6 +33,9 @@ import io.github.charleshyf.commonllm.core.Message;
 import io.github.charleshyf.commonllm.core.MessageRole;
 import io.github.charleshyf.commonllm.core.ModelRequest;
 import io.github.charleshyf.commonllm.core.ModelResponse;
+import io.github.charleshyf.commonllm.core.ProviderOptionsMerger;
+import io.github.charleshyf.commonllm.core.Reasoning;
+import io.github.charleshyf.commonllm.core.ReasoningEffort;
 import io.github.charleshyf.commonllm.core.ResponseFormat;
 import io.github.charleshyf.commonllm.core.ToolChoice;
 import io.github.charleshyf.commonllm.core.ToolChoiceType;
@@ -35,6 +43,7 @@ import io.github.charleshyf.commonllm.core.ToolDefinition;
 import io.github.charleshyf.commonllm.core.Usage;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -43,14 +52,31 @@ import java.util.Set;
 /**
  * Anthropic Messages API 的请求组装与响应解析
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-11-30
  */
 final class AnthropicMessagesApi {
 
-	static final Set<String> MAPPED_FIELDS = Set.of("model", "messages", "system", "max_tokens", "tools", "tool_choice", "output_config", "stream");
+	static final Set<String> MAPPED_FIELDS = Set.of("model", "messages", "system", "max_tokens", "tools", "tool_choice", "stream");
 	static final String MAX_TOKENS_OPTION = "max_tokens";
+	private static final String THINKING_FIELD = "thinking";
+	private static final String OUTPUT_CONFIG_FIELD = "output_config";
+	private static final String EFFORT_SUB_KEY = "effort";
+	private static final String FORMAT_SUB_KEY = "format";
 
 	private AnthropicMessagesApi() {
+	}
+
+	/**
+	 * 返回本次请求的顶层已映射字段；output_config 按子键合并，不在此列
+	 */
+	static Set<String> resolveMappedFields(ModelRequest request) {
+		Set<String> mappedFields = new HashSet<>(MAPPED_FIELDS);
+
+		if (request.hasReasoning()) {
+			mappedFields.add(THINKING_FIELD);
+		}
+
+		return mappedFields;
 	}
 
 	/**
@@ -93,9 +119,11 @@ final class AnthropicMessagesApi {
 		}
 
 		applyToolChoice(builder, request.getToolChoice());
-		applyResponseFormat(builder, request.getResponseFormat());
+		Map<String, Object> remainingBody = new LinkedHashMap<>(extraBody);
+		applyOutputConfig(builder, request, remainingBody, provider);
+		applyThinking(builder, request, provider);
 
-		for (Map.Entry<String, Object> extraEntry : extraBody.entrySet()) {
+		for (Map.Entry<String, Object> extraEntry : remainingBody.entrySet()) {
 			builder.putAdditionalBodyProperty(extraEntry.getKey(), JsonValue.from(extraEntry.getValue()));
 		}
 
@@ -116,6 +144,10 @@ final class AnthropicMessagesApi {
 				if ("text".equals(blockType)) {
 					String text = JsonSupport.textOrNull(blockNode, "text");
 					contentParts.add(ContentPart.text(text == null ? "" : text));
+				} else if ("thinking".equals(blockType)) {
+					contentParts.add(ContentPart.reasoning(null, emptyToNull(JsonSupport.textOrNull(blockNode, "thinking")), emptyToNull(JsonSupport.textOrNull(blockNode, "signature")), false));
+				} else if ("redacted_thinking".equals(blockType)) {
+					contentParts.add(ContentPart.reasoning(null, null, JsonSupport.textOrNull(blockNode, "data"), true));
 				} else if ("tool_use".equals(blockType)) {
 					JsonNode inputNode = JsonSupport.fieldOrNull(blockNode, "input");
 					String arguments = inputNode == null ? "{}" : JsonSupport.toJson(inputNode);
@@ -131,7 +163,7 @@ final class AnthropicMessagesApi {
 	}
 
 	/**
-	 * 映射用量：inputTokens 为含缓存创建与缓存命中的总输入量
+	 * 映射用量：inputTokens 为含缓存创建与缓存命中的总输入量，reasoningTokens 取 output_tokens_details.thinking_tokens
 	 */
 	static Usage mapUsage(JsonNode usageNode) {
 		if (usageNode == null || !usageNode.isObject()) {
@@ -149,7 +181,15 @@ final class AnthropicMessagesApi {
 		}
 
 		Long totalTokens = totalInput != null && outputTokens != null ? totalInput + outputTokens : null;
-		return new Usage(totalInput, outputTokens, cacheRead, null, totalTokens);
+		Long thinkingTokens = JsonSupport.longOrNull(JsonSupport.fieldOrNull(usageNode, "output_tokens_details"), "thinking_tokens");
+		return new Usage(totalInput, outputTokens, cacheRead, thinkingTokens, totalTokens);
+	}
+
+	/**
+	 * 厂商用空字符串表示未返回思考文本或签名，统一转换为 null
+	 */
+	static String emptyToNull(String value) {
+		return value == null || value.isEmpty() ? null : value;
 	}
 
 	static FinishReason mapFinishReason(String stopReason) {
@@ -194,12 +234,31 @@ final class AnthropicMessagesApi {
 			} else if (contentPart.getType() == ContentPartType.TOOL_CALL && message.getRole() == MessageRole.ASSISTANT) {
 				ToolUseBlockParam.Input input = ToolUseBlockParam.Input.builder().putAllAdditionalProperties(parseArguments(contentPart.getArguments(), provider)).build();
 				blocks.add(ContentBlockParam.ofToolUse(ToolUseBlockParam.builder().id(contentPart.getId()).name(contentPart.getName()).input(input).build()));
+			} else if (contentPart.getType() == ContentPartType.REASONING && message.getRole() == MessageRole.ASSISTANT) {
+				appendThinkingBlock(contentPart, blocks);
 			} else {
 				throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, message.getRole().getValue() + " 消息不支持 " + contentPart.getType().getValue() + " 内容", provider);
 			}
 		}
 
 		return blocks;
+	}
+
+	/**
+	 * 已脱敏片段回传为 redacted_thinking，其余带签名的回传为 thinking，没有签名的跳过
+	 */
+	private static void appendThinkingBlock(ContentPart contentPart, List<ContentBlockParam> blocks) {
+		if (contentPart.getSignature() == null) {
+			return;
+		}
+
+		if (contentPart.isRedacted()) {
+			blocks.add(ContentBlockParam.ofRedactedThinking(RedactedThinkingBlockParam.builder().data(contentPart.getSignature()).build()));
+			return;
+		}
+
+		String thinking = contentPart.getText() == null ? "" : contentPart.getText();
+		blocks.add(ContentBlockParam.ofThinking(ThinkingBlockParam.builder().thinking(thinking).signature(contentPart.getSignature()).build()));
 	}
 
 	private static ContentBlockParam buildImageBlock(ContentPart contentPart) {
@@ -292,19 +351,77 @@ final class AnthropicMessagesApi {
 		}
 	}
 
-	private static void applyResponseFormat(MessageCreateParams.Builder builder, ResponseFormat responseFormat) {
-		if (responseFormat == null || !responseFormat.isJsonSchema()) {
+	/**
+	 * output_config 按子键合并：本库写入 effort 与 format，providerOptions 中的其余子键原样合并
+	 */
+	private static void applyOutputConfig(MessageCreateParams.Builder builder, ModelRequest request, Map<String, Object> remainingBody, String provider) {
+		OutputConfig.Builder outputConfigBuilder = OutputConfig.builder();
+		Set<String> ownedSubKeys = new HashSet<>();
+		ReasoningEffort effort = request.hasReasoning() ? request.getReasoning().getEffort() : null;
+
+		if (effort == ReasoningEffort.MINIMAL) {
+			throw CommonLlmException.of(ErrorCategory.SDK_UNSUPPORTED_FEATURE, "Anthropic 不支持 reasoning.effort=minimal", provider);
+		}
+
+		if (effort != null && effort != ReasoningEffort.NONE) {
+			outputConfigBuilder.effort(OutputConfig.Effort.of(effort.getValue()));
+			ownedSubKeys.add(EFFORT_SUB_KEY);
+		}
+
+		ResponseFormat responseFormat = request.getResponseFormat();
+
+		if (responseFormat != null && responseFormat.isJsonSchema()) {
+			Map<String, JsonValue> schemaProperties = new LinkedHashMap<>();
+
+			for (Map.Entry<String, Object> schemaEntry : responseFormat.getSchema().entrySet()) {
+				schemaProperties.put(schemaEntry.getKey(), JsonValue.from(schemaEntry.getValue()));
+			}
+
+			JsonOutputFormat.Schema schema = JsonOutputFormat.Schema.builder().putAllAdditionalProperties(schemaProperties).build();
+			outputConfigBuilder.format(JsonOutputFormat.builder().schema(schema).build());
+			ownedSubKeys.add(FORMAT_SUB_KEY);
+		}
+
+		Map<String, Object> extraOutputConfig = ProviderOptionsMerger.takeNestedOptions(remainingBody, OUTPUT_CONFIG_FIELD, ownedSubKeys, provider);
+
+		for (Map.Entry<String, Object> extraEntry : extraOutputConfig.entrySet()) {
+			outputConfigBuilder.putAdditionalProperty(extraEntry.getKey(), JsonValue.from(extraEntry.getValue()));
+		}
+
+		if (!ownedSubKeys.isEmpty() || !extraOutputConfig.isEmpty()) {
+			builder.outputConfig(outputConfigBuilder.build());
+		}
+	}
+
+	/**
+	 * 映射 thinking：none 为 disabled，budgetTokens 为 enabled；includeContent 加 display=summarized，没有 thinking 对象时使用 adaptive
+	 */
+	private static void applyThinking(MessageCreateParams.Builder builder, ModelRequest request, String provider) {
+		if (!request.hasReasoning()) {
 			return;
 		}
 
-		Map<String, JsonValue> schemaProperties = new LinkedHashMap<>();
+		Reasoning reasoning = request.getReasoning();
 
-		for (Map.Entry<String, Object> schemaEntry : responseFormat.getSchema().entrySet()) {
-			schemaProperties.put(schemaEntry.getKey(), JsonValue.from(schemaEntry.getValue()));
+		if (reasoning.getEffort() == ReasoningEffort.NONE) {
+			builder.thinking(ThinkingConfigDisabled.builder().build());
+			return;
 		}
 
-		JsonOutputFormat.Schema schema = JsonOutputFormat.Schema.builder().putAllAdditionalProperties(schemaProperties).build();
-		builder.outputConfig(OutputConfig.builder().format(JsonOutputFormat.builder().schema(schema).build()).build());
+		if (reasoning.getBudgetTokens() != null) {
+			ThinkingConfigEnabled.Builder enabledBuilder = ThinkingConfigEnabled.builder().budgetTokens(reasoning.getBudgetTokens());
+
+			if (reasoning.shouldIncludeContent()) {
+				enabledBuilder.display(ThinkingConfigEnabled.Display.SUMMARIZED);
+			}
+
+			builder.thinking(enabledBuilder.build());
+			return;
+		}
+
+		if (reasoning.shouldIncludeContent()) {
+			builder.thinking(ThinkingConfigAdaptive.builder().display(ThinkingConfigAdaptive.Display.SUMMARIZED).build());
+		}
 	}
 
 	private static Map<String, JsonValue> parseArguments(String arguments, String provider) {

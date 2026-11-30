@@ -6,7 +6,7 @@ import java.util.Deque;
 /**
  * 按契约规则生成带序号的模型事件并缓存待读取事件
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-11-30
  */
 public final class ModelEventEmitter {
 
@@ -34,6 +34,17 @@ public final class ModelEventEmitter {
 		}
 
 		add(newBuilder(ModelEventType.TEXT_DELTA).text(text));
+	}
+
+	/**
+	 * 发出思考摘要或思考文本增量，空字符串不发出
+	 */
+	public void emitReasoningDelta(String text) {
+		if (text == null || text.isEmpty()) {
+			return;
+		}
+
+		add(newBuilder(ModelEventType.REASONING_DELTA).text(text));
 	}
 
 	/**

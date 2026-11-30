@@ -3,7 +3,7 @@ package io.github.charleshyf.commonllm.core;
 /**
  * 校验模型请求的通用必填项并解析实际模型名
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-11-30
  */
 public final class ModelRequestValidator {
 
@@ -11,7 +11,7 @@ public final class ModelRequestValidator {
 	}
 
 	/**
-	 * 校验 messages 非空，返回请求模型或配置默认模型，两者都没有报 CONFIG_INVALID
+	 * 校验 messages 非空与 reasoning 公共规则，返回请求模型或配置默认模型，两者都没有报 CONFIG_INVALID
 	 */
 	public static String validateAndResolveModel(ModelRequest request, String defaultModel, String provider) {
 		if (request.getMessages().isEmpty()) {
@@ -22,7 +22,11 @@ public final class ModelRequestValidator {
 			if (message.getContentParts().isEmpty()) {
 				throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "消息内容不能为空", provider);
 			}
+
+			validateReasoningParts(message, provider);
 		}
+
+		validateReasoning(request.getReasoning(), provider);
 
 		if (request.getModel() != null && !request.getModel().isBlank()) {
 			return request.getModel();
@@ -33,6 +37,39 @@ public final class ModelRequestValidator {
 		}
 
 		throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "未指定模型：请求 model 与配置 default_model 均为空", provider);
+	}
+
+	/**
+	 * 校验 reasoning 公共规则，厂商自身的取值范围不在本地校验
+	 */
+	private static void validateReasoning(Reasoning reasoning, String provider) {
+		if (reasoning == null) {
+			return;
+		}
+
+		if (reasoning.getEffort() != null && reasoning.getBudgetTokens() != null) {
+			throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "reasoning.effort 与 reasoning.budgetTokens 不能同时设置", provider);
+		}
+
+		if (reasoning.getEffort() == ReasoningEffort.NONE && reasoning.shouldIncludeContent()) {
+			throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "reasoning.effort 为 none 时不能设置 includeContent", provider);
+		}
+
+		if (reasoning.getBudgetTokens() != null && reasoning.getBudgetTokens() < 0) {
+			throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "reasoning.budgetTokens 不能小于 0", provider);
+		}
+	}
+
+	private static void validateReasoningParts(Message message, String provider) {
+		if (message.getRole() == MessageRole.ASSISTANT) {
+			return;
+		}
+
+		for (ContentPart contentPart : message.getContentParts()) {
+			if (contentPart.getType() == ContentPartType.REASONING) {
+				throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "reasoning 片段只能出现在 assistant 消息中", provider);
+			}
+		}
 	}
 
 	/**

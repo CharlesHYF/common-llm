@@ -7,6 +7,7 @@ import com.openai.core.RequestOptions;
 import com.openai.core.http.HttpResponseFor;
 import com.openai.core.http.StreamResponse;
 import com.openai.models.responses.EasyInputMessage;
+import com.openai.models.ReasoningEffort;
 import com.openai.models.responses.FunctionTool;
 import com.openai.models.responses.Response;
 import com.openai.models.responses.ResponseCreateParams;
@@ -16,6 +17,7 @@ import com.openai.models.responses.ResponseInputContent;
 import com.openai.models.responses.ResponseInputImage;
 import com.openai.models.responses.ResponseInputItem;
 import com.openai.models.responses.ResponseInputText;
+import com.openai.models.responses.ResponseReasoningItem;
 import com.openai.models.responses.ResponseStreamEvent;
 import com.openai.models.responses.ResponseTextConfig;
 import com.openai.models.responses.ToolChoiceFunction;
@@ -33,6 +35,7 @@ import io.github.charleshyf.commonllm.core.ModelEventEmitter;
 import io.github.charleshyf.commonllm.core.ModelRequest;
 import io.github.charleshyf.commonllm.core.ModelResponse;
 import io.github.charleshyf.commonllm.core.ModelStreamSource;
+import io.github.charleshyf.commonllm.core.Reasoning;
 import io.github.charleshyf.commonllm.core.ResponseFormat;
 import io.github.charleshyf.commonllm.core.ToolChoice;
 import io.github.charleshyf.commonllm.core.ToolChoiceType;
@@ -41,6 +44,7 @@ import io.github.charleshyf.commonllm.core.Usage;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -49,13 +53,29 @@ import java.util.Set;
 /**
  * OpenAI Responses API 的请求组装、响应解析与流式映射
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-11-30
  */
 final class OpenAiResponsesApi {
 
 	static final Set<String> MAPPED_FIELDS = Set.of("model", "input", "instructions", "temperature", "max_output_tokens", "tools", "tool_choice", "text", "stream");
 
+	private static final String REASONING_FIELD = "reasoning";
+	private static final String SUMMARY_SEPARATOR = "\n\n";
+
 	private OpenAiResponsesApi() {
+	}
+
+	/**
+	 * 返回本次请求的已映射字段，reasoning 非空时 reasoning 也算已映射字段
+	 */
+	static Set<String> resolveMappedFields(ModelRequest request) {
+		Set<String> mappedFields = new HashSet<>(MAPPED_FIELDS);
+
+		if (request.hasReasoning()) {
+			mappedFields.add(REASONING_FIELD);
+		}
+
+		return mappedFields;
 	}
 
 	/**
@@ -102,6 +122,7 @@ final class OpenAiResponsesApi {
 
 		applyToolChoice(builder, request.getToolChoice());
 		applyResponseFormat(builder, request.getResponseFormat());
+		applyReasoning(builder, request, provider);
 
 		for (Map.Entry<String, Object> extraEntry : extraBody.entrySet()) {
 			builder.putAdditionalBodyProperty(extraEntry.getKey(), JsonValue.from(extraEntry.getValue()));
@@ -144,6 +165,8 @@ final class OpenAiResponsesApi {
 
 				if ("message".equals(itemType)) {
 					appendOutputText(outputItem, contentParts);
+				} else if ("reasoning".equals(itemType)) {
+					contentParts.add(ContentPart.reasoning(JsonSupport.textOrNull(outputItem, "id"), joinSummary(outputItem), JsonSupport.textOrNull(outputItem, "encrypted_content"), false));
 				} else if ("function_call".equals(itemType)) {
 					hasToolCall = true;
 					String arguments = JsonSupport.textOrNull(outputItem, "arguments");
@@ -183,6 +206,33 @@ final class OpenAiResponsesApi {
 		return FinishReason.OTHER;
 	}
 
+	/**
+	 * 多段 summary 以空行连接为一段文本，summary 为空时返回 null
+	 */
+	private static String joinSummary(JsonNode reasoningItem) {
+		JsonNode summaryNode = reasoningItem.get("summary");
+		List<String> summaryTexts = new ArrayList<>();
+
+		if (summaryNode == null || !summaryNode.isArray()) {
+			return null;
+		}
+
+		for (JsonNode summary : summaryNode) {
+			if (!"summary_text".equals(JsonSupport.textOrNull(summary, "type"))) {
+				continue;
+			}
+
+			String text = JsonSupport.textOrNull(summary, "text");
+			summaryTexts.add(text == null ? "" : text);
+		}
+
+		if (summaryTexts.isEmpty()) {
+			return null;
+		}
+
+		return String.join(SUMMARY_SEPARATOR, summaryTexts);
+	}
+
 	private static void appendOutputText(JsonNode messageItem, List<ContentPart> contentParts) {
 		JsonNode contentNode = messageItem.get("content");
 
@@ -214,8 +264,12 @@ final class OpenAiResponsesApi {
 			return;
 		}
 
+		if (message.getRole() == MessageRole.ASSISTANT) {
+			appendAssistantItems(message, inputItems, provider);
+			return;
+		}
+
 		List<ResponseInputContent> contents = new ArrayList<>();
-		List<ResponseInputItem> toolCallItems = new ArrayList<>();
 
 		for (ContentPart contentPart : message.getContentParts()) {
 			if (contentPart.getType() == ContentPartType.TEXT) {
@@ -223,21 +277,82 @@ final class OpenAiResponsesApi {
 			} else if (contentPart.getType() == ContentPartType.IMAGE) {
 				ResponseInputImage image = ResponseInputImage.builder().detail(ResponseInputImage.Detail.AUTO).imageUrl(buildImageUrl(contentPart)).build();
 				contents.add(ResponseInputContent.ofInputImage(image));
-			} else if (contentPart.getType() == ContentPartType.TOOL_CALL && message.getRole() == MessageRole.ASSISTANT) {
-				ResponseFunctionToolCall toolCall = ResponseFunctionToolCall.builder().callId(contentPart.getId()).name(contentPart.getName()).arguments(contentPart.getArguments()).build();
-				toolCallItems.add(ResponseInputItem.ofFunctionCall(toolCall));
 			} else {
 				throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, message.getRole().getValue() + " 消息不支持 " + contentPart.getType().getValue() + " 内容", provider);
 			}
 		}
 
 		if (!contents.isEmpty()) {
-			EasyInputMessage.Role role = message.getRole() == MessageRole.ASSISTANT ? EasyInputMessage.Role.ASSISTANT : EasyInputMessage.Role.USER;
-			EasyInputMessage.Content content = message.getRole() == MessageRole.ASSISTANT ? EasyInputMessage.Content.ofTextInput(message.joinText()) : EasyInputMessage.Content.ofResponseInputMessageContentList(contents);
-			inputItems.add(ResponseInputItem.ofEasyInputMessage(EasyInputMessage.builder().role(role).content(content).build()));
+			EasyInputMessage.Content content = EasyInputMessage.Content.ofResponseInputMessageContentList(contents);
+			inputItems.add(ResponseInputItem.ofEasyInputMessage(EasyInputMessage.builder().role(EasyInputMessage.Role.USER).content(content).build()));
+		}
+	}
+
+	/**
+	 * assistant 消息按 part 顺序转为条目，相邻的 text 合并为一条消息，图片沿用原行为只占位不发送
+	 */
+	private static void appendAssistantItems(Message message, List<ResponseInputItem> inputItems, String provider) {
+		StringBuilder pendingText = new StringBuilder();
+		boolean hasPendingMessage = false;
+
+		for (ContentPart contentPart : message.getContentParts()) {
+			if (contentPart.getType() == ContentPartType.TEXT || contentPart.getType() == ContentPartType.IMAGE) {
+				hasPendingMessage = true;
+
+				if (contentPart.getType() == ContentPartType.TEXT && contentPart.getText() != null) {
+					pendingText.append(contentPart.getText());
+				}
+
+				continue;
+			}
+
+			if (hasPendingMessage) {
+				inputItems.add(buildAssistantMessageItem(pendingText.toString()));
+				pendingText.setLength(0);
+				hasPendingMessage = false;
+			}
+
+			if (contentPart.getType() == ContentPartType.TOOL_CALL) {
+				ResponseFunctionToolCall toolCall = ResponseFunctionToolCall.builder().callId(contentPart.getId()).name(contentPart.getName()).arguments(contentPart.getArguments()).build();
+				inputItems.add(ResponseInputItem.ofFunctionCall(toolCall));
+			} else if (contentPart.getType() == ContentPartType.REASONING) {
+				appendReasoningItem(contentPart, inputItems);
+			} else {
+				throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "assistant 消息不支持 " + contentPart.getType().getValue() + " 内容", provider);
+			}
 		}
 
-		inputItems.addAll(toolCallItems);
+		if (hasPendingMessage) {
+			inputItems.add(buildAssistantMessageItem(pendingText.toString()));
+		}
+	}
+
+	private static ResponseInputItem buildAssistantMessageItem(String text) {
+		EasyInputMessage assistantMessage = EasyInputMessage.builder().role(EasyInputMessage.Role.ASSISTANT).content(EasyInputMessage.Content.ofTextInput(text)).build();
+		return ResponseInputItem.ofEasyInputMessage(assistantMessage);
+	}
+
+	/**
+	 * 回传 reasoning 条目时 id 必填，缺少 id 的 reasoning part 跳过
+	 */
+	private static void appendReasoningItem(ContentPart contentPart, List<ResponseInputItem> inputItems) {
+		if (contentPart.getId() == null) {
+			return;
+		}
+
+		List<ResponseReasoningItem.Summary> summaries = new ArrayList<>();
+
+		if (contentPart.getText() != null) {
+			summaries.add(ResponseReasoningItem.Summary.builder().text(contentPart.getText()).build());
+		}
+
+		ResponseReasoningItem.Builder reasoningBuilder = ResponseReasoningItem.builder().id(contentPart.getId()).summary(summaries);
+
+		if (contentPart.getSignature() != null) {
+			reasoningBuilder.encryptedContent(contentPart.getSignature());
+		}
+
+		inputItems.add(ResponseInputItem.ofReasoning(reasoningBuilder.build()));
 	}
 
 	private static String buildImageUrl(ContentPart contentPart) {
@@ -262,6 +377,33 @@ final class OpenAiResponsesApi {
 		} else {
 			builder.toolChoice(ToolChoiceFunction.builder().name(toolChoice.getName()).build());
 		}
+	}
+
+	/**
+	 * 映射 reasoning：effort 写入 reasoning.effort，includeContent 写入 reasoning.summary=auto，不支持 budgetTokens
+	 */
+	private static void applyReasoning(ResponseCreateParams.Builder builder, ModelRequest request, String provider) {
+		if (!request.hasReasoning()) {
+			return;
+		}
+
+		Reasoning reasoning = request.getReasoning();
+
+		if (reasoning.getBudgetTokens() != null) {
+			throw CommonLlmException.of(ErrorCategory.SDK_UNSUPPORTED_FEATURE, "OpenAI Responses 不支持 reasoning.budgetTokens", provider);
+		}
+
+		com.openai.models.Reasoning.Builder reasoningBuilder = com.openai.models.Reasoning.builder();
+
+		if (reasoning.getEffort() != null) {
+			reasoningBuilder.effort(ReasoningEffort.of(reasoning.getEffort().getValue()));
+		}
+
+		if (reasoning.shouldIncludeContent()) {
+			reasoningBuilder.summary(com.openai.models.Reasoning.Summary.AUTO);
+		}
+
+		builder.reasoning(reasoningBuilder.build());
 	}
 
 	private static void applyResponseFormat(ResponseCreateParams.Builder builder, ResponseFormat responseFormat) {
@@ -291,6 +433,7 @@ final class OpenAiResponsesApi {
 		private final String traceId;
 		private final boolean shouldIncludeRaw;
 		private final Map<String, Integer> toolIndexes = new HashMap<>();
+		private final Set<String> startedSummaries = new HashSet<>();
 		private HttpResponseFor<StreamResponse<ResponseStreamEvent>> rawResponse;
 		private StreamResponse<ResponseStreamEvent> streamResponse;
 		private Iterator<ResponseStreamEvent> vendorEvents;
@@ -335,6 +478,8 @@ final class OpenAiResponsesApi {
 				emitter.emitStarted(JsonSupport.textOrNull(responseNode, "model"), JsonSupport.textOrNull(responseNode, "id"));
 			} else if ("response.output_text.delta".equals(eventType)) {
 				emitter.emitTextDelta(JsonSupport.textOrNull(eventNode, "delta"));
+			} else if ("response.reasoning_summary_text.delta".equals(eventType)) {
+				emitter.emitReasoningDelta(buildSummaryDelta(eventNode));
 			} else if ("response.output_item.added".equals(eventType)) {
 				JsonNode itemNode = eventNode.get("item");
 
@@ -363,6 +508,26 @@ final class OpenAiResponsesApi {
 			} else if ("response.failed".equals(eventType) || "error".equals(eventType)) {
 				emitter.emitError(buildStreamError(eventNode));
 			}
+		}
+
+		/**
+		 * 同一条目第二段及之后的 summary 在首个非空增量前加空行，与完整响应的连接方式一致
+		 */
+		private String buildSummaryDelta(JsonNode eventNode) {
+			String delta = JsonSupport.textOrNull(eventNode, "delta");
+
+			if (delta == null || delta.isEmpty()) {
+				return delta;
+			}
+
+			long summaryIndex = eventNode.path("summary_index").asLong();
+			String summaryKey = JsonSupport.textOrNull(eventNode, "item_id") + ":" + summaryIndex;
+
+			if (!startedSummaries.add(summaryKey) || summaryIndex == 0) {
+				return delta;
+			}
+
+			return SUMMARY_SEPARATOR + delta;
 		}
 
 		private ErrorInfo buildStreamError(JsonNode eventNode) {

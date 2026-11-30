@@ -6,7 +6,7 @@ import java.util.Map;
 /**
  * 模型流式调用产生的单个事件
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-11-30
  */
 public final class ModelEvent {
 
@@ -115,7 +115,7 @@ public final class ModelEvent {
 		if (type == ModelEventType.STARTED) {
 			contractMap.put("model", model);
 			contractMap.put("id", responseId);
-		} else if (type == ModelEventType.TEXT_DELTA) {
+		} else if (type == ModelEventType.TEXT_DELTA || type == ModelEventType.REASONING_DELTA) {
 			contractMap.put("text", text);
 		} else if (type == ModelEventType.TOOL_CALL_DELTA) {
 			contractMap.put("index", index);

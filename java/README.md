@@ -11,7 +11,7 @@
 common-llm for Java 把三家模型 API 与两种 Coding Agent 收敛到同一组请求、响应、事件与错误类型上，业务代码换厂商时只需要改配置里的 Provider 实例名。模型调用全部经过各厂商官方 Java SDK，Coding Agent 通过官方 CLI（`claude -p` 子进程、`codex app-server` JSON-RPC）接入。它是一个库，不是 HTTP 网关，也不做自动模型路由、成本优化或 Agent 编排。
 
 ## 特性
-- 模型 API：OpenAI（Responses API 与 Chat Completions）、Anthropic Messages、Gemini generateContent；统一的 `generate` / `stream`，支持工具调用、JSON Schema 结构化输出、图片输入与厂商原生参数透传。
+- 模型 API：OpenAI（Responses API 与 Chat Completions）、Anthropic Messages、Gemini generateContent；统一的 `generate` / `stream`，支持工具调用、JSON Schema 结构化输出、图片输入、思考（reasoning）配置与回传、厂商原生参数透传。
 - 图片生成：OpenAI（Images API 与 Responses API `image_generation` 工具两条路径）与 Gemini（`generateContent` 原生出图）；统一的 `generateImage` / `streamImage`，支持文生图、图生图、蒙版、部分图片流式输出与多张生成。
 - Coding Agent：Claude Code 与 Codex；统一的 `run` / `runStream` / `resume` / `interrupt`，运行前探测可执行文件、版本与 CLI 参数集合。
 - 配置：YAML 或 JSON 文件、`${ENV}` 环境变量引用、可注入的 `ConfigProvider`（例如数据库），按字段合并，`reload()` 失败时保留旧配置。
@@ -154,7 +154,7 @@ public class Streaming {
 }
 ```
 
-事件类型：`started`、`text_delta`、`tool_call_delta`、`usage`（收到过厂商用量时发出一次，紧挨在 `completed` 之前）、`completed`（`getResponse()` 为累积后的完整响应）、`error`。
+事件类型：`started`、`text_delta`、`reasoning_delta`（思考摘要或思考文本增量）、`tool_call_delta`、`usage`（收到过厂商用量时发出一次，紧挨在 `completed` 之前）、`completed`（`getResponse()` 为累积后的完整响应）、`error`。
 
 ### 工具调用
 用 `ToolDefinition` 声明工具，参数是 JSON Schema。模型返回的 `ToolCall.getArguments()` 是 JSON 字符串；执行工具后把调用与结果分别作为 assistant 与 tool 消息追加回去，再次调用即可。
@@ -235,6 +235,69 @@ public class StructuredOutput {
 }
 ```
 
+### 思考（Reasoning）
+`Reasoning` 统一设置思考强度（`effort`：`NONE` / `MINIMAL` / `LOW` / `MEDIUM` / `HIGH`）、思考 token 预算（`budgetTokens`）与是否返回思考内容（`includeContent`）。`effort` 与 `budgetTokens` 不能同时设置，`effort = NONE` 时不能设置 `includeContent`，`budgetTokens` 不能小于 0，违反时报 `CONFIG_INVALID`。
+
+| 字段 | OpenAI Responses | OpenAI Chat Completions | Anthropic | Gemini |
+| --- | --- | --- | --- | --- |
+| `effort` | `reasoning.effort` | `reasoning_effort` | `NONE` 为 `thinking.type=disabled`，`LOW` / `MEDIUM` / `HIGH` 为 `output_config.effort`，不支持 `MINIMAL` | `NONE` 为 `thinkingBudget=0`，其余为同名 `thinkingLevel` |
+| `budgetTokens` | 不支持 | 不支持 | `thinking.type=enabled` 与 `budget_tokens` | `thinkingBudget` |
+| `includeContent=true` | `reasoning.summary=auto` | 不支持 | `thinking.display=summarized`，没有 `thinking` 对象时使用 `type=adaptive` | `includeThoughts=true` |
+
+"不支持" 报 `SDK_UNSUPPORTED_FEATURE`，不就近替换；厂商对具体模型不接受的取值由厂商返回错误。响应中的思考内容是 `ContentPartType.REASONING` 片段（`getId()`、`getText()`、`getSignature()`、`isRedacted()`），按厂商原始顺序保留在 `getContentParts()` 中，不计入 `getText()` 与 `getToolCalls()`。开启思考后的多轮工具调用需要把 assistant 回复的全部片段原样回传：
+```java
+import io.github.charleshyf.commonllm.CommonLlm;
+import io.github.charleshyf.commonllm.core.ContentPart;
+import io.github.charleshyf.commonllm.core.ContentPartType;
+import io.github.charleshyf.commonllm.core.Message;
+import io.github.charleshyf.commonllm.core.MessageRole;
+import io.github.charleshyf.commonllm.core.ModelRequest;
+import io.github.charleshyf.commonllm.core.ModelResponse;
+import io.github.charleshyf.commonllm.core.Reasoning;
+import io.github.charleshyf.commonllm.core.ReasoningEffort;
+import io.github.charleshyf.commonllm.core.ToolCall;
+import io.github.charleshyf.commonllm.core.ToolDefinition;
+
+import java.util.List;
+import java.util.Map;
+
+public class ReasoningToolCalling {
+
+	public static void main(String[] args) {
+		Map<String, Object> parameters = Map.of(
+			"type", "object",
+			"properties", Map.of("city", Map.of("type", "string")),
+			"required", List.of("city"));
+
+		try (CommonLlm commonLlm = CommonLlm.create()) {
+			ModelRequest.Builder builder = ModelRequest.builder()
+				.provider("anthropic")
+				.maxOutputTokens(4096L)
+				.addMessage(Message.user("上海今天天气如何"))
+				.addTool(new ToolDefinition("get_weather", "查询城市天气", parameters))
+				.reasoning(Reasoning.builder().effort(ReasoningEffort.MEDIUM).includeContent(true).build());
+			ModelResponse response = commonLlm.generate(builder.build());
+
+			for (ContentPart contentPart : response.getContentParts()) {
+				if (contentPart.getType() == ContentPartType.REASONING && contentPart.getText() != null) {
+					System.out.println("思考：" + contentPart.getText());
+				}
+			}
+
+			builder.addMessage(new Message(MessageRole.ASSISTANT, response.getContentParts()));
+
+			for (ToolCall toolCall : response.getToolCalls()) {
+				builder.addMessage(new Message(MessageRole.TOOL, List.of(ContentPart.toolResult(toolCall.getId(), "晴，18 到 25 度", false))));
+			}
+
+			System.out.println(commonLlm.generate(builder.build()).getText());
+		}
+	}
+}
+```
+
+回传规则：reasoning 片段只能出现在 assistant 消息中，适配层只把它回传给同一 Provider，缺少回传所需数据的片段直接跳过（OpenAI Responses 缺 `id`、Anthropic 缺 `signature`、Chat Completions 缺 `text`）。Gemini 的 `thoughtSignature` 以标准 base64 字符串保存在 `getSignature()` 中。Anthropic 的 `reasoningTokens` 取 `usage.output_tokens_details.thinking_tokens`。
+
 ### 图片输入
 图片作为 user 消息中的 `ContentPart`，可以是 URL，也可以是 base64 加 `mimeType`。
 ```java
@@ -267,7 +330,7 @@ public class ImageInput {
 ```
 
 ### 厂商原生参数
-没有统一的厂商参数通过 `providerOptions` 透传，配置中的 `native_options` 作为每次请求的默认值，请求级优先。透传走官方 SDK 的 extra body 机制（OpenAI / Anthropic 的 additional body properties，Gemini 的 `HttpOptions.extraBody`）。键名与本库已映射的字段重名时报 `CONFIG_INVALID`，不会静默覆盖。
+没有统一的厂商参数通过 `providerOptions` 透传，配置中的 `native_options` 作为每次请求的默认值，请求级优先。透传走官方 SDK 的 extra body 机制（OpenAI / Anthropic 的 additional body properties，Gemini 的 `HttpOptions.extraBody`）。键名与本库已映射的字段重名时报 `CONFIG_INVALID`，不会静默覆盖。思考相关的键（OpenAI Responses `reasoning`、Chat Completions `reasoning_effort`、Anthropic `thinking`）只在请求设置了非空 `reasoning` 时才算已映射字段，未设置时可以经 `providerOptions` 传入 `xhigh`、`max` 等其他档位。Anthropic 的 `output_config` 按子键合并：本库写入的 `effort`（`reasoning.effort` 为 `LOW` / `MEDIUM` / `HIGH` 时）与 `format`（设置了 JSON Schema 输出时）与 `providerOptions.output_config` 中同名子键冲突时报 `CONFIG_INVALID`，其余子键原样合并；本库需要写入子键而 `providerOptions.output_config` 不是对象时同样报 `CONFIG_INVALID`。`reasoning` 为空对象或只含 `includeContent=false` 时视为未设置。
 ```java
 import io.github.charleshyf.commonllm.CommonLlm;
 import io.github.charleshyf.commonllm.core.Message;
@@ -708,6 +771,8 @@ public class ErrorHandling {
 - Gemini Java SDK 不支持单独设置连接超时，`connect_timeout_seconds` 对 Gemini 不生效；重试次数按 `attempts = max_retries + 1` 映射（`attempts` 含首次请求）。
 - Gemini 的 URL 图片必须带 MIME 类型，`ContentPart.imageUrl` 不带 `mimeType`，本库按扩展名（png / jpg / jpeg / gif / webp）推断，推断不了时报 `CONFIG_INVALID`，此时请改用 `ContentPart.imageBase64`。
 - Chat Completions 的输出上限映射为 `max_completion_tokens`；兼容端点只认 `max_tokens` 时请经 `providerOptions` 传入。
+- Chat Completions 没有请求思考内容的参数，`includeContent=true` 报 `SDK_UNSUPPORTED_FEATURE`；`openai-java` 4.105.0 的消息与 chunk 没有 `reasoning_content` 字段，本库从附加属性中读取兼容端点（如 DeepSeek）返回的 `reasoning_content`，回传时经附加属性写入 assistant 消息。
+- OpenAI Responses 的多段思考摘要合并为一段（以空行连接），回传时作为一段 summary 发送；`reasoning_text` 类型的思考内容不映射。
 - Gemini 图片生成不支持蒙版、部分图片（`partialImages`）、指定输出格式与压缩率、`size` / `quality` / `background`，也不支持 URL 输入图片；`google-genai` 2.3.0 的 `ImageConfig` 虽有 `outputMimeType` 等字段，本库按设计不映射。Gemini 不支持原生多张，由库内循环完成。
 - OpenAI Images API 编辑多张图片时，SDK 以同一个 multipart 字段上传图片列表，各图使用第一张图片的 MIME 类型。
 - 图片生成不使用配置中的 `native_options`，厂商原生参数请经请求的 `providerOptions` 传入。

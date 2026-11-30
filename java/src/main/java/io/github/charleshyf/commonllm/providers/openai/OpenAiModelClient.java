@@ -29,7 +29,7 @@ import java.util.Map;
 /**
  * 基于官方 OpenAI Java SDK 的模型客户端，支持 Responses 与 Chat Completions
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-11-30
  */
 public final class OpenAiModelClient implements ModelClient {
 
@@ -60,7 +60,7 @@ public final class OpenAiModelClient implements ModelClient {
 		String provider = config.getInstanceName();
 		String model = ModelRequestValidator.validateAndResolveModel(request, config.getDefaultModel(), provider);
 		String traceId = ModelRequestValidator.resolveTraceId(request, idGenerator.newTraceId());
-		Map<String, Object> extraBody = ProviderOptionsMerger.merge(config.getNativeOptions(), request.getProviderOptions(), isChatCompletions ? OpenAiChatApi.MAPPED_FIELDS : OpenAiResponsesApi.MAPPED_FIELDS, provider);
+		Map<String, Object> extraBody = ProviderOptionsMerger.merge(config.getNativeOptions(), request.getProviderOptions(), isChatCompletions ? OpenAiChatApi.resolveMappedFields(request) : OpenAiResponsesApi.resolveMappedFields(request), provider);
 		RequestOptions requestOptions = buildRequestOptions(request);
 		long startNanos = System.nanoTime();
 
@@ -90,7 +90,7 @@ public final class OpenAiModelClient implements ModelClient {
 
 		try {
 			String model = ModelRequestValidator.validateAndResolveModel(request, config.getDefaultModel(), provider);
-			Map<String, Object> extraBody = ProviderOptionsMerger.merge(config.getNativeOptions(), request.getProviderOptions(), isChatCompletions ? OpenAiChatApi.MAPPED_FIELDS : OpenAiResponsesApi.MAPPED_FIELDS, provider);
+			Map<String, Object> extraBody = ProviderOptionsMerger.merge(config.getNativeOptions(), request.getProviderOptions(), isChatCompletions ? OpenAiChatApi.resolveMappedFields(request) : OpenAiResponsesApi.resolveMappedFields(request), provider);
 			RequestOptions requestOptions = buildRequestOptions(request);
 			ModelStreamSource source;
 

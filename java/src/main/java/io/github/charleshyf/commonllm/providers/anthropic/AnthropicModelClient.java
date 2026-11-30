@@ -17,6 +17,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import io.github.charleshyf.commonllm.config.ProviderConfig;
 import io.github.charleshyf.commonllm.core.CommonLlmException;
 import io.github.charleshyf.commonllm.core.ContentPart;
+import io.github.charleshyf.commonllm.core.ContentPartType;
 import io.github.charleshyf.commonllm.core.ErrorCategory;
 import io.github.charleshyf.commonllm.core.ErrorInfo;
 import io.github.charleshyf.commonllm.core.HttpErrorClassifier;
@@ -48,7 +49,7 @@ import java.util.TreeMap;
 /**
  * 基于官方 Anthropic Java SDK 的 Messages API 模型客户端
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-11-30
  */
 public final class AnthropicModelClient implements ModelClient {
 
@@ -160,7 +161,7 @@ public final class AnthropicModelClient implements ModelClient {
 			throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "Anthropic 需要 max_tokens：请设置 maxOutputTokens 或配置 native_options.max_tokens", provider);
 		}
 
-		Map<String, Object> extraBody = ProviderOptionsMerger.merge(nativeOptions, request.getProviderOptions(), AnthropicMessagesApi.MAPPED_FIELDS, provider);
+		Map<String, Object> extraBody = ProviderOptionsMerger.merge(nativeOptions, request.getProviderOptions(), AnthropicMessagesApi.resolveMappedFields(request), provider);
 		return AnthropicMessagesApi.buildParams(request, model, maxTokens, extraBody, provider);
 	}
 
@@ -307,16 +308,30 @@ public final class AnthropicModelClient implements ModelClient {
 
 			if ("text".equals(blockType)) {
 				String text = JsonSupport.textOrNull(blockNode, "text");
-				PendingBlock block = new PendingBlock(null, null, false);
+				PendingBlock block = new PendingBlock(ContentPartType.TEXT, null, null);
 				block.content.append(text == null ? "" : text);
 				blocks.put(blockIndex, block);
 				emitter.emitTextDelta(text);
+			} else if ("thinking".equals(blockType)) {
+				String thinking = JsonSupport.textOrNull(blockNode, "thinking");
+				String signature = JsonSupport.textOrNull(blockNode, "signature");
+				PendingBlock block = new PendingBlock(ContentPartType.REASONING, null, null);
+				block.content.append(thinking == null ? "" : thinking);
+				block.signature.append(signature == null ? "" : signature);
+				blocks.put(blockIndex, block);
+				emitter.emitReasoningDelta(thinking);
+			} else if ("redacted_thinking".equals(blockType)) {
+				// 已脱敏思考块在 content_block_start 中整块给出，不发增量
+				PendingBlock block = new PendingBlock(ContentPartType.REASONING, null, null);
+				block.isRedacted = true;
+				block.redactedData = JsonSupport.textOrNull(blockNode, "data");
+				blocks.put(blockIndex, block);
 			} else if ("tool_use".equals(blockType)) {
 				int toolIndex = toolIndexes.size();
 				toolIndexes.put(blockIndex, toolIndex);
 				String toolCallId = JsonSupport.textOrNull(blockNode, "id");
 				String toolName = JsonSupport.textOrNull(blockNode, "name");
-				blocks.put(blockIndex, new PendingBlock(toolCallId, toolName, true));
+				blocks.put(blockIndex, new PendingBlock(ContentPartType.TOOL_CALL, toolCallId, toolName));
 				emitter.emitToolCallDelta(toolIndex, toolCallId, toolName, "");
 			}
 		}
@@ -335,6 +350,13 @@ public final class AnthropicModelClient implements ModelClient {
 				String text = JsonSupport.textOrNull(deltaNode, "text");
 				block.content.append(text == null ? "" : text);
 				emitter.emitTextDelta(text);
+			} else if ("thinking_delta".equals(deltaType)) {
+				String thinking = JsonSupport.textOrNull(deltaNode, "thinking");
+				block.content.append(thinking == null ? "" : thinking);
+				emitter.emitReasoningDelta(thinking);
+			} else if ("signature_delta".equals(deltaType)) {
+				String signature = JsonSupport.textOrNull(deltaNode, "signature");
+				block.signature.append(signature == null ? "" : signature);
 			} else if ("input_json_delta".equals(deltaType)) {
 				String partialJson = JsonSupport.textOrNull(deltaNode, "partial_json");
 				block.content.append(partialJson == null ? "" : partialJson);
@@ -363,8 +385,13 @@ public final class AnthropicModelClient implements ModelClient {
 			List<ContentPart> contentParts = new ArrayList<>();
 
 			for (PendingBlock block : blocks.values()) {
-				if (!block.isToolCall) {
+				if (block.type == ContentPartType.TEXT) {
 					contentParts.add(ContentPart.text(block.content.toString()));
+					continue;
+				}
+
+				if (block.type == ContentPartType.REASONING) {
+					contentParts.add(buildReasoningPart(block));
 					continue;
 				}
 
@@ -375,6 +402,14 @@ public final class AnthropicModelClient implements ModelClient {
 			Usage usage = AnthropicMessagesApi.mapUsage(JsonSupport.toTree(rawUsage));
 			emitter.emitUsage(usage);
 			emitter.emitCompleted(new ModelResponse(provider, model, messageId, contentParts, AnthropicMessagesApi.mapFinishReason(stopReason), stopReason, usage, traceId, requestId, null));
+		}
+
+		private ContentPart buildReasoningPart(PendingBlock block) {
+			if (block.isRedacted) {
+				return ContentPart.reasoning(null, null, block.redactedData, true);
+			}
+
+			return ContentPart.reasoning(null, AnthropicMessagesApi.emptyToNull(block.content.toString()), AnthropicMessagesApi.emptyToNull(block.signature.toString()), false);
 		}
 
 		@Override
@@ -390,19 +425,22 @@ public final class AnthropicModelClient implements ModelClient {
 	}
 
 	/**
-	 * 流式过程中按 block 序号累积的内容
+	 * 流式过程中按 block 序号累积的内容，content 为文本、思考文本或工具参数
 	 */
 	private static final class PendingBlock {
 
+		private final ContentPartType type;
 		private final String toolCallId;
 		private final String toolName;
-		private final boolean isToolCall;
 		private final StringBuilder content = new StringBuilder();
+		private final StringBuilder signature = new StringBuilder();
+		private boolean isRedacted;
+		private String redactedData;
 
-		private PendingBlock(String toolCallId, String toolName, boolean isToolCall) {
+		private PendingBlock(ContentPartType type, String toolCallId, String toolName) {
+			this.type = type;
 			this.toolCallId = toolCallId;
 			this.toolName = toolName;
-			this.isToolCall = isToolCall;
 		}
 	}
 }

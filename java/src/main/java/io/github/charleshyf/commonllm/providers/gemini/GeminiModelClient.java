@@ -16,6 +16,8 @@ import com.google.genai.types.GenerateContentResponse;
 import com.google.genai.types.HttpOptions;
 import com.google.genai.types.HttpRetryOptions;
 import com.google.genai.types.Part;
+import com.google.genai.types.ThinkingConfig;
+import com.google.genai.types.ThinkingLevel;
 import com.google.genai.types.Tool;
 import com.google.genai.types.ToolConfig;
 import io.github.charleshyf.commonllm.config.ProviderConfig;
@@ -39,6 +41,8 @@ import io.github.charleshyf.commonllm.core.ModelStream;
 import io.github.charleshyf.commonllm.core.ModelStreamSource;
 import io.github.charleshyf.commonllm.core.ProviderCapability;
 import io.github.charleshyf.commonllm.core.ProviderOptionsMerger;
+import io.github.charleshyf.commonllm.core.Reasoning;
+import io.github.charleshyf.commonllm.core.ReasoningEffort;
 import io.github.charleshyf.commonllm.core.ToolChoice;
 import io.github.charleshyf.commonllm.core.ToolChoiceType;
 import io.github.charleshyf.commonllm.core.ToolDefinition;
@@ -61,7 +65,7 @@ import java.util.Set;
 /**
  * 基于官方 Google GenAI Java SDK 的 Gemini 模型客户端
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-11-30
  */
 public final class GeminiModelClient implements ModelClient {
 
@@ -166,8 +170,12 @@ public final class GeminiModelClient implements ModelClient {
 
 			List<Part> parts = new ArrayList<>();
 
-			for (ContentPart contentPart : message.getContentParts()) {
-				parts.add(buildPart(message.getRole(), contentPart, toolNamesById, provider));
+			if (message.getRole() == MessageRole.ASSISTANT) {
+				appendAssistantParts(message, parts, toolNamesById, provider);
+			} else {
+				for (ContentPart contentPart : message.getContentParts()) {
+					parts.add(buildPart(message.getRole(), contentPart, toolNamesById, provider));
+				}
 			}
 
 			String role = message.getRole() == MessageRole.ASSISTANT ? "model" : "user";
@@ -175,6 +183,61 @@ public final class GeminiModelClient implements ModelClient {
 		}
 
 		return contents;
+	}
+
+	/**
+	 * 带文本的 reasoning part 回传为 thought 片段；只有签名的挂到其后的 text 或 tool_call 片段上，后面没有时发送空文本片段
+	 */
+	private void appendAssistantParts(Message message, List<Part> parts, Map<String, String> toolNamesById, String provider) {
+		byte[] pendingSignature = null;
+
+		for (ContentPart contentPart : message.getContentParts()) {
+			if (contentPart.getType() != ContentPartType.REASONING) {
+				Part part = buildPart(MessageRole.ASSISTANT, contentPart, toolNamesById, provider);
+
+				if (pendingSignature != null) {
+					part = part.toBuilder().thoughtSignature(pendingSignature).build();
+					pendingSignature = null;
+				}
+
+				parts.add(part);
+				continue;
+			}
+
+			if (contentPart.getText() != null) {
+				Part.Builder thoughtBuilder = Part.builder().text(contentPart.getText()).thought(true);
+
+				if (contentPart.getSignature() != null) {
+					thoughtBuilder.thoughtSignature(decodeSignature(contentPart.getSignature(), provider));
+				}
+
+				parts.add(thoughtBuilder.build());
+				continue;
+			}
+
+			if (contentPart.getSignature() == null) {
+				continue;
+			}
+
+			// 连续出现两个只有签名的片段时，前一个签名单独发送，避免被覆盖
+			if (pendingSignature != null) {
+				parts.add(Part.builder().text("").thoughtSignature(pendingSignature).build());
+			}
+
+			pendingSignature = decodeSignature(contentPart.getSignature(), provider);
+		}
+
+		if (pendingSignature != null) {
+			parts.add(Part.builder().text("").thoughtSignature(pendingSignature).build());
+		}
+	}
+
+	private static byte[] decodeSignature(String signature, String provider) {
+		try {
+			return Base64.getDecoder().decode(signature);
+		} catch (IllegalArgumentException exception) {
+			throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "Gemini 的 reasoning.signature 不是合法的 base64", provider);
+		}
 	}
 
 	private Part buildPart(MessageRole role, ContentPart contentPart, Map<String, String> toolNamesById, String provider) {
@@ -286,6 +349,10 @@ public final class GeminiModelClient implements ModelClient {
 			builder.responseMimeType("application/json").responseJsonSchema(request.getResponseFormat().getSchema());
 		}
 
+		if (request.hasReasoning()) {
+			builder.thinkingConfig(buildThinkingConfig(request.getReasoning()));
+		}
+
 		Map<String, Object> extraBody = ProviderOptionsMerger.merge(config.getNativeOptions(), request.getProviderOptions(), MAPPED_FIELDS, provider);
 
 		if (!extraBody.isEmpty() || request.getTimeoutSeconds() != null) {
@@ -305,6 +372,30 @@ public final class GeminiModelClient implements ModelClient {
 		return builder.build();
 	}
 
+	/**
+	 * 映射 thinkingConfig：none 为 thinkingBudget=0，其余 effort 为同名大写 thinkingLevel
+	 */
+	private static ThinkingConfig buildThinkingConfig(Reasoning reasoning) {
+		ThinkingConfig.Builder thinkingBuilder = ThinkingConfig.builder();
+		ReasoningEffort effort = reasoning.getEffort();
+
+		if (effort == ReasoningEffort.NONE) {
+			thinkingBuilder.thinkingBudget(0);
+		} else if (effort != null) {
+			thinkingBuilder.thinkingLevel(new ThinkingLevel(effort.getValue().toUpperCase(Locale.ROOT)));
+		}
+
+		if (reasoning.getBudgetTokens() != null) {
+			thinkingBuilder.thinkingBudget(reasoning.getBudgetTokens().intValue());
+		}
+
+		if (reasoning.shouldIncludeContent()) {
+			thinkingBuilder.includeThoughts(true);
+		}
+
+		return thinkingBuilder.build();
+	}
+
 	private static FunctionCallingConfig buildFunctionCallingConfig(ToolChoice toolChoice) {
 		if (toolChoice.getType() == ToolChoiceType.AUTO) {
 			return FunctionCallingConfig.builder().mode(FunctionCallingConfigMode.Known.AUTO).build();
@@ -322,71 +413,112 @@ public final class GeminiModelClient implements ModelClient {
 	}
 
 	/**
-	 * 按契约规则映射完整响应：只取第一个候选，跳过 thought 部分，Gemini 没有请求 ID
+	 * 按契约规则映射完整响应：只取第一个候选，Gemini 没有请求 ID
 	 */
 	static ModelResponse mapResponse(String provider, JsonNode responseNode, String traceId, boolean shouldIncludeRaw) {
 		List<ContentPart> contentParts = new ArrayList<>();
-		String vendorFinishReason = collectParts(responseNode, 0, contentParts);
+		JsonNode candidate = readFirstCandidate(responseNode);
+
+		for (JsonNode part : readCandidateParts(candidate)) {
+			contentParts.addAll(buildContentParts(part, countToolCalls(contentParts)));
+		}
+
+		String vendorFinishReason = JsonSupport.textOrNull(candidate, "finishReason");
 		Usage usage = mapUsage(JsonSupport.fieldOrNull(responseNode, "usageMetadata"));
 		Map<String, Object> rawResponse = shouldIncludeRaw ? JsonSupport.toMap(responseNode) : null;
 		return new ModelResponse(provider, JsonSupport.textOrNull(responseNode, "modelVersion"), JsonSupport.textOrNull(responseNode, "responseId"), contentParts, mapFinishReason(vendorFinishReason, hasToolCall(contentParts)), vendorFinishReason, usage, traceId, null, rawResponse);
 	}
 
-	/**
-	 * 提取首个候选的文本与函数调用，缺少 id 的函数调用按出现顺序生成 id，返回 finishReason
-	 */
-	private static String collectParts(JsonNode responseNode, int toolCountBefore, List<ContentPart> contentParts) {
+	private static JsonNode readFirstCandidate(JsonNode responseNode) {
 		JsonNode candidates = JsonSupport.fieldOrNull(responseNode, "candidates");
 
 		if (candidates == null || !candidates.isArray() || candidates.size() == 0) {
 			return null;
 		}
 
-		JsonNode candidate = candidates.get(0);
+		return candidates.get(0);
+	}
+
+	private static List<JsonNode> readCandidateParts(JsonNode candidate) {
+		List<JsonNode> candidateParts = new ArrayList<>();
 		JsonNode parts = JsonSupport.fieldOrNull(JsonSupport.fieldOrNull(candidate, "content"), "parts");
-		int toolCount = toolCountBefore;
 
-		if (parts != null && parts.isArray()) {
-			for (JsonNode part : parts) {
-				if (JsonSupport.isTrue(part, "thought")) {
-					continue;
-				}
+		if (parts == null || !parts.isArray()) {
+			return candidateParts;
+		}
 
-				if (part.has("text")) {
-					contentParts.add(ContentPart.text(JsonSupport.textOrNull(part, "text")));
-					continue;
-				}
+		for (JsonNode part : parts) {
+			candidateParts.add(part);
+		}
 
-				JsonNode functionCall = JsonSupport.fieldOrNull(part, "functionCall");
+		return candidateParts;
+	}
 
-				if (functionCall == null) {
-					continue;
-				}
+	/**
+	 * 把单个厂商片段转为标准片段；非 thought 片段上的签名转为紧挨在它之前的 reasoning part，缺少 id 的函数调用按序号生成 id
+	 */
+	private static List<ContentPart> buildContentParts(JsonNode part, int toolCountBefore) {
+		List<ContentPart> contentParts = new ArrayList<>();
+		String signature = readSignature(part);
 
-				String callId = JsonSupport.textOrNull(functionCall, "id");
+		if (JsonSupport.isTrue(part, "thought")) {
+			String thought = JsonSupport.textOrNull(part, "text");
+			contentParts.add(ContentPart.reasoning(null, thought == null ? "" : thought, signature, false));
+			return contentParts;
+		}
 
-				if (callId == null || callId.isEmpty()) {
-					callId = GENERATED_CALL_ID_PREFIX + toolCount;
-				}
+		if (signature != null) {
+			contentParts.add(ContentPart.reasoning(null, null, signature, false));
+		}
 
+		if (part.has("text")) {
+			String text = JsonSupport.textOrNull(part, "text");
+
+			// 只携带签名的空文本片段不产生 text part，回传时由 reasoning part 还原
+			if (signature == null || (text != null && !text.isEmpty())) {
+				contentParts.add(ContentPart.text(text));
+			}
+
+			return contentParts;
+		}
+
+		JsonNode functionCall = JsonSupport.fieldOrNull(part, "functionCall");
+
+		if (functionCall == null) {
+			return contentParts;
+		}
+
+		String callId = JsonSupport.textOrNull(functionCall, "id");
+
+		if (callId == null || callId.isEmpty()) {
+			callId = GENERATED_CALL_ID_PREFIX + toolCountBefore;
+		}
+
+		JsonNode args = JsonSupport.fieldOrNull(functionCall, "args");
+		String arguments = args == null ? "{}" : JsonSupport.toJson(args);
+		contentParts.add(ContentPart.toolCall(callId, JsonSupport.textOrNull(functionCall, "name"), arguments));
+		return contentParts;
+	}
+
+	private static String readSignature(JsonNode part) {
+		String signature = JsonSupport.textOrNull(part, "thoughtSignature");
+		return signature == null || signature.isEmpty() ? null : signature;
+	}
+
+	private static int countToolCalls(List<ContentPart> contentParts) {
+		int toolCount = 0;
+
+		for (ContentPart contentPart : contentParts) {
+			if (contentPart.getType() == ContentPartType.TOOL_CALL) {
 				toolCount++;
-				JsonNode args = JsonSupport.fieldOrNull(functionCall, "args");
-				String arguments = args == null ? "{}" : JsonSupport.toJson(args);
-				contentParts.add(ContentPart.toolCall(callId, JsonSupport.textOrNull(functionCall, "name"), arguments));
 			}
 		}
 
-		return JsonSupport.textOrNull(candidate, "finishReason");
+		return toolCount;
 	}
 
 	private static boolean hasToolCall(List<ContentPart> contentParts) {
-		for (ContentPart contentPart : contentParts) {
-			if (contentPart.getType() == ContentPartType.TOOL_CALL) {
-				return true;
-			}
-		}
-
-		return false;
+		return countToolCalls(contentParts) > 0;
 	}
 
 	static FinishReason mapFinishReason(String vendorFinishReason, boolean hasToolCall) {
@@ -501,8 +633,8 @@ public final class GeminiModelClient implements ModelClient {
 		private final GenerateContentConfig generateConfig;
 		private final String provider;
 		private final String traceId;
-		private final StringBuilder textBuilder = new StringBuilder();
-		private final List<ContentPart> toolParts = new ArrayList<>();
+		private final List<ContentPart> finalParts = new ArrayList<>();
+		private boolean isLastPartSigned;
 		private ResponseStream<GenerateContentResponse> responseStream;
 		private Iterator<GenerateContentResponse> vendorChunks;
 		private String responseModel;
@@ -547,19 +679,13 @@ public final class GeminiModelClient implements ModelClient {
 				emitter.emitStarted(responseModel, responseId);
 			}
 
-			List<ContentPart> chunkParts = new ArrayList<>();
-			String chunkFinishReason = collectParts(chunkNode, toolParts.size(), chunkParts);
+			JsonNode candidate = readFirstCandidate(chunkNode);
 
-			for (ContentPart chunkPart : chunkParts) {
-				if (chunkPart.getType() == ContentPartType.TEXT) {
-					textBuilder.append(chunkPart.getText());
-					emitter.emitTextDelta(chunkPart.getText());
-					continue;
-				}
-
-				emitter.emitToolCallDelta(toolParts.size(), chunkPart.getId(), chunkPart.getName(), chunkPart.getArguments());
-				toolParts.add(chunkPart);
+			for (JsonNode part : readCandidateParts(candidate)) {
+				appendStreamPart(part, emitter);
 			}
+
+			String chunkFinishReason = JsonSupport.textOrNull(candidate, "finishReason");
 
 			if (chunkFinishReason != null && !chunkFinishReason.isEmpty()) {
 				vendorFinishReason = chunkFinishReason;
@@ -572,21 +698,54 @@ public final class GeminiModelClient implements ModelClient {
 			}
 		}
 
-		private void emitFinalEvents(ModelEventEmitter emitter) {
-			List<ContentPart> finalParts = new ArrayList<>();
+		/**
+		 * 累积单个片段并发出增量；与上一个 part 同类且两者都不带签名时合并，避免把签名挪到别的片段上
+		 */
+		private void appendStreamPart(JsonNode part, ModelEventEmitter emitter) {
+			boolean isThought = JsonSupport.isTrue(part, "thought");
+			String text = JsonSupport.textOrNull(part, "text");
 
-			if (textBuilder.length() > 0) {
-				finalParts.add(ContentPart.text(textBuilder.toString()));
+			if (canMergePart(part, isThought)) {
+				ContentPart lastPart = finalParts.get(finalParts.size() - 1);
+				String mergedText = lastPart.getText() + (text == null ? "" : text);
+				finalParts.set(finalParts.size() - 1, isThought ? ContentPart.reasoning(null, mergedText, null, false) : ContentPart.text(mergedText));
+			} else {
+				finalParts.addAll(buildContentParts(part, countToolCalls(finalParts)));
+				isLastPartSigned = readSignature(part) != null;
 			}
 
-			finalParts.addAll(toolParts);
+			if (isThought) {
+				emitter.emitReasoningDelta(text);
+			} else if (part.has("functionCall")) {
+				ContentPart toolPart = finalParts.get(finalParts.size() - 1);
+				emitter.emitToolCallDelta(countToolCalls(finalParts) - 1, toolPart.getId(), toolPart.getName(), toolPart.getArguments());
+			} else if (part.has("text")) {
+				emitter.emitTextDelta(text);
+			}
+		}
+
+		private boolean canMergePart(JsonNode part, boolean isThought) {
+			if (finalParts.isEmpty() || isLastPartSigned || readSignature(part) != null) {
+				return false;
+			}
+
+			ContentPart lastPart = finalParts.get(finalParts.size() - 1);
+
+			if (isThought) {
+				return lastPart.getType() == ContentPartType.REASONING && lastPart.getText() != null;
+			}
+
+			return part.has("text") && lastPart.getType() == ContentPartType.TEXT;
+		}
+
+		private void emitFinalEvents(ModelEventEmitter emitter) {
 			Usage usage = mapUsage(lastUsage);
 
 			if (lastUsage != null) {
 				emitter.emitUsage(usage);
 			}
 
-			emitter.emitCompleted(new ModelResponse(provider, responseModel, responseId, finalParts, mapFinishReason(vendorFinishReason, !toolParts.isEmpty()), vendorFinishReason, usage, traceId, null, null));
+			emitter.emitCompleted(new ModelResponse(provider, responseModel, responseId, finalParts, mapFinishReason(vendorFinishReason, hasToolCall(finalParts)), vendorFinishReason, usage, traceId, null, null));
 		}
 
 		@Override

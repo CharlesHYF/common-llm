@@ -9,7 +9,7 @@ import java.util.Map;
 /**
  * 统一模型调用请求
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-11-30
  */
 public final class ModelRequest {
 
@@ -22,6 +22,7 @@ public final class ModelRequest {
 	private final List<ToolDefinition> tools;
 	private final ToolChoice toolChoice;
 	private final ResponseFormat responseFormat;
+	private final Reasoning reasoning;
 	private final Map<String, Object> providerOptions;
 	private final boolean shouldIncludeRawResponse;
 	private final String traceId;
@@ -38,6 +39,7 @@ public final class ModelRequest {
 		this.tools = Collections.unmodifiableList(new ArrayList<>(builder.tools));
 		this.toolChoice = builder.toolChoice;
 		this.responseFormat = builder.responseFormat;
+		this.reasoning = builder.reasoning;
 		this.providerOptions = Collections.unmodifiableMap(new LinkedHashMap<>(builder.providerOptions));
 		this.shouldIncludeRawResponse = builder.shouldIncludeRawResponse;
 		this.traceId = builder.traceId;
@@ -85,6 +87,17 @@ public final class ModelRequest {
 		return responseFormat;
 	}
 
+	public Reasoning getReasoning() {
+		return reasoning;
+	}
+
+	/**
+	 * reasoning 非空时才发送思考参数，并把对应厂商字段视为已映射字段
+	 */
+	public boolean hasReasoning() {
+		return reasoning != null && !reasoning.isEmpty();
+	}
+
 	public Map<String, Object> getProviderOptions() {
 		return providerOptions;
 	}
@@ -119,6 +132,7 @@ public final class ModelRequest {
 		builder.tools = new ArrayList<>(tools);
 		builder.toolChoice = toolChoice;
 		builder.responseFormat = responseFormat;
+		builder.reasoning = reasoning;
 		builder.providerOptions = new LinkedHashMap<>(providerOptions);
 		builder.shouldIncludeRawResponse = shouldIncludeRawResponse;
 		builder.traceId = traceId;
@@ -146,6 +160,7 @@ public final class ModelRequest {
 		private List<ToolDefinition> tools = new ArrayList<>();
 		private ToolChoice toolChoice;
 		private ResponseFormat responseFormat;
+		private Reasoning reasoning;
 		private Map<String, Object> providerOptions = new LinkedHashMap<>();
 		private boolean shouldIncludeRawResponse;
 		private String traceId;
@@ -207,6 +222,11 @@ public final class ModelRequest {
 
 		public Builder responseFormat(ResponseFormat responseFormat) {
 			this.responseFormat = responseFormat;
+			return this;
+		}
+
+		public Builder reasoning(Reasoning reasoning) {
+			this.reasoning = reasoning;
 			return this;
 		}
 

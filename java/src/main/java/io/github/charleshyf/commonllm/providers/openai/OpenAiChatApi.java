@@ -8,6 +8,7 @@ import com.openai.core.http.HttpResponseFor;
 import com.openai.core.http.StreamResponse;
 import com.openai.models.FunctionDefinition;
 import com.openai.models.FunctionParameters;
+import com.openai.models.ReasoningEffort;
 import com.openai.models.ResponseFormatJsonSchema;
 import com.openai.models.chat.completions.ChatCompletion;
 import com.openai.models.chat.completions.ChatCompletionAssistantMessageParam;
@@ -36,6 +37,7 @@ import io.github.charleshyf.commonllm.core.ModelEventEmitter;
 import io.github.charleshyf.commonllm.core.ModelRequest;
 import io.github.charleshyf.commonllm.core.ModelResponse;
 import io.github.charleshyf.commonllm.core.ModelStreamSource;
+import io.github.charleshyf.commonllm.core.Reasoning;
 import io.github.charleshyf.commonllm.core.ResponseFormat;
 import io.github.charleshyf.commonllm.core.ToolChoice;
 import io.github.charleshyf.commonllm.core.ToolChoiceType;
@@ -43,6 +45,7 @@ import io.github.charleshyf.commonllm.core.ToolDefinition;
 import io.github.charleshyf.commonllm.core.Usage;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -52,13 +55,29 @@ import java.util.TreeMap;
 /**
  * OpenAI Chat Completions 的请求组装、响应解析与流式映射
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-11-30
  */
 final class OpenAiChatApi {
 
 	static final Set<String> MAPPED_FIELDS = Set.of("model", "messages", "temperature", "max_completion_tokens", "tools", "tool_choice", "response_format", "stream", "stream_options");
 
+	private static final String REASONING_EFFORT_FIELD = "reasoning_effort";
+	private static final String REASONING_CONTENT_FIELD = "reasoning_content";
+
 	private OpenAiChatApi() {
+	}
+
+	/**
+	 * 返回本次请求的已映射字段，reasoning 非空时 reasoning_effort 也算已映射字段
+	 */
+	static Set<String> resolveMappedFields(ModelRequest request) {
+		Set<String> mappedFields = new HashSet<>(MAPPED_FIELDS);
+
+		if (request.hasReasoning()) {
+			mappedFields.add(REASONING_EFFORT_FIELD);
+		}
+
+		return mappedFields;
 	}
 
 	/**
@@ -92,6 +111,7 @@ final class OpenAiChatApi {
 
 		applyToolChoice(builder, request.getToolChoice());
 		applyResponseFormat(builder, request.getResponseFormat());
+		applyReasoning(builder, request, provider);
 
 		// 流式请求附带 include_usage，末尾 chunk 才会带回用量
 		if (isStreaming) {
@@ -131,6 +151,11 @@ final class OpenAiChatApi {
 		JsonNode choiceNode = choicesNode != null && choicesNode.isArray() && choicesNode.size() > 0 ? choicesNode.get(0) : null;
 		JsonNode messageNode = JsonSupport.fieldOrNull(choiceNode, "message");
 		String content = JsonSupport.textOrNull(messageNode, "content");
+		String reasoningContent = JsonSupport.textOrNull(messageNode, REASONING_CONTENT_FIELD);
+
+		if (reasoningContent != null && !reasoningContent.isEmpty()) {
+			contentParts.add(ContentPart.reasoning(null, reasoningContent, null, false));
+		}
 
 		if (content != null && !content.isEmpty()) {
 			contentParts.add(ContentPart.text(content));
@@ -214,6 +239,8 @@ final class OpenAiChatApi {
 	private static void appendAssistantMessage(ChatCompletionCreateParams.Builder builder, Message message, String provider) {
 		ChatCompletionAssistantMessageParam.Builder assistantBuilder = ChatCompletionAssistantMessageParam.builder();
 		String text = message.joinText();
+		StringBuilder reasoningContent = new StringBuilder();
+		boolean hasReasoningContent = false;
 
 		if (!text.isEmpty()) {
 			assistantBuilder.content(text);
@@ -223,9 +250,19 @@ final class OpenAiChatApi {
 			if (contentPart.getType() == ContentPartType.TOOL_CALL) {
 				ChatCompletionMessageFunctionToolCall.Function function = ChatCompletionMessageFunctionToolCall.Function.builder().name(contentPart.getName()).arguments(contentPart.getArguments()).build();
 				assistantBuilder.addToolCall(ChatCompletionMessageFunctionToolCall.builder().id(contentPart.getId()).function(function).build());
+			} else if (contentPart.getType() == ContentPartType.REASONING) {
+				// 只回传带文本的 reasoning part，SDK 参数没有 reasoning_content 字段，经附加属性发送
+				if (contentPart.getText() != null) {
+					reasoningContent.append(contentPart.getText());
+					hasReasoningContent = true;
+				}
 			} else if (contentPart.getType() != ContentPartType.TEXT) {
 				throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "assistant 消息不支持 " + contentPart.getType().getValue() + " 内容", provider);
 			}
+		}
+
+		if (hasReasoningContent) {
+			assistantBuilder.putAdditionalProperty(REASONING_CONTENT_FIELD, JsonValue.from(reasoningContent.toString()));
 		}
 
 		builder.addMessage(assistantBuilder.build());
@@ -256,6 +293,29 @@ final class OpenAiChatApi {
 		}
 	}
 
+	/**
+	 * 映射 reasoning：effort 写入 reasoning_effort，budgetTokens 与 includeContent=true 没有对应参数
+	 */
+	private static void applyReasoning(ChatCompletionCreateParams.Builder builder, ModelRequest request, String provider) {
+		if (!request.hasReasoning()) {
+			return;
+		}
+
+		Reasoning reasoning = request.getReasoning();
+
+		if (reasoning.getBudgetTokens() != null) {
+			throw CommonLlmException.of(ErrorCategory.SDK_UNSUPPORTED_FEATURE, "OpenAI Chat Completions 不支持 reasoning.budgetTokens", provider);
+		}
+
+		if (reasoning.shouldIncludeContent()) {
+			throw CommonLlmException.of(ErrorCategory.SDK_UNSUPPORTED_FEATURE, "OpenAI Chat Completions 不支持 reasoning.includeContent", provider);
+		}
+
+		if (reasoning.getEffort() != null) {
+			builder.reasoningEffort(ReasoningEffort.of(reasoning.getEffort().getValue()));
+		}
+	}
+
 	private static void applyResponseFormat(ChatCompletionCreateParams.Builder builder, ResponseFormat responseFormat) {
 		if (responseFormat == null || !responseFormat.isJsonSchema()) {
 			return;
@@ -282,6 +342,7 @@ final class OpenAiChatApi {
 		private final String provider;
 		private final String traceId;
 		private final StringBuilder textBuilder = new StringBuilder();
+		private final StringBuilder reasoningBuilder = new StringBuilder();
 		private final Map<Integer, PendingToolCall> toolCalls = new TreeMap<>();
 		private HttpResponseFor<StreamResponse<ChatCompletionChunk>> rawResponse;
 		private StreamResponse<ChatCompletionChunk> streamResponse;
@@ -351,6 +412,13 @@ final class OpenAiChatApi {
 
 		private void handleChoice(JsonNode choiceNode, ModelEventEmitter emitter) {
 			JsonNode deltaNode = JsonSupport.fieldOrNull(choiceNode, "delta");
+			String reasoningContent = JsonSupport.textOrNull(deltaNode, REASONING_CONTENT_FIELD);
+
+			if (reasoningContent != null && !reasoningContent.isEmpty()) {
+				reasoningBuilder.append(reasoningContent);
+				emitter.emitReasoningDelta(reasoningContent);
+			}
+
 			String content = JsonSupport.textOrNull(deltaNode, "content");
 
 			if (content != null && !content.isEmpty()) {
@@ -383,6 +451,10 @@ final class OpenAiChatApi {
 
 		private void emitFinalEvents(ModelEventEmitter emitter) {
 			List<ContentPart> contentParts = new ArrayList<>();
+
+			if (reasoningBuilder.length() > 0) {
+				contentParts.add(ContentPart.reasoning(null, reasoningBuilder.toString(), null, false));
+			}
 
 			if (textBuilder.length() > 0) {
 				contentParts.add(ContentPart.text(textBuilder.toString()));
