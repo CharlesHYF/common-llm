@@ -11,7 +11,7 @@ public final class ModelRequestValidator {
 	}
 
 	/**
-	 * 校验 messages 非空与 reasoning、file 公共规则，返回请求模型或配置默认模型，两者都没有报 CONFIG_INVALID
+	 * 校验 messages 非空与 reasoning、file、cacheControl 公共规则，返回请求模型或配置默认模型，两者都没有报 CONFIG_INVALID
 	 */
 	public static String validateAndResolveModel(ModelRequest request, String defaultModel, String provider) {
 		if (request.getMessages().isEmpty()) {
@@ -25,6 +25,11 @@ public final class ModelRequestValidator {
 
 			validateReasoningParts(message, provider);
 			validateFileParts(message, provider);
+			validatePartCacheControls(message, provider);
+		}
+
+		for (ToolDefinition tool : request.getTools()) {
+			validateCacheControl(tool.getCacheControl(), provider);
 		}
 
 		validateReasoning(request.getReasoning(), provider);
@@ -107,6 +112,63 @@ public final class ModelRequestValidator {
 			if (selectedSource.isEmpty()) {
 				throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "file 片段的来源不能为空字符串", provider);
 			}
+		}
+	}
+
+	/**
+	 * 校验 Provider 不支持缓存断点：任一片段或工具定义带 cacheControl 时报 SDK_UNSUPPORTED_FEATURE
+	 */
+	public static void validateCacheControlUnsupported(ModelRequest request, String provider) {
+		for (Message message : request.getMessages()) {
+			for (ContentPart contentPart : message.getContentParts()) {
+				if (contentPart.getCacheControl() != null) {
+					throw CommonLlmException.of(ErrorCategory.SDK_UNSUPPORTED_FEATURE, "当前 Provider 不支持 cacheControl 缓存断点", provider);
+				}
+			}
+		}
+
+		for (ToolDefinition tool : request.getTools()) {
+			if (tool.getCacheControl() != null) {
+				throw CommonLlmException.of(ErrorCategory.SDK_UNSUPPORTED_FEATURE, "当前 Provider 不支持 cacheControl 缓存断点", provider);
+			}
+		}
+	}
+
+	/**
+	 * 校验 cacheControl 只出现在 text、image、file 片段上
+	 */
+	private static void validatePartCacheControls(Message message, String provider) {
+		for (ContentPart contentPart : message.getContentParts()) {
+			if (contentPart.getCacheControl() == null) {
+				continue;
+			}
+
+			ContentPartType partType = contentPart.getType();
+
+			if (partType != ContentPartType.TEXT && partType != ContentPartType.IMAGE && partType != ContentPartType.FILE) {
+				throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, partType.getValue() + " 片段不支持 cacheControl", provider);
+			}
+
+			validateCacheControl(contentPart.getCacheControl(), provider);
+		}
+	}
+
+	/**
+	 * 校验 cacheControl.type 为 ephemeral、ttl 为 null 或 5m / 1h，断点数量等厂商规则不在本地校验
+	 */
+	private static void validateCacheControl(CacheControl cacheControl, String provider) {
+		if (cacheControl == null) {
+			return;
+		}
+
+		if (!CacheControl.TYPE_EPHEMERAL.equals(cacheControl.getType())) {
+			throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "cacheControl.type 只允许 ephemeral：" + cacheControl.getType(), provider);
+		}
+
+		String ttl = cacheControl.getTtl();
+
+		if (ttl != null && !CacheControl.TTL_5M.equals(ttl) && !CacheControl.TTL_1H.equals(ttl)) {
+			throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "cacheControl.ttl 只允许 5m 或 1h：" + ttl, provider);
 		}
 	}
 

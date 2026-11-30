@@ -123,6 +123,7 @@ public final class AnthropicModelClient implements ModelClient {
 		features.add(ModelFeature.VISION.getValue());
 		features.add(ModelFeature.REASONING.getValue());
 		features.add(ModelFeature.FILE_INPUT.getValue());
+		features.add(ModelFeature.PROMPT_CACHING.getValue());
 		return new ProviderCapability(config.getInstanceName(), features);
 	}
 

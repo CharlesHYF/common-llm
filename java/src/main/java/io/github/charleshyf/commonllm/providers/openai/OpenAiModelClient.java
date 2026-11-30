@@ -59,6 +59,7 @@ public final class OpenAiModelClient implements ModelClient {
 	public ModelResponse generate(ModelRequest request) {
 		String provider = config.getInstanceName();
 		String model = ModelRequestValidator.validateAndResolveModel(request, config.getDefaultModel(), provider);
+		ModelRequestValidator.validateCacheControlUnsupported(request, provider);
 		String traceId = ModelRequestValidator.resolveTraceId(request, idGenerator.newTraceId());
 		Map<String, Object> extraBody = ProviderOptionsMerger.merge(config.getNativeOptions(), request.getProviderOptions(), isChatCompletions ? OpenAiChatApi.resolveMappedFields(request) : OpenAiResponsesApi.resolveMappedFields(request), provider);
 		RequestOptions requestOptions = buildRequestOptions(request);
@@ -90,6 +91,7 @@ public final class OpenAiModelClient implements ModelClient {
 
 		try {
 			String model = ModelRequestValidator.validateAndResolveModel(request, config.getDefaultModel(), provider);
+			ModelRequestValidator.validateCacheControlUnsupported(request, provider);
 			Map<String, Object> extraBody = ProviderOptionsMerger.merge(config.getNativeOptions(), request.getProviderOptions(), isChatCompletions ? OpenAiChatApi.resolveMappedFields(request) : OpenAiResponsesApi.resolveMappedFields(request), provider);
 			RequestOptions requestOptions = buildRequestOptions(request);
 			ModelStreamSource source;

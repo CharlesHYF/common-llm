@@ -6,13 +6,17 @@ import com.anthropic.core.JsonValue;
 import com.anthropic.core.ObjectMappers;
 import com.anthropic.models.messages.Base64ImageSource;
 import com.anthropic.models.messages.Base64PdfSource;
+import com.anthropic.models.messages.CacheControlEphemeral;
 import com.anthropic.models.messages.ContentBlockParam;
+import com.anthropic.models.messages.DocumentBlockParam;
 import com.anthropic.models.messages.FileDocumentSource;
+import com.anthropic.models.messages.ImageBlockParam;
 import com.anthropic.models.messages.JsonOutputFormat;
 import com.anthropic.models.messages.MessageCreateParams;
 import com.anthropic.models.messages.MessageParam;
 import com.anthropic.models.messages.OutputConfig;
 import com.anthropic.models.messages.RedactedThinkingBlockParam;
+import com.anthropic.models.messages.TextBlockParam;
 import com.anthropic.models.messages.ThinkingBlockParam;
 import com.anthropic.models.messages.ThinkingConfigAdaptive;
 import com.anthropic.models.messages.ThinkingConfigDisabled;
@@ -26,6 +30,7 @@ import com.anthropic.models.messages.ToolResultBlockParam;
 import com.anthropic.models.messages.ToolUseBlockParam;
 import com.anthropic.models.messages.UrlImageSource;
 import com.anthropic.models.messages.UrlPdfSource;
+import io.github.charleshyf.commonllm.core.CacheControl;
 import io.github.charleshyf.commonllm.core.CommonLlmException;
 import io.github.charleshyf.commonllm.core.ContentPart;
 import io.github.charleshyf.commonllm.core.ContentPartType;
@@ -87,10 +92,17 @@ final class AnthropicMessagesApi {
 	 */
 	static MessageCreateParams buildParams(ModelRequest request, String model, long maxTokens, Map<String, Object> extraBody, String provider) {
 		MessageCreateParams.Builder builder = MessageCreateParams.builder().model(model).maxTokens(maxTokens);
+		boolean shouldSendSystemBlocks = hasSystemCacheControl(request, provider);
 		List<String> systemTexts = new ArrayList<>();
+		List<TextBlockParam> systemBlocks = new ArrayList<>();
 		List<ContentBlockParam> pendingToolResults = new ArrayList<>();
 
 		for (Message message : request.getMessages()) {
+			if (message.getRole() == MessageRole.SYSTEM && shouldSendSystemBlocks) {
+				appendSystemBlocks(message, systemBlocks);
+				continue;
+			}
+
 			if (message.getRole() == MessageRole.SYSTEM) {
 				systemTexts.add(message.joinText());
 				continue;
@@ -112,6 +124,10 @@ final class AnthropicMessagesApi {
 		}
 
 		flushToolResults(builder, pendingToolResults);
+
+		if (!systemBlocks.isEmpty()) {
+			builder.systemOfTextBlockParams(systemBlocks);
+		}
 
 		if (!systemTexts.isEmpty()) {
 			builder.system(String.join("\n\n", systemTexts));
@@ -222,6 +238,69 @@ final class AnthropicMessagesApi {
 		return ObjectMappers.jsonMapper().valueToTree(sdkObject);
 	}
 
+	/**
+	 * 检查 system 消息是否有带 cacheControl 的 text 片段；带 cacheControl 的 image 片段报 SDK_UNSUPPORTED_FEATURE，system 只接受 text 块
+	 */
+	private static boolean hasSystemCacheControl(ModelRequest request, String provider) {
+		boolean hasCacheControl = false;
+
+		for (Message message : request.getMessages()) {
+			if (message.getRole() != MessageRole.SYSTEM) {
+				continue;
+			}
+
+			for (ContentPart contentPart : message.getContentParts()) {
+				if (contentPart.getCacheControl() == null) {
+					continue;
+				}
+
+				if (contentPart.getType() != ContentPartType.TEXT) {
+					throw CommonLlmException.of(ErrorCategory.SDK_UNSUPPORTED_FEATURE, "Anthropic system 不支持带 cacheControl 的 " + contentPart.getType().getValue() + " 片段", provider);
+				}
+
+				hasCacheControl = true;
+			}
+		}
+
+		return hasCacheControl;
+	}
+
+	/**
+	 * 每个 system text 片段组装为一个 text 块，块之间不插入分隔符，非 text 片段沿用 joinText 的处理跳过
+	 */
+	private static void appendSystemBlocks(Message message, List<TextBlockParam> systemBlocks) {
+		for (ContentPart contentPart : message.getContentParts()) {
+			if (contentPart.getType() != ContentPartType.TEXT || contentPart.getText() == null) {
+				continue;
+			}
+
+			systemBlocks.add(buildTextBlock(contentPart));
+		}
+	}
+
+	private static TextBlockParam buildTextBlock(ContentPart contentPart) {
+		TextBlockParam.Builder textBuilder = TextBlockParam.builder().text(contentPart.getText());
+
+		if (contentPart.getCacheControl() != null) {
+			textBuilder.cacheControl(buildCacheControl(contentPart.getCacheControl()));
+		}
+
+		return textBuilder.build();
+	}
+
+	/**
+	 * 转换为 CacheControlEphemeral，ttl 为 null 时不发送
+	 */
+	private static CacheControlEphemeral buildCacheControl(CacheControl cacheControl) {
+		CacheControlEphemeral.Builder cacheControlBuilder = CacheControlEphemeral.builder();
+
+		if (cacheControl.getTtl() != null) {
+			cacheControlBuilder.ttl(CacheControlEphemeral.Ttl.of(cacheControl.getTtl()));
+		}
+
+		return cacheControlBuilder.build();
+	}
+
 	private static long zeroIfNull(Long value) {
 		return value == null ? 0L : value;
 	}
@@ -231,7 +310,7 @@ final class AnthropicMessagesApi {
 
 		for (ContentPart contentPart : message.getContentParts()) {
 			if (contentPart.getType() == ContentPartType.TEXT) {
-				blocks.add(ContentBlockParam.ofText(contentPart.getText()));
+				blocks.add(ContentBlockParam.ofText(buildTextBlock(contentPart)));
 			} else if (contentPart.getType() == ContentPartType.IMAGE && message.getRole() == MessageRole.USER) {
 				blocks.add(buildImageBlock(contentPart));
 			} else if (contentPart.getType() == ContentPartType.FILE && message.getRole() == MessageRole.USER) {
@@ -267,12 +346,19 @@ final class AnthropicMessagesApi {
 	}
 
 	private static ContentBlockParam buildImageBlock(ContentPart contentPart) {
+		ImageBlockParam.Builder imageBuilder = ImageBlockParam.builder();
+
 		if (contentPart.getUrl() != null) {
-			return ContentBlockParam.ofImage(UrlImageSource.of(contentPart.getUrl()));
+			imageBuilder.source(UrlImageSource.of(contentPart.getUrl()));
+		} else {
+			imageBuilder.source(Base64ImageSource.builder().data(contentPart.getBase64()).mediaType(Base64ImageSource.MediaType.of(contentPart.getMimeType())).build());
 		}
 
-		Base64ImageSource source = Base64ImageSource.builder().data(contentPart.getBase64()).mediaType(Base64ImageSource.MediaType.of(contentPart.getMimeType())).build();
-		return ContentBlockParam.ofImage(source);
+		if (contentPart.getCacheControl() != null) {
+			imageBuilder.cacheControl(buildCacheControl(contentPart.getCacheControl()));
+		}
+
+		return ContentBlockParam.ofImage(imageBuilder.build());
 	}
 
 	/**
@@ -281,24 +367,27 @@ final class AnthropicMessagesApi {
 	private static ContentBlockParam buildDocumentBlock(ContentPart contentPart, String provider) {
 		String mimeType = contentPart.getMimeType();
 		boolean isPdf = "application/pdf".equals(mimeType);
+		DocumentBlockParam.Builder documentBuilder = DocumentBlockParam.builder();
 
 		if (contentPart.getFileId() != null) {
 			if (!isPdf && !"text/plain".equals(mimeType)) {
 				throw CommonLlmException.of(ErrorCategory.SDK_UNSUPPORTED_FEATURE, "Anthropic 的 fileId 文件只支持 application/pdf 与 text/plain：" + mimeType, provider);
 			}
 
-			return ContentBlockParam.ofDocument(FileDocumentSource.of(contentPart.getFileId()));
-		}
-
-		if (!isPdf) {
+			documentBuilder.source(FileDocumentSource.of(contentPart.getFileId()));
+		} else if (!isPdf) {
 			throw CommonLlmException.of(ErrorCategory.SDK_UNSUPPORTED_FEATURE, "Anthropic 的 base64 与 url 文件只支持 application/pdf：" + mimeType, provider);
+		} else if (contentPart.getUrl() != null) {
+			documentBuilder.source(UrlPdfSource.of(contentPart.getUrl()));
+		} else {
+			documentBuilder.source(Base64PdfSource.of(contentPart.getBase64()));
 		}
 
-		if (contentPart.getUrl() != null) {
-			return ContentBlockParam.ofDocument(UrlPdfSource.of(contentPart.getUrl()));
+		if (contentPart.getCacheControl() != null) {
+			documentBuilder.cacheControl(buildCacheControl(contentPart.getCacheControl()));
 		}
 
-		return ContentBlockParam.ofDocument(Base64PdfSource.of(contentPart.getBase64()));
+		return ContentBlockParam.ofDocument(documentBuilder.build());
 	}
 
 	private static void appendToolResults(Message message, List<ContentBlockParam> pendingToolResults, String provider) {
@@ -361,6 +450,10 @@ final class AnthropicMessagesApi {
 
 		if (tool.getDescription() != null) {
 			toolBuilder.description(tool.getDescription());
+		}
+
+		if (tool.getCacheControl() != null) {
+			toolBuilder.cacheControl(buildCacheControl(tool.getCacheControl()));
 		}
 
 		return toolBuilder.build();

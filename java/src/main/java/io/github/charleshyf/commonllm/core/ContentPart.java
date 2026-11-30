@@ -25,8 +25,9 @@ public final class ContentPart {
 	private final boolean isRedacted;
 	private final String fileId;
 	private final String filename;
+	private final CacheControl cacheControl;
 
-	private ContentPart(ContentPartType type, String text, String url, String base64, String mimeType, String id, String name, String arguments, String toolCallId, String content, boolean isError, String signature, boolean isRedacted, String fileId, String filename) {
+	private ContentPart(ContentPartType type, String text, String url, String base64, String mimeType, String id, String name, String arguments, String toolCallId, String content, boolean isError, String signature, boolean isRedacted, String fileId, String filename, CacheControl cacheControl) {
 		this.type = type;
 		this.text = text;
 		this.url = url;
@@ -42,36 +43,37 @@ public final class ContentPart {
 		this.isRedacted = isRedacted;
 		this.fileId = fileId;
 		this.filename = filename;
+		this.cacheControl = cacheControl;
 	}
 
 	public static ContentPart text(String text) {
-		return new ContentPart(ContentPartType.TEXT, text, null, null, null, null, null, null, null, null, false, null, false, null, null);
+		return new ContentPart(ContentPartType.TEXT, text, null, null, null, null, null, null, null, null, false, null, false, null, null, null);
 	}
 
 	public static ContentPart imageUrl(String url) {
-		return new ContentPart(ContentPartType.IMAGE, null, url, null, null, null, null, null, null, null, false, null, false, null, null);
+		return new ContentPart(ContentPartType.IMAGE, null, url, null, null, null, null, null, null, null, false, null, false, null, null, null);
 	}
 
 	public static ContentPart imageBase64(String base64, String mimeType) {
-		return new ContentPart(ContentPartType.IMAGE, null, null, base64, mimeType, null, null, null, null, null, false, null, false, null, null);
+		return new ContentPart(ContentPartType.IMAGE, null, null, base64, mimeType, null, null, null, null, null, false, null, false, null, null, null);
 	}
 
 	/**
 	 * 组装工具调用片段，arguments 为 JSON 字符串
 	 */
 	public static ContentPart toolCall(String id, String name, String arguments) {
-		return new ContentPart(ContentPartType.TOOL_CALL, null, null, null, null, id, name, arguments, null, null, false, null, false, null, null);
+		return new ContentPart(ContentPartType.TOOL_CALL, null, null, null, null, id, name, arguments, null, null, false, null, false, null, null, null);
 	}
 
 	public static ContentPart toolResult(String toolCallId, String content, boolean isError) {
-		return new ContentPart(ContentPartType.TOOL_RESULT, null, null, null, null, null, null, null, toolCallId, content, isError, null, false, null, null);
+		return new ContentPart(ContentPartType.TOOL_RESULT, null, null, null, null, null, null, null, toolCallId, content, isError, null, false, null, null, null);
 	}
 
 	/**
 	 * 组装思考片段，id 为厂商条目 ID，signature 为厂商签名或加密内容
 	 */
 	public static ContentPart reasoning(String id, String text, String signature, boolean isRedacted) {
-		return new ContentPart(ContentPartType.REASONING, text, null, null, null, id, null, null, null, null, false, signature, isRedacted, null, null);
+		return new ContentPart(ContentPartType.REASONING, text, null, null, null, id, null, null, null, null, false, signature, isRedacted, null, null, null);
 	}
 
 	/**
@@ -96,7 +98,14 @@ public final class ContentPart {
 	 * 按契约字段组装文件片段，base64 / url / fileId 只能有一个非 null，发送前由公共校验检查
 	 */
 	public static ContentPart file(String mimeType, String base64, String url, String fileId, String filename) {
-		return new ContentPart(ContentPartType.FILE, null, url, base64, mimeType, null, null, null, null, null, false, null, false, fileId, filename);
+		return new ContentPart(ContentPartType.FILE, null, url, base64, mimeType, null, null, null, null, null, false, null, false, fileId, filename, null);
+	}
+
+	/**
+	 * 返回设置了缓存断点的新片段，cacheControl 为 null 表示不设断点；tool_call、tool_result、reasoning 片段设置后由公共校验报 CONFIG_INVALID
+	 */
+	public ContentPart withCacheControl(CacheControl cacheControl) {
+		return new ContentPart(type, text, url, base64, mimeType, id, name, arguments, toolCallId, content, isError, signature, isRedacted, fileId, filename, cacheControl);
 	}
 
 	public ContentPartType getType() {
@@ -157,6 +166,10 @@ public final class ContentPart {
 
 	public String getFilename() {
 		return filename;
+	}
+
+	public CacheControl getCacheControl() {
+		return cacheControl;
 	}
 
 	/**

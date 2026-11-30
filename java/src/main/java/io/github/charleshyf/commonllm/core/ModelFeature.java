@@ -11,7 +11,8 @@ public enum ModelFeature {
 	STRUCTURED_OUTPUT("structured_output"),
 	VISION("vision"),
 	REASONING("reasoning"),
-	FILE_INPUT("file_input");
+	FILE_INPUT("file_input"),
+	PROMPT_CACHING("prompt_caching");
 
 	private final String value;
 

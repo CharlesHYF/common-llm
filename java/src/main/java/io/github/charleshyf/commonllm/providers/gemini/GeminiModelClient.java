@@ -98,6 +98,7 @@ public final class GeminiModelClient implements ModelClient {
 	public ModelResponse generate(ModelRequest request) {
 		String provider = config.getInstanceName();
 		String model = ModelRequestValidator.validateAndResolveModel(request, config.getDefaultModel(), provider);
+		ModelRequestValidator.validateCacheControlUnsupported(request, provider);
 		String traceId = ModelRequestValidator.resolveTraceId(request, idGenerator.newTraceId());
 		List<Content> contents = buildContents(request);
 		GenerateContentConfig generateConfig = buildConfig(request);
@@ -122,6 +123,7 @@ public final class GeminiModelClient implements ModelClient {
 
 		try {
 			String model = ModelRequestValidator.validateAndResolveModel(request, config.getDefaultModel(), provider);
+			ModelRequestValidator.validateCacheControlUnsupported(request, provider);
 			GeminiStreamSource source = new GeminiStreamSource(model, buildContents(request), buildConfig(request), provider, traceId);
 			return new ModelStream(new ModelEventEmitter(traceId, provider), source);
 		} catch (CommonLlmException exception) {
