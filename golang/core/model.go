@@ -27,6 +27,7 @@ const (
 	PartToolCall   ContentPartType = "tool_call"
 	PartToolResult ContentPartType = "tool_result"
 	PartReasoning  ContentPartType = "reasoning"
+	PartFile       ContentPartType = "file"
 )
 
 // ToolChoiceType 工具选择方式。
@@ -125,6 +126,10 @@ type ContentPart struct {
 	Signature *string
 	// Redacted reasoning 片段是否为厂商脱敏的思考块
 	Redacted bool
+	// FileID file 片段引用的厂商 Files API 文件 ID，Gemini 为 File.uri
+	FileID string
+	// Filename file 片段的文件名提示，只有 OpenAI 在 base64 来源时发送
+	Filename string
 }
 
 // contentPartJSON 内容片段的序列化形态，可选字段为空时不输出
@@ -134,6 +139,8 @@ type contentPartJSON struct {
 	URL        *string         `json:"url,omitempty"`
 	Base64     *string         `json:"base64,omitempty"`
 	MimeType   *string         `json:"mimeType,omitempty"`
+	FileID     *string         `json:"fileId,omitempty"`
+	Filename   *string         `json:"filename,omitempty"`
 	ID         *string         `json:"id,omitempty"`
 	Name       *string         `json:"name,omitempty"`
 	Arguments  *string         `json:"arguments,omitempty"`
@@ -174,6 +181,12 @@ func (p ContentPart) MarshalJSON() ([]byte, error) {
 		encoded.URL = NonEmptyStringPtr(p.URL)
 		encoded.Base64 = NonEmptyStringPtr(p.Base64)
 		encoded.MimeType = NonEmptyStringPtr(p.MimeType)
+	case PartFile:
+		encoded.MimeType = NonEmptyStringPtr(p.MimeType)
+		encoded.Base64 = NonEmptyStringPtr(p.Base64)
+		encoded.URL = NonEmptyStringPtr(p.URL)
+		encoded.FileID = NonEmptyStringPtr(p.FileID)
+		encoded.Filename = NonEmptyStringPtr(p.Filename)
 	case PartToolCall:
 		encoded.ID = StringPtr(p.ID)
 		encoded.Name = StringPtr(p.Name)
@@ -208,6 +221,8 @@ func (p *ContentPart) UnmarshalJSON(raw []byte) error {
 	p.URL = derefString(decoded.URL)
 	p.Base64 = derefString(decoded.Base64)
 	p.MimeType = derefString(decoded.MimeType)
+	p.FileID = derefString(decoded.FileID)
+	p.Filename = derefString(decoded.Filename)
 	p.ID = derefString(decoded.ID)
 	p.Name = derefString(decoded.Name)
 	p.Arguments = derefString(decoded.Arguments)
@@ -251,6 +266,34 @@ func ImageBase64Part(base64Data string, mimeType string) ContentPart {
 	return ContentPart{
 		Type:     PartImage,
 		Base64:   base64Data,
+		MimeType: mimeType,
+	}
+}
+
+// FileBase64Part 创建 base64 形式的文件片段，base64Data 为不带 data: 前缀的标准 base64，filename 可为空。
+func FileBase64Part(base64Data string, mimeType string, filename string) ContentPart {
+	return ContentPart{
+		Type:     PartFile,
+		Base64:   base64Data,
+		MimeType: mimeType,
+		Filename: filename,
+	}
+}
+
+// FileURLPart 创建 URL 形式的文件片段，本库不下载 URL 内容。
+func FileURLPart(fileURL string, mimeType string) ContentPart {
+	return ContentPart{
+		Type:     PartFile,
+		URL:      fileURL,
+		MimeType: mimeType,
+	}
+}
+
+// FileIDPart 创建引用厂商 Files API 文件的片段，Gemini 传入 File.uri。
+func FileIDPart(fileID string, mimeType string) ContentPart {
+	return ContentPart{
+		Type:     PartFile,
+		FileID:   fileID,
 		MimeType: mimeType,
 	}
 }

@@ -60,6 +60,7 @@ var capabilityFeatures = []string{
 	core.FeatureStructuredOutput,
 	core.FeatureVision,
 	core.FeatureReasoning,
+	core.FeatureFileInput,
 }
 
 // Options 创建适配器所需参数。
@@ -371,7 +372,7 @@ func (c *Client) prepare(ctx context.Context, request *core.ModelRequest, traceI
 		return nil, core.NewOptionConflictError(conflicts, c.config.Name)
 	}
 
-	contents, systemInstruction, err := buildContents(request.Messages)
+	contents, systemInstruction, err := buildContents(request.Messages, c.config.Name)
 	if err != nil {
 		return nil, core.AsError(err, c.config.Name)
 	}
@@ -476,7 +477,7 @@ func buildThinkingConfig(reasoning *core.Reasoning) *genai.ThinkingConfig {
 }
 
 // buildContents 把消息映射为 Content，assistant 映射为 model 角色，tool 结果映射为 functionResponse
-func buildContents(messages []core.Message) ([]*genai.Content, *genai.Content, error) {
+func buildContents(messages []core.Message, provider string) ([]*genai.Content, *genai.Content, error) {
 	contents := []*genai.Content{}
 	systemParts := []*genai.Part{}
 	toolNames := map[string]string{}
@@ -490,7 +491,7 @@ func buildContents(messages []core.Message) ([]*genai.Content, *genai.Content, e
 				}
 			}
 		case core.RoleUser:
-			parts, err := buildUserParts(message.Content)
+			parts, err := buildUserParts(message.Content, provider)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -673,13 +674,23 @@ func decodeSignature(signature *string) ([]byte, error) {
 	return decoded, nil
 }
 
-// buildUserParts 映射文本与图片，base64 图片解码为 inlineData，URL 图片映射为 fileData
-func buildUserParts(contentParts []core.ContentPart) ([]*genai.Part, error) {
+// buildUserParts 映射文本、图片与文件，base64 来源解码为 inlineData，URL 与 fileId 来源映射为 fileData
+func buildUserParts(contentParts []core.ContentPart, provider string) ([]*genai.Part, error) {
 	parts := []*genai.Part{}
 
 	for _, part := range contentParts {
 		if part.Type == core.PartText {
 			parts = append(parts, &genai.Part{Text: part.Text})
+			continue
+		}
+
+		if part.Type == core.PartFile {
+			filePart, err := buildFilePart(part, provider)
+			if err != nil {
+				return nil, err
+			}
+
+			parts = append(parts, filePart)
 			continue
 		}
 
@@ -701,6 +712,20 @@ func buildUserParts(contentParts []core.ContentPart) ([]*genai.Part, error) {
 	}
 
 	return parts, nil
+}
+
+// buildFilePart 映射 file 片段，filename 不映射为 displayName；SDK 的 inlineData.data 为 bytes，需先解码再由 SDK 编码
+func buildFilePart(part core.ContentPart, provider string) (*genai.Part, error) {
+	if part.Base64 == "" {
+		return &genai.Part{FileData: &genai.FileData{FileURI: core.FirstNonEmpty(part.URL, part.FileID), MIMEType: part.MimeType}}, nil
+	}
+
+	data, err := base64.StdEncoding.DecodeString(part.Base64)
+	if err != nil {
+		return nil, core.WrapError(core.CategoryConfigInvalid, "file.base64 不是合法的 base64", provider, err)
+	}
+
+	return &genai.Part{InlineData: &genai.Blob{Data: data, MIMEType: part.MimeType}}, nil
 }
 
 // collectedPart 一个厂商片段映射出的内容片段，hasSignature 表示对应厂商片段带 thoughtSignature

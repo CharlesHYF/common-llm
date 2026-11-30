@@ -119,6 +119,8 @@ func validateContentPart(role MessageRole, part ContentPart, messageIndex int, p
 		}
 
 		return nil
+	case PartFile:
+		return validateFilePart(role, part, messageIndex, provider)
 	case PartToolCall:
 		if role != RoleAssistant {
 			return NewError(CategoryConfigInvalid, fmt.Sprintf("messages[%d] 的 tool_call 片段只能出现在 assistant 消息中", messageIndex), provider)
@@ -140,6 +142,31 @@ func validateContentPart(role MessageRole, part ContentPart, messageIndex int, p
 	default:
 		return NewError(CategoryConfigInvalid, fmt.Sprintf("messages[%d] 存在未知片段类型：%s", messageIndex, part.Type), provider)
 	}
+}
+
+// validateFilePart 校验 file 片段的所在角色、来源个数与 mimeType，在 Provider 映射之前执行
+func validateFilePart(role MessageRole, part ContentPart, messageIndex int, provider string) error {
+	if role != RoleUser {
+		return NewError(CategoryConfigInvalid, fmt.Sprintf("messages[%d] 的 file 片段只能出现在 user 消息中", messageIndex), provider)
+	}
+
+	sourceCount := 0
+
+	for _, source := range []string{part.Base64, part.URL, part.FileID} {
+		if source != "" {
+			sourceCount++
+		}
+	}
+
+	if sourceCount != 1 {
+		return NewError(CategoryConfigInvalid, fmt.Sprintf("messages[%d] 的 file 片段必须且只能提供 base64、url 或 fileId 之一", messageIndex), provider)
+	}
+
+	if part.MimeType == "" {
+		return NewError(CategoryConfigInvalid, fmt.Sprintf("messages[%d] 的 file 片段缺少 mimeType", messageIndex), provider)
+	}
+
+	return nil
 }
 
 // validateToolChoice 校验工具选择策略
@@ -211,6 +238,11 @@ func NewOptionConflictError(conflicts []string, provider string) *Error {
 // NewUnsupportedReasoningError 组装 Provider 不支持某个思考参数的错误。
 func NewUnsupportedReasoningError(field string, provider string) *Error {
 	return NewError(CategorySDKUnsupportedFeature, "当前 Provider 不支持 reasoning 参数："+field, provider)
+}
+
+// NewUnsupportedFileError 组装 Provider 不支持某种文件来源或 mimeType 的错误。
+func NewUnsupportedFileError(detail string, provider string) *Error {
+	return NewError(CategorySDKUnsupportedFeature, "当前 Provider 不支持该文件输入："+detail, provider)
 }
 
 // FirstNonEmpty 返回第一个非空字符串。

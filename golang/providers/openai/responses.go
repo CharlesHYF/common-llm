@@ -114,7 +114,7 @@ func buildResponsesReasoning(reasoning *core.Reasoning) shared.ReasoningParam {
 	return reasoningParam
 }
 
-// buildResponsesUserItem 组装 user 消息，文本与图片保持原顺序
+// buildResponsesUserItem 组装 user 消息，文本、图片与文件保持原顺序
 func buildResponsesUserItem(message core.Message) responses.ResponseInputItemUnionParam {
 	contents := responses.ResponseInputMessageContentListParam{}
 
@@ -133,6 +133,11 @@ func buildResponsesUserItem(message core.Message) responses.ResponseInputItemUni
 					Detail:   responses.ResponseInputImageDetailAuto,
 				},
 			})
+			continue
+		}
+
+		if part.Type == core.PartFile {
+			contents = append(contents, responses.ResponseInputContentUnionParam{OfInputFile: buildResponsesInputFile(part)})
 		}
 	}
 
@@ -142,6 +147,25 @@ func buildResponsesUserItem(message core.Message) responses.ResponseInputItemUni
 			Content: responses.EasyInputMessageContentUnionParam{OfInputItemContentList: contents},
 		},
 	}
+}
+
+// buildResponsesInputFile 映射 input_file 条目，filename 只在 base64 来源时发送；空 filename 已在预检中拦截
+func buildResponsesInputFile(part core.ContentPart) *responses.ResponseInputFileParam {
+	inputFile := &responses.ResponseInputFileParam{}
+
+	if part.Base64 != "" {
+		inputFile.FileData = sdk.String(buildFileDataURL(part))
+		inputFile.Filename = sdk.String(part.Filename)
+		return inputFile
+	}
+
+	if part.URL != "" {
+		inputFile.FileURL = sdk.String(part.URL)
+		return inputFile
+	}
+
+	inputFile.FileID = sdk.String(part.FileID)
+	return inputFile
 }
 
 // buildResponsesAssistantItems 按片段顺序组装 assistant 文本、reasoning 条目与历史工具调用，相邻文本合并为一条消息
@@ -502,5 +526,27 @@ func buildImageURL(part core.ContentPart) string {
 		return part.URL
 	}
 
+	return "data:" + part.MimeType + ";base64," + part.Base64
+}
+
+// validateBase64Filenames 校验 base64 文件的 Filename，OpenAI 缺少 filename 时返回 400，因此在本地报 CONFIG_INVALID
+func validateBase64Filenames(messages []core.Message, provider string) error {
+	for _, message := range messages {
+		for _, part := range message.Content {
+			if part.Type != core.PartFile || part.Base64 == "" {
+				continue
+			}
+
+			if part.Filename == "" {
+				return core.NewError(core.CategoryConfigInvalid, "base64 文件必须提供非空 filename", provider)
+			}
+		}
+	}
+
+	return nil
+}
+
+// buildFileDataURL 把 base64 文件转换为 data URL
+func buildFileDataURL(part core.ContentPart) string {
 	return "data:" + part.MimeType + ";base64," + part.Base64
 }

@@ -35,6 +35,9 @@ const chatReasoningKey = "reasoning_effort"
 // chatReasoningContentKey 兼容端点（如 DeepSeek）在消息与增量上返回思考文本的字段，SDK 没有对应类型字段
 const chatReasoningContentKey = "reasoning_content"
 
+// chatFileMimeType Chat Completions 文件输入唯一支持的类型
+const chatFileMimeType = "application/pdf"
+
 // buildChatParams 把统一请求映射为 Chat Completions 参数，system 消息保留为 system 角色
 func buildChatParams(request *core.ModelRequest, model string, isStream bool) sdk.ChatCompletionNewParams {
 	params := sdk.ChatCompletionNewParams{
@@ -113,6 +116,11 @@ func buildChatMessages(message core.Message) []sdk.ChatCompletionMessageParamUni
 						ImageURL: sdk.ChatCompletionContentPartImageImageURLParam{URL: buildImageURL(part)},
 					},
 				})
+				continue
+			}
+
+			if part.Type == core.PartFile {
+				parts = append(parts, sdk.ChatCompletionContentPartUnionParam{OfFile: buildChatFilePart(part)})
 			}
 		}
 
@@ -169,6 +177,41 @@ func buildChatMessages(message core.Message) []sdk.ChatCompletionMessageParamUni
 
 		return messages
 	}
+}
+
+// buildChatFilePart 映射 file 内容片段，filename 只在 base64 来源时发送；url 来源与空 filename 已在预检中拦截
+func buildChatFilePart(part core.ContentPart) *sdk.ChatCompletionContentPartFileParam {
+	file := sdk.ChatCompletionContentPartFileFileParam{}
+
+	if part.Base64 != "" {
+		file.FileData = sdk.String(buildFileDataURL(part))
+		file.Filename = sdk.String(part.Filename)
+	} else {
+		file.FileID = sdk.String(part.FileID)
+	}
+
+	return &sdk.ChatCompletionContentPartFileParam{File: file}
+}
+
+// validateChatFileParts Chat Completions 不支持 url 来源，文件类型只接受 application/pdf
+func validateChatFileParts(messages []core.Message, provider string) error {
+	for _, message := range messages {
+		for _, part := range message.Content {
+			if part.Type != core.PartFile {
+				continue
+			}
+
+			if part.URL != "" {
+				return core.NewUnsupportedFileError("Chat Completions 不支持 url 来源", provider)
+			}
+
+			if part.MimeType != chatFileMimeType {
+				return core.NewUnsupportedFileError("Chat Completions 只接受 "+chatFileMimeType+"，实际为 "+part.MimeType, provider)
+			}
+		}
+	}
+
+	return nil
 }
 
 // buildChatToolChoice 映射工具选择策略

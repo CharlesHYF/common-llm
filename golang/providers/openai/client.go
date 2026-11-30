@@ -30,6 +30,7 @@ var capabilityFeatures = []string{
 	core.FeatureStructuredOutput,
 	core.FeatureVision,
 	core.FeatureReasoning,
+	core.FeatureFileInput,
 }
 
 // Options 创建适配器所需参数。
@@ -181,6 +182,16 @@ func (c *Client) prepare(request *core.ModelRequest) (*preparedRequest, error) {
 	}
 
 	if err := c.validateReasoningSupport(request.Reasoning); err != nil {
+		return nil, err
+	}
+
+	if c.config.API == config.OpenAIAPIChatCompletions {
+		if err := validateChatFileParts(request.Messages, c.config.Name); err != nil {
+			return nil, err
+		}
+	}
+
+	if err := validateBase64Filenames(request.Messages, c.config.Name); err != nil {
 		return nil, err
 	}
 

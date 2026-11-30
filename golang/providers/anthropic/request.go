@@ -13,6 +13,12 @@ import (
 	"github.com/CharlesHYF/common-llm/golang/core"
 )
 
+// pdfMimeType Anthropic 三种文件来源都接受的类型
+const pdfMimeType = "application/pdf"
+
+// plainTextMimeType Anthropic 只在 fileId 来源时接受的纯文本类型
+const plainTextMimeType = "text/plain"
+
 // buildParams system 消息映射为 system，tool 消息映射为 user 消息中的 tool_result 块
 func buildParams(request *core.ModelRequest, model string, maxTokens int64) (sdk.MessageNewParams, error) {
 	params := sdk.MessageNewParams{
@@ -99,13 +105,18 @@ func applyReasoning(params *sdk.MessageNewParams, reasoning *core.Reasoning) {
 	}
 }
 
-// buildUserBlocks 映射文本与图片块
+// buildUserBlocks 映射文本、图片与文档块
 func buildUserBlocks(parts []core.ContentPart) []sdk.ContentBlockParamUnion {
 	blocks := []sdk.ContentBlockParamUnion{}
 
 	for _, part := range parts {
 		if part.Type == core.PartText {
 			blocks = append(blocks, sdk.ContentBlockParamUnion{OfText: &sdk.TextBlockParam{Text: part.Text}})
+			continue
+		}
+
+		if part.Type == core.PartFile {
+			blocks = append(blocks, sdk.ContentBlockParamUnion{OfDocument: buildDocumentBlock(part)})
 			continue
 		}
 
@@ -127,6 +138,40 @@ func buildUserBlocks(parts []core.ContentPart) []sdk.ContentBlockParamUnion {
 	}
 
 	return blocks
+}
+
+// buildDocumentBlock 映射 document 块，filename 不映射为 title；mimeType 已在预检中校验
+func buildDocumentBlock(part core.ContentPart) *sdk.DocumentBlockParam {
+	source := sdk.DocumentBlockParamSourceUnion{}
+
+	if part.Base64 != "" {
+		source.OfBase64 = &sdk.Base64PDFSourceParam{Data: part.Base64}
+	} else if part.URL != "" {
+		source.OfURL = &sdk.URLPDFSourceParam{URL: part.URL}
+	} else {
+		source.OfFile = &sdk.FileDocumentSourceParam{FileID: part.FileID}
+	}
+
+	return &sdk.DocumentBlockParam{Source: source}
+}
+
+// validateFileParts base64 与 url 来源只接受 application/pdf，fileId 来源另接受 text/plain
+func validateFileParts(messages []core.Message, provider string) error {
+	for _, message := range messages {
+		for _, part := range message.Content {
+			if part.Type != core.PartFile || part.MimeType == pdfMimeType {
+				continue
+			}
+
+			if part.FileID != "" && part.MimeType == plainTextMimeType {
+				continue
+			}
+
+			return core.NewUnsupportedFileError("Anthropic 不支持该来源的 "+part.MimeType, provider)
+		}
+	}
+
+	return nil
 }
 
 // buildAssistantBlocks 按片段顺序映射 assistant 文本、思考块与历史工具调用，工具参数解析为对象

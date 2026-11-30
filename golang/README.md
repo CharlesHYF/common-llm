@@ -13,7 +13,7 @@ common-llm for Go 把三家模型 API 与两个 Coding Agent 封装成统一的 
 它不是 HTTP 网关，不做自动模型路由、成本优化、Agent 编排或 RAG，也不绕过厂商的登录、沙箱与审批。
 
 ## 特性
-- 模型 API：OpenAI（Responses API 与 Chat Completions）、Anthropic（Messages API）、Gemini（generateContent），支持非流式、流式、工具调用、结构化输出、图片输入、思考参数（reasoning）与厂商原生参数透传。
+- 模型 API：OpenAI（Responses API 与 Chat Completions）、Anthropic（Messages API）、Gemini（generateContent），支持非流式、流式、工具调用、结构化输出、图片输入、文件输入、思考参数（reasoning）与厂商原生参数透传。
 - 图片生成：OpenAI（Images API 与 Responses API `image_generation` 工具两条路径，可配置）与 Gemini（`generateContent` 原生出图），支持文生图、图生图、蒙版、流式部分图片与多张生成。
 - Coding Agent：Claude Code（`claude -p` stream-json）与 Codex（`codex app-server` JSON-RPC），支持 run、流式事件、resume、interrupt，Codex 支持审批处理器。
 - 配置：YAML / JSON 文件、`${ENV}` 引用、运行时覆盖、可注入的 `ConfigProvider`（例如数据库），按字段合并，`Reload` 失败时保留旧配置。
@@ -246,6 +246,35 @@ if err != nil {
 
 fmt.Println(response.Text)
 ```
+
+### 文件输入
+文件片段只能放在 user 消息中，`MimeType` 必填，`Base64`（不带 `data:` 前缀的标准 base64）、`URL`、`FileID` 三选一，违反时报 `CONFIG_INVALID`。本库不上传文件、不下载 URL、不转换格式；`FileID` 由调用方经 `NativeClient()` 上传后传入，Gemini 传 Files API 返回的 `File.URI`。四个 Provider 均声明 `core.FeatureFileInput`：
+```go
+response, err := client.Generate(ctx, &core.ModelRequest{
+	Provider: "openai",
+	Messages: []core.Message{{
+		Role: core.RoleUser,
+		Content: []core.ContentPart{
+			core.FileBase64Part("JVBERi0xLjQK...", "application/pdf", "weather-report.pdf"),
+			core.TextPart("总结这份文件"),
+		},
+	}},
+})
+if err != nil {
+	return err
+}
+
+fmt.Println(response.Text)
+```
+
+| Provider | `Base64` | `URL` | `FileID` | `Filename` |
+|---|---|---|---|---|
+| OpenAI Responses | `input_file.file_data`（data URL） | `input_file.file_url` | `input_file.file_id` | 只在 `Base64` 时发送且必须非空 |
+| OpenAI Chat Completions | `file.file_data`（data URL），只接受 `application/pdf` | 不支持 | `file.file_id`，只接受 `application/pdf` | 只在 `Base64` 时发送且必须非空 |
+| Anthropic | `document` 块 base64 来源，只接受 `application/pdf` | `document` 块 url 来源，只接受 `application/pdf` | `document` 块 file 来源，接受 `application/pdf` 与 `text/plain`，不发送 beta 头 | 不发送 |
+| Gemini | `inlineData`，`MimeType` 不拦截 | `fileData.fileUri`，`MimeType` 不拦截 | `fileData.fileUri`，`MimeType` 不拦截 | 不发送 |
+
+"不支持" 或不在白名单内的 `MimeType` 报 `SDK_UNSUPPORTED_FEATURE`；OpenAI Responses 与 Gemini 不在本地拦截 `MimeType`，由厂商返回错误。OpenAI（Responses 与 Chat Completions）的 `Base64` 来源必须传入非空 `Filename`，否则在发出请求前报 `CONFIG_INVALID`（流式以 `error` 事件结束），因为厂商对不带 `filename` 的 `file_data` 返回 400。
 
 ### 思考参数（reasoning）
 `ModelRequest.Reasoning` 统一设置思考强度、思考预算与是否返回思考内容；`Effort` 与 `BudgetTokens` 互斥，`Effort` 为 `none` 时 `IncludeContent` 不能为 true，`BudgetTokens` 不能小于 0，违反时报 `CONFIG_INVALID`。`Reasoning` 为空或只含 `IncludeContent: false` 时视为未设置，不发送任何思考参数：
@@ -767,6 +796,7 @@ if errors.As(err, &commonErr) {
 - Anthropic 已弃用 temperature（anthropic-sdk-go v2.9.0 的 `MessageNewParams` 已移除该字段）：请求 `Temperature` 非空时报 `SDK_UNSUPPORTED_FEATURE`，确需传递时写入 `ProviderOptions`（例如 `{"temperature": 0.2}`）。
 - Gemini Go SDK 的用量字段是带 `omitempty` 的整数，无法区分 0 与缺失：`cachedInputTokens`、`reasoningTokens` 为 0 时返回 `nil`。
 - openai-go 的 Chat Completions 类型没有 `reasoning_content` 字段：响应与流式增量从 SDK 的 `ExtraFields` 读取，回传时经 `SetExtraFields` 写入 assistant 消息；官方 OpenAI 端点不返回该字段，只有 DeepSeek 等兼容端点返回。
+- 文件片段的来源用空字符串表示缺省：`Base64`、`URL`、`FileID` 中为空字符串的字段视为未提供，因此 "选中的来源为空字符串" 与 "未提供来源" 都报 `CONFIG_INVALID`。Gemini Go SDK 的 `inlineData.data` 为 bytes，`Base64` 先解码再由 SDK 编码，不是合法 base64 时报 `CONFIG_INVALID`。
 - genai 的 `Part.Text` 带 `omitempty`：回传只携带签名的 Gemini 片段时，经 `HTTPOptions.ExtrasRequestProvider` 在请求体中补上 `"text": ""`。
 - Gemini 没有请求 ID，`RequestID` 为 `nil`；`IncludeRawResponse` 返回的是 SDK 响应结构重新序列化的 JSON，不是原始响应体。
 - Gemini 图片生成不支持蒙版、部分图片、`Size`、`Quality`、`OutputFormat`、`OutputCompression`、`Background` 与 URL 输入图片，也不支持原生多张（库内循环）；只提供 `AspectRatio` 与 `ImageSize`。OpenAI 两条路径不支持 `AspectRatio` 与 `ImageSize`；Images 路径不支持 URL 输入图片。

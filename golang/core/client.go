@@ -1,6 +1,6 @@
 // ModelClient 与 AgentClient 接口、能力结构与 ID 生成器
 // 创建日期：2026-11-16
-// 修改日期：2026-11-16
+// 修改日期：2026-11-30
 
 package core
 
@@ -22,6 +22,7 @@ const (
 	FeatureStructuredOutput = "structured_output"
 	FeatureVision           = "vision"
 	FeatureReasoning        = "reasoning"
+	FeatureFileInput        = "file_input"
 )
 
 // Agent 能力名称
