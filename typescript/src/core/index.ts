@@ -20,7 +20,7 @@ export {
 } from "./image-support.js";
 export { redactObject, redactText, REDACTED_VALUE } from "./redaction.js";
 
-export type { AgentClient, ImageClient, ModelClient } from "./clients.js";
+export type { AgentClient, EmbeddingClient, ImageClient, ModelClient } from "./clients.js";
 export type { ErrorCategory, ErrorInfo, ErrorOptions } from "./errors.js";
 export type {
 	AgentCapability,
@@ -40,6 +40,11 @@ export type {
 	ApprovalRequest,
 	CallOptions,
 	ContentPart,
+	Embedding,
+	EmbeddingRequest,
+	EmbeddingResponse,
+	EmbeddingTaskType,
+	EmbeddingUsage,
 	FileChange,
 	FileChangeKind,
 	FilePart,

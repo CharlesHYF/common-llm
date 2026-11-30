@@ -1,7 +1,7 @@
 /**
  * common-llm 的包入口，导出 Facade、契约类型、配置、Provider 与 Agent 客户端
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-11-30
  */
 
 export { ClaudeCodeAgentClient, MIN_CLAUDE_CODE_VERSION } from "./agents/claude-code/index.js";
@@ -42,12 +42,12 @@ export {
 	UUID_ID_GENERATOR,
 } from "./observability/index.js";
 export { AnthropicModelClient } from "./providers/anthropic/index.js";
-export { GeminiImageClient, GeminiModelClient } from "./providers/gemini/index.js";
-export { OpenAiImageClient, OpenAiModelClient } from "./providers/openai/index.js";
+export { GeminiEmbeddingClient, GeminiImageClient, GeminiModelClient } from "./providers/gemini/index.js";
+export { OpenAiEmbeddingClient, OpenAiImageClient, OpenAiModelClient } from "./providers/openai/index.js";
 export { VERSION } from "./version.js";
 
 export type { CommonLlmOptions } from "./common-llm.js";
 export type * from "./config/index.js";
 export type * from "./core/index.js";
 export type * from "./observability/index.js";
-export type { AgentClientOptions, ImageClient, ProviderClientOptions } from "./core/clients.js";
+export type { AgentClientOptions, EmbeddingClient, ImageClient, ProviderClientOptions } from "./core/clients.js";

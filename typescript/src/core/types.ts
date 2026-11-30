@@ -356,6 +356,7 @@ export type ProviderFeature =
 	| "vision"
 	| "reasoning"
 	| "file_input"
+	| "embeddings"
 	| "image_generation"
 	| "image_edit"
 	| "image_mask"
@@ -477,6 +478,37 @@ export type ImageEvent =
 	| ImageUsageEvent
 	| ImageCompletedEvent
 	| ImageErrorEvent;
+
+export type EmbeddingTaskType = "retrieval_query" | "retrieval_document" | "semantic_similarity" | "classification" | "clustering";
+
+export interface EmbeddingRequest {
+	provider: string;
+	model?: string | null;
+	inputs: string[];
+	dimensions?: number | null;
+	taskType?: EmbeddingTaskType | null;
+	providerOptions?: Record<string, unknown> | null;
+	timeoutSeconds?: number | null;
+	traceId?: string | null;
+}
+
+export interface Embedding {
+	index: number;
+	vector: number[];
+}
+
+export interface EmbeddingUsage {
+	inputTokens: number | null;
+}
+
+export interface EmbeddingResponse {
+	provider: string;
+	model: string;
+	embeddings: Embedding[];
+	usage: EmbeddingUsage;
+	traceId: string;
+	requestId: string | null;
+}
 
 export interface CallOptions {
 	signal?: AbortSignal;

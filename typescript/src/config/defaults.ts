@@ -1,7 +1,7 @@
 /**
  * 定义配置字段默认值并把合并后的输入补全为完整配置
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-11-30
  */
 
 import type { LogLevel } from "../observability/logger.js";
@@ -101,6 +101,10 @@ function applyProviderDefaults(instanceName: string, input: ProviderConfigInput,
 
 	if (input.default_image_model !== undefined && input.default_image_model !== "") {
 		provider.default_image_model = input.default_image_model;
+	}
+
+	if (input.default_embedding_model !== undefined && input.default_embedding_model !== "") {
+		provider.default_embedding_model = input.default_embedding_model;
 	}
 
 	return provider;

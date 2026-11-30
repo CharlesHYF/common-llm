@@ -1,7 +1,7 @@
 /**
  * CommonLlm Facade：按配置装配 Provider 与 Agent 客户端并路由调用
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-11-30
  */
 
 import { ClaudeCodeAgentClient } from "./agents/claude-code/claude-code-client.js";
@@ -12,17 +12,21 @@ import { createLeveledLogger, SILENT_LOGGER } from "./observability/logger.js";
 import { UUID_ID_GENERATOR } from "./observability/ids.js";
 import { AnthropicModelClient } from "./providers/anthropic/anthropic-client.js";
 import { GeminiModelClient } from "./providers/gemini/gemini-client.js";
+import { GeminiEmbeddingClient } from "./providers/gemini/gemini-embedding-client.js";
 import { GeminiImageClient } from "./providers/gemini/gemini-image-client.js";
 import { OpenAiModelClient } from "./providers/openai/openai-client.js";
+import { OpenAiEmbeddingClient } from "./providers/openai/openai-embedding-client.js";
 import { OpenAiImageClient } from "./providers/openai/openai-image-client.js";
 
 import type { ConfigProvider } from "./config/config-provider.js";
 import type { CommonLlmConfig, CommonLlmConfigInput } from "./config/types.js";
-import type { AgentClient, ImageClient, ModelClient } from "./core/clients.js";
+import type { AgentClient, EmbeddingClient, ImageClient, ModelClient } from "./core/clients.js";
 import type {
 	AgentCapability,
 	AgentName,
 	CallOptions,
+	EmbeddingRequest,
+	EmbeddingResponse,
 	ImageEvent,
 	ImageRequest,
 	ImageResponse,
@@ -51,6 +55,7 @@ interface ClientGeneration {
 	config: CommonLlmConfig;
 	models: Map<string, ModelClient>;
 	images: Map<string, ImageClient>;
+	embeddings: Map<string, EmbeddingClient>;
 	agents: Map<AgentName, AgentClient>;
 	activeCalls: number;
 	isRetired: boolean;
@@ -139,6 +144,22 @@ export class CommonLlm {
 		return this.findImage(this.generation, provider);
 	}
 
+	async embed(request: EmbeddingRequest, options?: CallOptions): Promise<EmbeddingResponse> {
+		const generation = this.generation;
+		const client = this.findEmbedding(generation, request.provider);
+		generation.activeCalls += 1;
+
+		try {
+			return await client.embed(request, options);
+		} finally {
+			this.finishCall(generation);
+		}
+	}
+
+	embedding(provider: string): EmbeddingClient {
+		return this.findEmbedding(this.generation, provider);
+	}
+
 	model(provider: string): ModelClient {
 		return this.findModel(this.generation, provider);
 	}
@@ -162,6 +183,11 @@ export class CommonLlm {
 			const features = [
 				...client.capability().features,
 			];
+
+			if (this.generation.embeddings.has(name)) {
+				features.push("embeddings");
+			}
+
 			const imageClient = this.generation.images.get(name);
 
 			for (const feature of imageClient?.capability().features ?? []) {
@@ -223,6 +249,7 @@ export class CommonLlm {
 		const idGenerator = this.options.idGenerator ?? UUID_ID_GENERATOR;
 		const models: Map<string, ModelClient> = new Map();
 		const images: Map<string, ImageClient> = new Map();
+		const embeddings: Map<string, EmbeddingClient> = new Map();
 		const agents: Map<AgentName, AgentClient> = new Map();
 
 		for (const [name, providerConfig] of Object.entries(config.providers)) {
@@ -237,17 +264,19 @@ export class CommonLlm {
 				idGenerator,
 			};
 
-			// 图片客户端复用同一实例的 SDK 客户端，Anthropic 没有图片生成能力
+			// 图片与 embedding 客户端复用同一实例的 SDK 客户端，Anthropic 没有这两项能力
 			if (providerConfig.type === "openai") {
 				const modelClient = new OpenAiModelClient(clientOptions);
 				models.set(name, modelClient);
 				images.set(name, new OpenAiImageClient(clientOptions, modelClient.nativeClient()));
+				embeddings.set(name, new OpenAiEmbeddingClient(clientOptions, modelClient.nativeClient()));
 			} else if (providerConfig.type === "anthropic") {
 				models.set(name, new AnthropicModelClient(clientOptions));
 			} else {
 				const modelClient = new GeminiModelClient(clientOptions);
 				models.set(name, modelClient);
 				images.set(name, new GeminiImageClient(clientOptions, modelClient.nativeClient()));
+				embeddings.set(name, new GeminiEmbeddingClient(clientOptions, modelClient.nativeClient()));
 			}
 		}
 
@@ -273,6 +302,7 @@ export class CommonLlm {
 			config,
 			models,
 			images,
+			embeddings,
 			agents,
 			activeCalls: 0,
 			isRetired: false,
@@ -312,6 +342,27 @@ export class CommonLlm {
 		});
 	}
 
+	/**
+	 * 未启用的实例报 CONFIG_INVALID，已启用但厂商不支持 embeddings 时报 SDK_UNSUPPORTED_FEATURE
+	 */
+	private findEmbedding(generation: ClientGeneration, provider: string): EmbeddingClient {
+		const client = generation.embeddings.get(provider);
+
+		if (client) {
+			return client;
+		}
+
+		if (generation.models.has(provider)) {
+			throw createError("SDK_UNSUPPORTED_FEATURE", `Provider ${provider} 不支持 embeddings`, {
+				provider,
+			});
+		}
+
+		throw createError("CONFIG_INVALID", `Provider ${provider} 未启用或未配置`, {
+			provider,
+		});
+	}
+
 	private finishCall(generation: ClientGeneration): void {
 		generation.activeCalls -= 1;
 
@@ -328,6 +379,10 @@ export class CommonLlm {
 		}
 
 		for (const client of generation.images.values()) {
+			closing.push(client.close());
+		}
+
+		for (const client of generation.embeddings.values()) {
 			closing.push(client.close());
 		}
 

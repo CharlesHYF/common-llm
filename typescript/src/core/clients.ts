@@ -1,7 +1,7 @@
 /**
  * 定义 ModelClient 与 AgentClient 的公共接口
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-11-30
  */
 
 import type { AgentConfig, ProviderConfig } from "../config/types.js";
@@ -15,6 +15,8 @@ import type {
 	AgentResult,
 	AgentRunOptions,
 	CallOptions,
+	EmbeddingRequest,
+	EmbeddingResponse,
 	ImageEvent,
 	ImageRequest,
 	ImageResponse,
@@ -54,6 +56,14 @@ export interface ImageClient {
 	stream(request: ImageRequest, options?: CallOptions): AsyncIterable<ImageEvent>;
 	supports(feature: string): boolean;
 	capability(): ProviderCapability;
+	nativeClient(): unknown;
+	close(): Promise<void>;
+}
+
+export interface EmbeddingClient {
+	readonly provider: string;
+	embed(request: EmbeddingRequest, options?: CallOptions): Promise<EmbeddingResponse>;
+	supports(feature: string): boolean;
 	nativeClient(): unknown;
 	close(): Promise<void>;
 }

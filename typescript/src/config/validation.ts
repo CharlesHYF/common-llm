@@ -1,7 +1,7 @@
 /**
  * 校验配置来源的字段结构与取值，以及合并后配置的必填项与认证条件
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-11-30
  */
 
 import { createError } from "../core/errors.js";
@@ -113,6 +113,9 @@ const PROVIDER_RULES: Record<string, FieldRule> = {
 	},
 	image_timeout_seconds: {
 		kind: "positive_number",
+	},
+	default_embedding_model: {
+		kind: "string",
 	},
 };
 

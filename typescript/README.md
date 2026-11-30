@@ -13,6 +13,7 @@
 ## 特性
 - 模型 API：OpenAI Responses 与 Chat Completions、Anthropic Messages、Gemini generateContent；支持非流式与流式、工具调用、结构化输出、图片输入、文件输入、思考（reasoning）参数与思考内容回传。
 - 图片生成：OpenAI（Images API 或 Responses `image_generation` 工具，可配置）与 Gemini（generateContent 原生出图）；支持文生图、图生图、蒙版、流式部分图片与多张生成。
+- Embeddings：OpenAI（`embeddings.create`）与 Gemini（`embedContent`）的文本向量化，支持批量输入、输出维度与 Gemini 任务类型。
 - Coding Agent：Claude Code（`@anthropic-ai/claude-agent-sdk`）与 Codex（`@openai/codex-sdk`）；支持 run、流式事件、会话恢复、中断、审批回调（Claude Code）。
 - 配置：YAML / JSON 文件、`${ENV}` 引用、注入 `ConfigProvider`、运行时覆盖，按字段合并；`reload()` 失败时保留旧配置。
 - 错误分类：19 个统一分类，携带 `retriable`、`statusCode`、`vendorCode`、`requestId`。
@@ -628,6 +629,58 @@ await llm.close();
 
 需要契约 JSON（图片字节为 base64）时使用 `serializeImageResponse(response)` 与 `serializeImageEvent(event)`。
 
+### Embeddings
+文本向量化走独立的 `embed()`，也可以用 `llm.embedding(provider)` 取得 `EmbeddingClient`。`type: openai`（不区分 `api`）的实例调用 `embeddings.create`，`type: gemini` 的实例调用 `embedContent`（发往 `batchEmbedContents`）；Anthropic 没有 embedding 能力，调用时报 `SDK_UNSUPPORTED_FEATURE`。模型名来自请求的 `model` 或配置的 `default_embedding_model`，两者都没有报 `CONFIG_INVALID`；超时沿用实例的 `timeout_seconds`：
+
+```yaml
+providers:
+  openai:
+    enabled: true
+    api_key: ${OPENAI_API_KEY}
+    default_embedding_model: ${OPENAI_EMBEDDING_MODEL}
+  gemini:
+    enabled: true
+    api_key: ${GEMINI_API_KEY}
+    default_embedding_model: ${GEMINI_EMBEDDING_MODEL}
+```
+
+```ts
+import { CommonLlm } from "@charleshyf/common-llm";
+
+const llm = await CommonLlm.create();
+
+const response = await llm.embed({
+	provider: "gemini",
+	inputs: [
+		"上海今天天气如何",
+
+		"北京明天会下雨吗",
+	],
+	dimensions: 256,
+	taskType: "retrieval_query",
+});
+
+for (const embedding of response.embeddings) {
+	console.log(embedding.index, embedding.vector.length);
+}
+
+console.log(response.usage.inputTokens);
+await llm.close();
+```
+
+`embeddings` 按 `inputs` 顺序排列，`index` 等于对应输入的下标。`inputs` 为空、含空字符串或 `null`、`dimensions` 小于 1 时报 `CONFIG_INVALID`，不发出请求；只含空白的字符串原样发送。厂商自身的上限（如 OpenAI 单次最多 2048 条）不在本地校验，也不自动分批。厂商返回的向量数量或下标与输入不符时报 `PROVIDER_ERROR`（不可重试）。
+
+| 参数 | OpenAI | Gemini |
+|---|---|---|
+| `inputs` | `input`，单条也以数组发送 | 每条输入对应一个 `requests[]` 项 |
+| `dimensions` | `dimensions` | 每个 `requests[]` 项的 `outputDimensionality` |
+| `taskType` | 不支持，报 `SDK_UNSUPPORTED_FEATURE` | 转大写写入每个 `requests[]` 项的 `taskType` |
+| `providerOptions` | 请求体额外字段，与 `model`、`input`、`dimensions`、`encoding_format` 重名报 `CONFIG_INVALID` | `httpOptions.extraBody`，与 `requests` 重名报 `CONFIG_INVALID` |
+| `usage.inputTokens` | `usage.prompt_tokens` | 固定为 `null` |
+| `requestId` | 响应头 `x-request-id` | 固定为 `null` |
+
+OpenAI 请求始终显式发送 `encoding_format: "float"`；`taskType` 可选 `retrieval_query`、`retrieval_document`、`semantic_similarity`、`classification`、`clustering`。`embed()` 失败时与 `generate()` 一样抛出 `CommonLlmError`，没有流式接口；`supports("embeddings")` 在 OpenAI 与 Gemini 的 `EmbeddingClient` 上为 `true`，`listProviders()` 对这两类实例列出 `embeddings`。
+
 ### 厂商原生参数
 未统一的厂商参数用请求级 `providerOptions` 或配置级 `native_options` 透传，两者合并且请求级优先。OpenAI 与 Anthropic 作为请求体的额外字段发送，Gemini 经 `httpOptions.extraBody` 合并进请求体。与本库已映射的字段（如 `model`、`messages`、`tools`）重名时报 `CONFIG_INVALID`，不会静默覆盖。请求设置了 `reasoning` 时，对应的厂商参数（OpenAI Responses 的 `reasoning`、Chat Completions 的 `reasoning_effort`、Anthropic 的 `thinking`）也算已映射字段；未设置时可经 `providerOptions` 自由传入。Anthropic 的 `output_config` 按子键合并：本库写入的 `effort`（来自 `reasoning.effort`）与 `format`（来自 `responseFormat`）与 `providerOptions.output_config` 中的同名子键冲突时报 `CONFIG_INVALID`，其余子键原样合并。
 
@@ -922,11 +975,12 @@ await llm.close();
 | `base_url` | SDK 默认值 | 兼容端点或代理地址 |
 | `default_model` | 无 | 请求未指定 `model` 时使用 |
 | `timeout_seconds` / `max_retries` | 继承 `common` | 实例级覆盖 |
-| `native_options` | `{}` | 每次模型请求附加的原生参数（不用于图片生成） |
+| `native_options` | `{}` | 每次模型请求附加的原生参数（不用于图片生成与 embeddings） |
 | `default_image_model` | 无 | 图片模型，请求未指定 `model` 时使用 |
 | `image_api` | `images` | 仅 `type: openai`：`images` / `responses` |
 | `image_concurrency` | `1` | Responses 路径与 Gemini 库内循环生成多张时的并发数 |
 | `image_timeout_seconds` | 继承 `timeout_seconds` | 单次图片生成请求超时 |
+| `default_embedding_model` | 无 | embedding 模型，请求未指定 `model` 时使用；仅 `type: openai` / `gemini` 生效 |
 
 `agents.claude_code` 与 `agents.codex` 常用字段：
 
@@ -1026,9 +1080,9 @@ await llm.close();
 | 依赖 | 版本 | 用途 |
 |---|---|---|
 | Node.js | 22 及以上 | 运行时 |
-| `openai` | 7.57.0 | OpenAI Responses 与 Chat Completions |
+| `openai` | 7.57.0 | OpenAI Responses、Chat Completions 与 Embeddings |
 | `@anthropic-ai/sdk` | 1.8.0 | Anthropic Messages |
-| `@google/genai` | 3.3.0 | Gemini generateContent |
+| `@google/genai` | 3.3.0 | Gemini generateContent 与 embedContent |
 | `@anthropic-ai/claude-agent-sdk` | 0.3.325 | Claude Code |
 | `@openai/codex-sdk` | 0.169.0 | Codex（内部执行 `codex exec --experimental-json`） |
 | `zod` | 4.6.7 | Claude Agent SDK 的 peer 依赖 |
@@ -1053,7 +1107,8 @@ await llm.close();
 - `executable_path` 默认在 `PATH` 中查找 `claude`，不使用 Agent SDK 自带的 CLI 二进制。
 - 两个 Agent SDK 只提供 ESM，CJS 入口通过动态 `import()` 加载它们。
 - Gemini 图片生成不支持蒙版、部分图片、URL 输入与 `size` / `quality` / `outputFormat` / `outputCompression` / `background`，只支持 `aspectRatio` 与 `imageSize`；也不支持 Imagen（`generateImages` 只在 Vertex AI 可用）。OpenAI `createVariation` 不支持。
-- 图片生成只透传请求级 `providerOptions`，不附加配置中的 `native_options`（后者面向模型调用，例如 Anthropic 的 `max_tokens`）。
+- 图片生成与 embeddings 只透传请求级 `providerOptions`，不附加配置中的 `native_options`（后者面向模型调用，例如 Anthropic 的 `max_tokens`）。
+- Embeddings 只支持 OpenAI 与 Gemini 官方接口，不针对 OpenAI 兼容端点做适配；Gemini 响应中的 `usageMetadata` 不映射，`usage.inputTokens` 固定为 `null`（与 Go SDK 保持一致）。
 - 库内循环（Responses 路径与 Gemini 的 `n > 1`）的流式输出按图片顺序发事件，后面的调用即使先完成，也要等前面的图片输出完才发出；循环时 `rawResponse` 为每次响应组成的数组，流式时不提供 `rawResponse`。
 
 ## 示例

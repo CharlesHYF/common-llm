@@ -1,7 +1,7 @@
 /**
  * 定义配置文件结构、合并输入与解析后的完整配置类型
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-11-30
  */
 
 import type { SandboxMode } from "../core/types.js";
@@ -36,6 +36,7 @@ export interface ProviderConfig {
 	image_api: OpenAiImageApi;
 	image_concurrency: number;
 	image_timeout_seconds: number;
+	default_embedding_model?: string;
 }
 
 export interface AgentConfig {
