@@ -178,6 +178,20 @@ function buildChatMessages(messages: readonly Message[], provider: string): Json
 			continue;
 		}
 
+		// system 消息只接受文本，content 统一为拼接后的字符串，没有非空文本时不发送
+		if (message.role === "system") {
+			const systemText = joinTextParts(message.content);
+
+			if (systemText !== "") {
+				chatMessages.push({
+					role: "system",
+					content: systemText,
+				});
+			}
+
+			continue;
+		}
+
 		chatMessages.push({
 			role: message.role,
 			content: buildChatContent(message, provider),
@@ -187,19 +201,26 @@ function buildChatMessages(messages: readonly Message[], provider: string): Json
 	return chatMessages;
 }
 
+/**
+ * 按顺序拼接全部 text 片段，片段之间不插入分隔符
+ */
+function joinTextParts(parts: Message["content"]): string {
+	const texts: string[] = [];
+
+	for (const part of parts) {
+		if (part.type === "text") {
+			texts.push(part.text);
+		}
+	}
+
+	return texts.join("");
+}
+
 function buildChatContent(message: Message, provider: string): string | JsonRecord[] {
 	const hasMediaPart = message.content.some((part) => part.type === "image" || part.type === "file");
 
 	if (!hasMediaPart) {
-		const texts: string[] = [];
-
-		for (const part of message.content) {
-			if (part.type === "text") {
-				texts.push(part.text);
-			}
-		}
-
-		return texts.join("");
+		return joinTextParts(message.content);
 	}
 
 	const content: JsonRecord[] = [];

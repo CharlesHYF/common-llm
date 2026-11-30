@@ -194,6 +194,13 @@ function validateMessage(message: Message, provider: string): void {
 	for (const part of message.content) {
 		validatePartCacheControl(part, provider);
 
+		// 空文本的 system 片段会被跳过，不能承载缓存断点
+		if (message.role === "system" && part.type === "text" && part.text === "" && isCacheControlSet(part)) {
+			throw createError("CONFIG_INVALID", "空文本的 system 片段不能设置 cacheControl", {
+				provider,
+			});
+		}
+
 		if (part.type === "tool_call" && message.role !== "assistant") {
 			throw createError("CONFIG_INVALID", "tool_call 只能出现在 assistant 消息中", {
 				provider,
@@ -433,7 +440,7 @@ export function resolveTimeoutMilliseconds(request: ModelRequest, timeoutSeconds
 }
 
 /**
- * 拼接全部 system 消息的文本，多条之间用空行分隔
+ * 按顺序拼接全部非空 system text 片段，片段之间用空行分隔
  */
 export function collectSystemText(messages: readonly Message[]): string | null {
 	const systemTexts: string[] = [];
@@ -444,7 +451,7 @@ export function collectSystemText(messages: readonly Message[]): string | null {
 		}
 
 		for (const part of message.content) {
-			if (part.type === "text") {
+			if (part.type === "text" && part.text !== "") {
 				systemTexts.push(part.text);
 			}
 		}

@@ -99,7 +99,7 @@ node quickstart.ts
 
 ## 使用说明
 ### 文本生成
-`generate()` 返回 `ModelResponse`。`system` 消息会分别映射为 OpenAI `instructions`、Anthropic `system`、Gemini `systemInstruction`；`model` 缺省时取配置的 `default_model`。
+`generate()` 返回 `ModelResponse`。`system` 消息会分别映射为 OpenAI `instructions`、Anthropic `system`、Gemini `systemInstruction`，多个 system text 片段在 Anthropic `system` 中按顺序各为一个 text 块（`system` 一律为数组），在 Gemini `systemInstruction` 中各为一个 part，在 OpenAI Responses 中以 `\n\n` 连接为 `instructions` 字符串；Chat Completions 中每条 system 消息保留为一条 system 角色消息，content 为该消息全部 text 片段直接拼接的字符串；空字符串的 system text 片段一律跳过，跳过后没有非空文本时不发送对应字段，空字符串片段带 `cacheControl` 报 `CONFIG_INVALID`；`model` 缺省时取配置的 `default_model`。
 
 ```ts
 import { CommonLlm } from "@charleshyf/common-llm";
@@ -553,7 +553,7 @@ await llm.close();
 ```
 
 - `type` 只允许 `ephemeral`，`ttl` 只允许 `5m` / `1h`，`tool_call`、`tool_result`、`reasoning` 片段上出现 `cacheControl` 时报 `CONFIG_INVALID`；`cacheControl` 缺省或为 `null` 表示不设断点。
-- Anthropic：断点映射为同一位置块（`text`、`image`、`document`、`tools[]`）的 `cache_control`，`ttl` 缺省时不发送，不发送 beta 头。任一 system text 片段带断点时，`system` 改为逐片段的 text 块数组（块之间不加分隔符），否则保持拼接后的字符串；system 中带断点的 image 片段报 `SDK_UNSUPPORTED_FEATURE`。
+- Anthropic：断点映射为同一位置块（`text`、`image`、`document`、`tools[]`）的 `cache_control`，`ttl` 缺省时不发送，不发送 beta 头。`system` 一律为逐片段的 text 块数组（块之间不加分隔符），带断点的片段对应块加 `cache_control`；system 中带断点的 image 片段报 `SDK_UNSUPPORTED_FEATURE`。
 - OpenAI（两种协议）与 Gemini 不支持显式断点，任一片段或工具带非 `null` 的 `cacheControl` 时报 `SDK_UNSUPPORTED_FEATURE`（流式以 `error` 事件结束），不发出请求。
 - 断点数量上限、`1h` 须位于 `5m` 之前、最小缓存长度等厂商规则不在本地校验；缓存命中经 `usage.cachedInputTokens` 返回。Anthropic 自动缓存（顶层 `cache_control`）可经 `providerOptions` 透传。
 

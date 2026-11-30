@@ -15,7 +15,6 @@ import {
 } from "../../core/json.js";
 import {
 	buildModelResponse,
-	collectSystemText,
 	hasReasoningSettings,
 	parseToolArguments,
 	resolveFileSource,
@@ -87,10 +86,12 @@ const GEMINI_CONTENT_FILTER_REASONS: ReadonlySet<string> = new Set([
  */
 export function buildGeminiRequest(request: ModelRequest, provider: string): GeminiRequestParts {
 	const config: JsonRecord = {};
-	const systemText = collectSystemText(request.messages);
+	const systemParts = buildSystemParts(request.messages);
 
-	if (systemText !== null) {
-		config.systemInstruction = systemText;
+	if (systemParts.length > 0) {
+		config.systemInstruction = {
+			parts: systemParts,
+		};
 	}
 
 	if (request.temperature !== undefined && request.temperature !== null) {
@@ -190,6 +191,29 @@ function buildFunctionCallingConfig(toolChoice: NonNullable<ModelRequest["toolCh
 	return {
 		mode: "AUTO",
 	};
+}
+
+/**
+ * 每个非空 system text 片段按顺序映射为 systemInstruction 的一个 part，非 text 片段与空文本跳过
+ */
+function buildSystemParts(messages: readonly Message[]): Part[] {
+	const systemParts: Part[] = [];
+
+	for (const message of messages) {
+		if (message.role !== "system") {
+			continue;
+		}
+
+		for (const part of message.content) {
+			if (part.type === "text" && part.text !== "") {
+				systemParts.push({
+					text: part.text,
+				});
+			}
+		}
+	}
+
+	return systemParts;
 }
 
 function buildGeminiContents(messages: readonly Message[], provider: string): JsonRecord[] {

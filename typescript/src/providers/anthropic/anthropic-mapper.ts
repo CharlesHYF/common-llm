@@ -16,7 +16,6 @@ import {
 } from "../../core/json.js";
 import {
 	buildModelResponse,
-	collectSystemText,
 	hasReasoningSettings,
 	isCacheControlSet,
 	parseToolArguments,
@@ -216,11 +215,10 @@ function mergeOutputConfig(body: JsonRecord, outputConfig: JsonRecord, provider:
 }
 
 /**
- * 组装顶层 system：任一 system text 片段带 cacheControl 时按片段逐个转为 text 块数组，否则保持拼接后的字符串
+ * 组装顶层 system：每个非空 system text 片段按顺序转为一个 text 块，没有非空 text 片段时返回 null
  */
-function buildAnthropicSystem(messages: readonly Message[], provider: string): string | TextBlockParam[] | null {
+function buildAnthropicSystem(messages: readonly Message[], provider: string): TextBlockParam[] | null {
 	const systemBlocks: TextBlockParam[] = [];
-	let hasBreakpoint = false;
 
 	for (const message of messages) {
 		if (message.role !== "system") {
@@ -235,7 +233,7 @@ function buildAnthropicSystem(messages: readonly Message[], provider: string): s
 				});
 			}
 
-			if (part.type !== "text") {
+			if (part.type !== "text" || part.text === "") {
 				continue;
 			}
 
@@ -246,18 +244,17 @@ function buildAnthropicSystem(messages: readonly Message[], provider: string): s
 
 			if (isCacheControlSet(part)) {
 				textBlock.cache_control = buildCacheControl(part.cacheControl);
-				hasBreakpoint = true;
 			}
 
 			systemBlocks.push(textBlock);
 		}
 	}
 
-	if (hasBreakpoint) {
-		return systemBlocks;
+	if (systemBlocks.length === 0) {
+		return null;
 	}
 
-	return collectSystemText(messages);
+	return systemBlocks;
 }
 
 /**
