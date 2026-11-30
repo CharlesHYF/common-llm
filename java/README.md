@@ -372,7 +372,7 @@ public class FileInput {
 校验规则：`file` 片段出现在 user 以外的消息、`mimeType` 为空、来源不是恰好一个或选中的来源为空字符串时，在 Provider 映射之前报 `CONFIG_INVALID`；Provider 不接受的来源或 `mimeType` 报 `SDK_UNSUPPORTED_FEATURE`，本库不在本地下载、解码或转换文件。OpenAI Responses 与 Gemini 不在本地拦截 `mimeType`，由厂商返回错误。
 
 ### Prompt caching
-在 text、image、file 片段或 `ToolDefinition` 上设置 `CacheControl` 表示缓存断点。只有 Anthropic 实例声明 `prompt_caching` 能力，可先用 `supports("prompt_caching")` 判断。
+在 text、image、file、tool_call、tool_result 片段或 `ToolDefinition` 上设置 `CacheControl` 表示缓存断点。只有 Anthropic 实例声明 `prompt_caching` 能力，可先用 `supports("prompt_caching")` 判断。
 ```java
 import io.github.charleshyf.commonllm.CommonLlm;
 import io.github.charleshyf.commonllm.core.CacheControl;
@@ -403,13 +403,13 @@ public class PromptCaching {
 
 | Provider | 处理 |
 | --- | --- |
-| Anthropic | 同位置的 `text` / `image` / `document` 块或 `tools[]` 中的工具定义加 `cache_control`；`ttl` 为 `null` 时不发送，由厂商按 `5m` 处理；不发送 beta 头 |
+| Anthropic | 同位置的 `text` / `image` / `document` / `tool_use` / `tool_result` 块或 `tools[]` 中的工具定义加 `cache_control`；`ttl` 为 `null` 时不发送，由厂商按 `5m` 处理；不发送 beta 头 |
 | OpenAI Responses / Chat Completions | 任一片段或工具定义带 `cacheControl` 时报 `SDK_UNSUPPORTED_FEATURE`（官方为自动前缀缓存） |
 | Gemini | 同 OpenAI，报 `SDK_UNSUPPORTED_FEATURE`（本库不管理 `cachedContent` 资源） |
 
 Anthropic system 消息：`system` 一律为 text 块数组，每个 system text 片段一个块，块之间不插入分隔符，带 `cacheControl` 的片段对应块加 `cache_control`。system 中带 `cacheControl` 的 image 片段报 `SDK_UNSUPPORTED_FEATURE`。
 
-校验规则：`type` 不是 `ephemeral`、`ttl` 不为 `null` 且不是 `5m` / `1h`、`cacheControl` 出现在 tool_call / tool_result / reasoning 片段上时，在 Provider 映射之前报 `CONFIG_INVALID`。断点数量上限（4 个）、TTL 顺序、空文本块与最小缓存长度属于厂商规则，不在本地校验，由厂商返回错误或按厂商行为处理。`cacheControl` 不新增 `providerOptions` 冲突键，Anthropic 顶层 `cache_control`（自动缓存）可经 `providerOptions` 透传。
+校验规则：`type` 不是 `ephemeral`、`ttl` 不为 `null` 且不是 `5m` / `1h`、`cacheControl` 出现在 reasoning 片段上时，在 Provider 映射之前报 `CONFIG_INVALID`。断点数量上限（4 个）、TTL 顺序、空文本块与最小缓存长度属于厂商规则，不在本地校验，由厂商返回错误或按厂商行为处理。`cacheControl` 不新增 `providerOptions` 冲突键，Anthropic 顶层 `cache_control`（自动缓存）可经 `providerOptions` 透传。
 
 ### 厂商原生参数
 没有统一的厂商参数通过 `providerOptions` 透传，配置中的 `native_options` 作为每次请求的默认值，请求级优先。透传走官方 SDK 的 extra body 机制（OpenAI / Anthropic 的 additional body properties，Gemini 的 `HttpOptions.extraBody`）。键名与本库已映射的字段重名时报 `CONFIG_INVALID`，不会静默覆盖。思考相关的键（OpenAI Responses `reasoning`、Chat Completions `reasoning_effort`、Anthropic `thinking`）只在请求设置了非空 `reasoning` 时才算已映射字段，未设置时可以经 `providerOptions` 传入 `xhigh`、`max` 等其他档位。Anthropic 的 `output_config` 按子键合并：本库写入的 `effort`（`reasoning.effort` 为 `LOW` / `MEDIUM` / `HIGH` 时）与 `format`（设置了 JSON Schema 输出时）与 `providerOptions.output_config` 中同名子键冲突时报 `CONFIG_INVALID`，其余子键原样合并；本库需要写入子键而 `providerOptions.output_config` 不是对象时同样报 `CONFIG_INVALID`。`reasoning` 为空对象或只含 `includeContent=false` 时视为未设置。

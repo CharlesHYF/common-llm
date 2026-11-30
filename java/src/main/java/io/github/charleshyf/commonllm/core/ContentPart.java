@@ -102,7 +102,7 @@ public final class ContentPart {
 	}
 
 	/**
-	 * 返回设置了缓存断点的新片段，cacheControl 为 null 表示不设断点；tool_call、tool_result、reasoning 片段设置后由公共校验报 CONFIG_INVALID
+	 * 返回设置了缓存断点的新片段，cacheControl 为 null 表示不设断点；reasoning 片段设置后由公共校验报 CONFIG_INVALID
 	 */
 	public ContentPart withCacheControl(CacheControl cacheControl) {
 		return new ContentPart(type, text, url, base64, mimeType, id, name, arguments, toolCallId, content, isError, signature, isRedacted, fileId, filename, cacheControl);

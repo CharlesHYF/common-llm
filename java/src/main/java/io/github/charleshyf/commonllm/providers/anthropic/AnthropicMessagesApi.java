@@ -301,7 +301,13 @@ final class AnthropicMessagesApi {
 				blocks.add(buildDocumentBlock(contentPart, provider));
 			} else if (contentPart.getType() == ContentPartType.TOOL_CALL && message.getRole() == MessageRole.ASSISTANT) {
 				ToolUseBlockParam.Input input = ToolUseBlockParam.Input.builder().putAllAdditionalProperties(parseArguments(contentPart.getArguments(), provider)).build();
-				blocks.add(ContentBlockParam.ofToolUse(ToolUseBlockParam.builder().id(contentPart.getId()).name(contentPart.getName()).input(input).build()));
+				ToolUseBlockParam.Builder toolUseBuilder = ToolUseBlockParam.builder().id(contentPart.getId()).name(contentPart.getName()).input(input);
+
+				if (contentPart.getCacheControl() != null) {
+					toolUseBuilder.cacheControl(buildCacheControl(contentPart.getCacheControl()));
+				}
+
+				blocks.add(ContentBlockParam.ofToolUse(toolUseBuilder.build()));
 			} else if (contentPart.getType() == ContentPartType.REASONING && message.getRole() == MessageRole.ASSISTANT) {
 				appendThinkingBlock(contentPart, blocks);
 			} else {
@@ -384,6 +390,10 @@ final class AnthropicMessagesApi {
 
 			if (contentPart.isError()) {
 				resultBuilder.isError(true);
+			}
+
+			if (contentPart.getCacheControl() != null) {
+				resultBuilder.cacheControl(buildCacheControl(contentPart.getCacheControl()));
 			}
 
 			pendingToolResults.add(ContentBlockParam.ofToolResult(resultBuilder.build()));

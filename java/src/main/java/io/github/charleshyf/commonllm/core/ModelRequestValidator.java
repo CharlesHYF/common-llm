@@ -135,7 +135,7 @@ public final class ModelRequestValidator {
 	}
 
 	/**
-	 * 校验 cacheControl 只出现在 text、image、file 片段上
+	 * 校验 cacheControl 不出现在 reasoning 片段上，并校验其取值
 	 */
 	private static void validatePartCacheControls(Message message, String provider) {
 		for (ContentPart contentPart : message.getContentParts()) {
@@ -145,7 +145,7 @@ public final class ModelRequestValidator {
 
 			ContentPartType partType = contentPart.getType();
 
-			if (partType != ContentPartType.TEXT && partType != ContentPartType.IMAGE && partType != ContentPartType.FILE) {
+			if (partType == ContentPartType.REASONING) {
 				throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, partType.getValue() + " 片段不支持 cacheControl", provider);
 			}
 
