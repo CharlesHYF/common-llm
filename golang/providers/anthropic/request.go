@@ -275,9 +275,10 @@ func buildAssistantBlocks(parts []core.ContentPart) ([]sdk.ContentBlockParamUnio
 
 		blocks = append(blocks, sdk.ContentBlockParamUnion{
 			OfToolUse: &sdk.ToolUseBlockParam{
-				ID:    part.ID,
-				Name:  part.Name,
-				Input: input,
+				ID:           part.ID,
+				Name:         part.Name,
+				Input:        input,
+				CacheControl: buildCacheControl(part.CacheControl),
 			},
 		})
 	}
@@ -318,6 +319,7 @@ func buildToolResultBlocks(parts []core.ContentPart) []sdk.ContentBlockParamUnio
 			Content: []sdk.ToolResultBlockParamContentUnion{
 				{OfText: &sdk.TextBlockParam{Text: part.Content}},
 			},
+			CacheControl: buildCacheControl(part.CacheControl),
 		}
 
 		if part.IsError {

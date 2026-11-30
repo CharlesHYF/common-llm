@@ -313,7 +313,7 @@ history = append(history, core.Message{Role: core.RoleAssistant, Content: respon
 - 冲突键：`Reasoning` 已设置时，OpenAI Responses 的 `reasoning`、Chat Completions 的 `reasoning_effort`、Anthropic 的 `thinking`、Gemini 的 `generationConfig.thinkingConfig` 不能再出现在 `ProviderOptions` 中。Anthropic `ProviderOptions["output_config"]` 按子键合并：`effort`（请求设置了 `Reasoning.Effort` 时）与 `format`（请求设置了 `ResponseFormat` 时）由本库写入，重名报 `CONFIG_INVALID`，其余子键原样合并。
 
 ### 缓存断点（prompt caching）
-text、image、file 片段与 `ToolDefinition` 可设置 `CacheControl`，表示 Anthropic 的缓存断点；`Type` 只允许 `core.CacheControlEphemeral`，`TTL` 可选 `core.CacheTTL5m` / `core.CacheTTL1h`，为空时不发送，由厂商按 `5m` 处理。只有 Anthropic 实例声明 `core.FeaturePromptCaching`，可先用 `Supports` 判断：
+text、image、file、tool_call、tool_result 片段与 `ToolDefinition` 可设置 `CacheControl`，表示 Anthropic 的缓存断点；`Type` 只允许 `core.CacheControlEphemeral`，`TTL` 可选 `core.CacheTTL5m` / `core.CacheTTL1h`，为空时不发送，由厂商按 `5m` 处理。只有 Anthropic 实例声明 `core.FeaturePromptCaching`，可先用 `Supports` 判断：
 ```go
 cacheControl := &core.CacheControl{
 	Type: core.CacheControlEphemeral,
@@ -340,9 +340,9 @@ if err != nil {
 fmt.Println(response.Usage.CachedInputTokens)
 ```
 
-- Anthropic：同位置的 `text` / `image` / `document` 块或 `tools[]` 中的工具定义加 `cache_control`，不发送 beta 头。`system` 一律按消息顺序与片段顺序每个 text 片段一个块，块之间不插入分隔符，带断点的片段对应块加 `cache_control`。system 消息中带断点的 image 片段报 `SDK_UNSUPPORTED_FEATURE`。
+- Anthropic：同位置的 `text` / `image` / `document` / `tool_use` / `tool_result` 块或 `tools[]` 中的工具定义加 `cache_control`，不发送 beta 头。`system` 一律按消息顺序与片段顺序每个 text 片段一个块，块之间不插入分隔符，带断点的片段对应块加 `cache_control`。system 消息中带断点的 image 片段报 `SDK_UNSUPPORTED_FEATURE`。
 - OpenAI（Responses 与 Chat Completions）与 Gemini：任一片段或工具定义带 `CacheControl` 时在发出请求前报 `SDK_UNSUPPORTED_FEATURE`，OpenAI 为自动前缀缓存，Gemini 显式缓存需要先创建 `cachedContent` 资源。
-- 校验：`Type` 不是 `ephemeral`、`TTL` 不是 `5m` / `1h`，或 tool_call、tool_result、reasoning 片段带 `CacheControl` 时报 `CONFIG_INVALID`。断点数量上限、`1h` 断点须在 `5m` 断点之前等厂商规则不在本地校验，由厂商返回错误。
+- 校验：`Type` 不是 `ephemeral`、`TTL` 不是 `5m` / `1h`，或 reasoning 片段带 `CacheControl` 时报 `CONFIG_INVALID`。断点数量上限、`1h` 断点须在 `5m` 断点之前等厂商规则不在本地校验，由厂商返回错误。
 - 自动缓存的顶层 `cache_control` 可经 `ProviderOptions` 透传；缓存命中经 `Usage.CachedInputTokens` 返回。
 
 ### 厂商原生参数

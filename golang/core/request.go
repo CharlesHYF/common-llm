@@ -114,12 +114,12 @@ func validateMessage(message Message, messageIndex int, provider string) error {
 	return nil
 }
 
-// validatePartCacheControl 只有 text、image、file 片段定义 cacheControl，其余片段出现时报 CONFIG_INVALID
+// validatePartCacheControl reasoning 片段不定义 cacheControl，出现时报 CONFIG_INVALID，其余片段校验取值
 func validatePartCacheControl(part ContentPart, messageIndex int, provider string) error {
 	location := fmt.Sprintf("messages[%d] 的 %s 片段", messageIndex, part.Type)
 
 	switch part.Type {
-	case PartText, PartImage, PartFile:
+	case PartText, PartImage, PartFile, PartToolCall, PartToolResult:
 		return validateCacheControl(part.CacheControl, location, provider)
 	default:
 		if part.CacheControl != nil {

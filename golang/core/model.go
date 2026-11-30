@@ -151,7 +151,7 @@ type ContentPart struct {
 	FileID string
 	// Filename file 片段的文件名提示，只有 OpenAI 在 base64 来源时发送
 	Filename string
-	// CacheControl text、image、file 片段的缓存断点，nil 表示不设断点
+	// CacheControl text、image、file、tool_call、tool_result 片段的缓存断点，nil 表示不设断点
 	CacheControl *CacheControl
 }
 
@@ -218,10 +218,12 @@ func (p ContentPart) MarshalJSON() ([]byte, error) {
 		encoded.ID = StringPtr(p.ID)
 		encoded.Name = StringPtr(p.Name)
 		encoded.Arguments = StringPtr(p.Arguments)
+		encoded.CacheControl = p.CacheControl
 	case PartToolResult:
 		encoded.ToolCallID = StringPtr(p.ToolCallID)
 		encoded.Content = StringPtr(p.Content)
 		encoded.IsError = BoolPtr(p.IsError)
+		encoded.CacheControl = p.CacheControl
 	}
 
 	return json.Marshal(encoded)
@@ -234,7 +236,7 @@ func (p *ContentPart) UnmarshalJSON(raw []byte) error {
 		return err
 	}
 
-	// 所有片段类型都保留 cacheControl，tool_call、tool_result、reasoning 片段出现时由公共校验报错
+	// 所有片段类型都保留 cacheControl，reasoning 片段出现时由公共校验报错
 	*p = ContentPart{
 		Type:         decoded.Type,
 		CacheControl: decoded.CacheControl,
