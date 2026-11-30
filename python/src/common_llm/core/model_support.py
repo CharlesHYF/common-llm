@@ -11,6 +11,7 @@ from typing import Any
 
 from common_llm.core.errors import CommonLlmError, ErrorCategory, ErrorInfo, build_error
 from common_llm.core.types import (
+    CacheControl,
     FilePart,
     FinishReason,
     ImagePart,
@@ -96,6 +97,8 @@ def validate_model_request(request: ModelRequest, provider: str) -> None:
             elif isinstance(part, ReasoningPart) and message.role != "assistant":
                 raise build_error(ErrorCategory.CONFIG_INVALID, "reasoning 片段只能出现在 assistant 消息中", provider=provider)
 
+    validate_request_cache_control(request, provider)
+
 
 def has_reasoning_options(reasoning: Reasoning | None) -> bool:
     """
@@ -173,6 +176,49 @@ def build_unsupported_file_error(provider: str, description: str) -> CommonLlmEr
     组装 Provider 不接受某种文件来源或 mimeType 时的 SDK_UNSUPPORTED_FEATURE 错误
     """
     return build_error(ErrorCategory.SDK_UNSUPPORTED_FEATURE, f"provider {provider} 不支持{description}", provider=provider)
+
+
+def validate_cache_control(cache_control: CacheControl | None, provider: str) -> None:
+    """
+    校验缓存断点的 type 只能为 ephemeral，ttl 为空或取 5m、1h
+    """
+    if cache_control is None:
+        return
+
+    if cache_control.type != "ephemeral":
+        raise build_error(ErrorCategory.CONFIG_INVALID, "cacheControl.type 只能为 ephemeral", provider=provider)
+
+    if cache_control.ttl is not None and cache_control.ttl not in ("5m", "1h"):
+        raise build_error(ErrorCategory.CONFIG_INVALID, "cacheControl.ttl 只能为 5m 或 1h", provider=provider)
+
+
+def validate_request_cache_control(request: ModelRequest, provider: str) -> None:
+    """
+    校验全部内容片段与工具定义上的缓存断点
+    """
+    for message in request.messages:
+        for part in message.content:
+            if isinstance(part, TextPart | ImagePart | FilePart):
+                validate_cache_control(part.cache_control, provider)
+
+    for tool in request.tools or []:
+        validate_cache_control(tool.cache_control, provider)
+
+
+def has_cache_control(request: ModelRequest) -> bool:
+    """
+    判断请求的内容片段或工具定义是否设置了缓存断点
+    """
+    for message in request.messages:
+        for part in message.content:
+            if isinstance(part, TextPart | ImagePart | FilePart) and part.cache_control is not None:
+                return True
+
+    for tool in request.tools or []:
+        if tool.cache_control is not None:
+            return True
+
+    return False
 
 
 def resolve_model_name(request: ModelRequest, default_model: str | None, provider: str) -> str:

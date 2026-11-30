@@ -33,10 +33,27 @@ FEATURE_STRUCTURED_OUTPUT = "structured_output"
 FEATURE_VISION = "vision"
 FEATURE_REASONING = "reasoning"
 FEATURE_FILE_INPUT = "file_input"
+FEATURE_PROMPT_CACHING = "prompt_caching"
 FEATURE_SESSION_RESUME = "session_resume"
 FEATURE_APPROVALS = "approvals"
 FEATURE_INTERRUPT = "interrupt"
 FEATURE_COST = "cost"
+
+
+def is_unset_value(value: Any) -> bool:
+    """
+    判断可选字段是否未设置，用于序列化时跳过只出现在请求中的字段
+    """
+    return value is None
+
+
+class CacheControl(ContractModel):
+    """
+    缓存断点，type 与 ttl 不在构造时限制取值，由公共校验报 CONFIG_INVALID
+    """
+
+    type: str | None = None
+    ttl: str | None = None
 
 
 class TextPart(ContractModel):
@@ -46,6 +63,7 @@ class TextPart(ContractModel):
 
     type: Literal["text"] = "text"
     text: str
+    cache_control: CacheControl | None = Field(default=None, exclude_if=is_unset_value)
 
 
 class ImagePart(ContractModel):
@@ -57,6 +75,7 @@ class ImagePart(ContractModel):
     url: str | None = None
     base64: str | None = None
     mime_type: str | None = None
+    cache_control: CacheControl | None = Field(default=None, exclude_if=is_unset_value)
 
 
 class FilePart(ContractModel):
@@ -70,6 +89,7 @@ class FilePart(ContractModel):
     url: str | None = None
     file_id: str | None = None
     filename: str | None = None
+    cache_control: CacheControl | None = Field(default=None, exclude_if=is_unset_value)
 
 
 class ToolCallPart(ContractModel):
@@ -134,6 +154,7 @@ class ToolDefinition(ContractModel):
     name: str
     description: str | None = None
     parameters: dict[str, Any]
+    cache_control: CacheControl | None = Field(default=None, exclude_if=is_unset_value)
 
 
 class ToolChoice(ContractModel):

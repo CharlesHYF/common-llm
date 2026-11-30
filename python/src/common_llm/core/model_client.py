@@ -16,13 +16,14 @@ from common_llm.core.ids import IdFactory, resolve_trace_id
 from common_llm.core.model_support import (
     ModelCallContext,
     ModelEventSequencer,
+    has_cache_control,
     has_reasoning_options,
     merge_provider_options,
     resolve_model_name,
     validate_model_request,
 )
 from common_llm.core.settings import ProviderSettings
-from common_llm.core.types import ModelEvent, ModelRequest, ModelResponse, ProviderCapability
+from common_llm.core.types import FEATURE_PROMPT_CACHING, ModelEvent, ModelRequest, ModelResponse, ProviderCapability
 from common_llm.observability.logging import log_model_call
 
 
@@ -110,6 +111,10 @@ class BaseModelClient(ModelClient):
         validate_model_request(request, self.name)
         model = resolve_model_name(request, self.settings.default_model, self.name)
         extra_body = self.merge_options(request)
+        # 公共校验之后、Provider 映射之前拦截未声明 prompt_caching 能力的 Provider
+        if not self.supports(FEATURE_PROMPT_CACHING) and has_cache_control(request):
+            raise build_error(ErrorCategory.SDK_UNSUPPORTED_FEATURE, f"provider {self.name} 不支持 cacheControl", provider=self.name)
+
         timeout_seconds = request.timeout_seconds or self.settings.timeout_seconds
         trace_id = resolve_trace_id(request.trace_id, self._trace_id_factory)
         return ModelCallContext(request=request, model=model, trace_id=trace_id, timeout_seconds=timeout_seconds, extra_body=extra_body)

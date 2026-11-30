@@ -10,6 +10,7 @@ from typing import Any
 
 import anthropic
 from anthropic import AsyncAnthropic
+from anthropic.types import CacheControlEphemeralParam, TextBlockParam
 
 from common_llm.core.errors import CommonLlmError, ErrorCategory, build_error, classify_http_status
 from common_llm.core.ids import IdFactory
@@ -31,11 +32,13 @@ from common_llm.core.model_support import (
 from common_llm.core.settings import ProviderSettings
 from common_llm.core.types import (
     FEATURE_FILE_INPUT,
+    FEATURE_PROMPT_CACHING,
     FEATURE_REASONING,
     FEATURE_STREAMING,
     FEATURE_STRUCTURED_OUTPUT,
     FEATURE_TOOL_CALLS,
     FEATURE_VISION,
+    CacheControl,
     FilePart,
     FinishReason,
     ImagePart,
@@ -106,14 +109,37 @@ def map_anthropic_usage(usage: dict[str, Any] | None) -> Usage:
     )
 
 
+def build_cache_control_param(cache_control: CacheControl) -> CacheControlEphemeralParam:
+    """
+    把缓存断点转为 cache_control 参数，ttl 未设置时不发送，由厂商按 5m 处理
+    """
+    param: CacheControlEphemeralParam = {"type": "ephemeral"}
+    if cache_control.ttl == "5m":
+        param["ttl"] = "5m"
+    elif cache_control.ttl == "1h":
+        param["ttl"] = "1h"
+
+    return param
+
+
+def add_cache_control(block: dict[str, Any], cache_control: CacheControl | None) -> dict[str, Any]:
+    """
+    片段设置了缓存断点时给同位置的块加 cache_control
+    """
+    if cache_control is not None:
+        block["cache_control"] = build_cache_control_param(cache_control)
+
+    return block
+
+
 def build_image_block(part: ImagePart) -> dict[str, Any]:
     """
     转为 image 内容块
     """
     if part.url:
-        return {"type": "image", "source": {"type": "url", "url": part.url}}
+        return add_cache_control({"type": "image", "source": {"type": "url", "url": part.url}}, part.cache_control)
 
-    return {"type": "image", "source": {"type": "base64", "media_type": part.mime_type, "data": part.base64}}
+    return add_cache_control({"type": "image", "source": {"type": "base64", "media_type": part.mime_type, "data": part.base64}}, part.cache_control)
 
 
 def build_document_block(part: FilePart, provider: str) -> dict[str, Any]:
@@ -124,15 +150,15 @@ def build_document_block(part: FilePart, provider: str) -> dict[str, Any]:
         if part.mime_type != "application/pdf" and part.mime_type != "text/plain":
             raise build_unsupported_file_error(provider, f"mimeType 为 {part.mime_type} 的 fileId 文件")
 
-        return {"type": "document", "source": {"type": "file", "file_id": part.file_id}}
+        return add_cache_control({"type": "document", "source": {"type": "file", "file_id": part.file_id}}, part.cache_control)
 
     if part.mime_type != "application/pdf":
         raise build_unsupported_file_error(provider, f"mimeType 为 {part.mime_type} 的 base64 或 url 文件")
 
     if part.url is not None:
-        return {"type": "document", "source": {"type": "url", "url": part.url}}
+        return add_cache_control({"type": "document", "source": {"type": "url", "url": part.url}}, part.cache_control)
 
-    return {"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": part.base64}}
+    return add_cache_control({"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": part.base64}}, part.cache_control)
 
 
 def parse_tool_arguments(arguments: str) -> Any:
@@ -158,21 +184,46 @@ def build_thinking_block(part: ReasoningPart) -> dict[str, Any] | None:
     return {"type": "thinking", "thinking": part.text or "", "signature": part.signature}
 
 
-def build_anthropic_messages(messages: list[Message], provider: str) -> tuple[str | None, list[dict[str, Any]]]:
+def build_system_blocks(system_parts: list[TextPart]) -> list[TextBlockParam]:
     """
-    system 消息合并为 system 参数，tool 消息转为 user 角色的 tool_result 块
+    每个 system text 片段组装为一个 text 块，块之间不插入分隔符
+    """
+    blocks: list[TextBlockParam] = []
+    for part in system_parts:
+        block: TextBlockParam = {"type": "text", "text": part.text}
+        if part.cache_control is not None:
+            block["cache_control"] = build_cache_control_param(part.cache_control)
+
+        blocks.append(block)
+
+    return blocks
+
+
+def build_anthropic_messages(messages: list[Message], provider: str) -> tuple[str | list[TextBlockParam] | None, list[dict[str, Any]]]:
+    """
+    system 消息合并为 system 参数，任一 system 文本带缓存断点时改为 text 块数组；tool 消息转为 user 角色的 tool_result 块
     """
     system_texts: list[str] = []
+    system_parts: list[TextPart] = []
+    has_system_cache_control = False
     converted: list[dict[str, Any]] = []
     for message in messages:
         if message.role == "system":
             system_texts.append(collect_text(message.content))
+            for part in message.content:
+                if isinstance(part, TextPart):
+                    system_parts.append(part)
+                    if part.cache_control is not None:
+                        has_system_cache_control = True
+                elif isinstance(part, ImagePart) and part.cache_control is not None:
+                    raise build_error(ErrorCategory.SDK_UNSUPPORTED_FEATURE, f"provider {provider} 的 system 只接受 text 块，不支持带 cacheControl 的图片", provider=provider)
+
             continue
 
         blocks: list[dict[str, Any]] = []
         for part in message.content:
             if isinstance(part, TextPart):
-                blocks.append({"type": "text", "text": part.text})
+                blocks.append(add_cache_control({"type": "text", "text": part.text}, part.cache_control))
             elif isinstance(part, ImagePart):
                 blocks.append(build_image_block(part))
             elif isinstance(part, FilePart):
@@ -199,6 +250,9 @@ def build_anthropic_messages(messages: list[Message], provider: str) -> tuple[st
 
     if not system_texts:
         return None, converted
+
+    if has_system_cache_control:
+        return build_system_blocks(system_parts), converted
 
     return "\n".join(system_texts), converted
 
@@ -281,7 +335,7 @@ class AnthropicModelClient(BaseModelClient):
 
     mapped_option_keys = MAPPED_KEYS
     reasoning_option_keys = REASONING_KEYS
-    features = (FEATURE_STREAMING, FEATURE_TOOL_CALLS, FEATURE_STRUCTURED_OUTPUT, FEATURE_VISION, FEATURE_REASONING, FEATURE_FILE_INPUT)
+    features = (FEATURE_STREAMING, FEATURE_TOOL_CALLS, FEATURE_STRUCTURED_OUTPUT, FEATURE_VISION, FEATURE_REASONING, FEATURE_FILE_INPUT, FEATURE_PROMPT_CACHING)
 
     def __init__(self, settings: ProviderSettings, trace_id_factory: IdFactory | None = None) -> None:
         super().__init__(settings, trace_id_factory)
@@ -366,15 +420,15 @@ class AnthropicModelClient(BaseModelClient):
                 provider=self.name,
             )
 
-        system_text, messages = build_anthropic_messages(request.messages, self.name)
+        system_param, messages = build_anthropic_messages(request.messages, self.name)
         params: dict[str, Any] = {
             "model": context.model,
             "messages": messages,
             "max_tokens": self.resolve_max_tokens(request),
             "timeout": context.timeout_seconds,
         }
-        if system_text is not None:
-            params["system"] = system_text
+        if system_param is not None:
+            params["system"] = system_param
 
         if request.tools:
             tools: list[dict[str, Any]] = []
@@ -386,7 +440,7 @@ class AnthropicModelClient(BaseModelClient):
                 if tool.description is not None:
                     tool_param["description"] = tool.description
 
-                tools.append(tool_param)
+                tools.append(add_cache_control(tool_param, tool.cache_control))
 
             params["tools"] = tools
 
