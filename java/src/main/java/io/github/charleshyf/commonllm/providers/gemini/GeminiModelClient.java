@@ -142,6 +142,7 @@ public final class GeminiModelClient implements ModelClient {
 		features.add(ModelFeature.STRUCTURED_OUTPUT.getValue());
 		features.add(ModelFeature.VISION.getValue());
 		features.add(ModelFeature.REASONING.getValue());
+		features.add(ModelFeature.FILE_INPUT.getValue());
 		return new ProviderCapability(config.getInstanceName(), features);
 	}
 
@@ -253,6 +254,10 @@ public final class GeminiModelClient implements ModelClient {
 			return Part.fromUri(contentPart.getUrl(), resolveImageMimeType(contentPart, provider));
 		}
 
+		if (contentPart.getType() == ContentPartType.FILE && role == MessageRole.USER) {
+			return buildFilePart(contentPart, provider);
+		}
+
 		if (contentPart.getType() == ContentPartType.TOOL_CALL && role == MessageRole.ASSISTANT) {
 			toolNamesById.put(contentPart.getId(), contentPart.getName());
 			return Part.fromFunctionCall(contentPart.getName(), parseArguments(contentPart.getArguments(), provider));
@@ -271,6 +276,22 @@ public final class GeminiModelClient implements ModelClient {
 		}
 
 		throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, role.getValue() + " 消息不支持 " + contentPart.getType().getValue() + " 内容", provider);
+	}
+
+	/**
+	 * base64 解码后作为 inlineData 发送，url 与 fileId 作为 fileData.fileUri 发送，mimeType 不在本地拦截
+	 */
+	private static Part buildFilePart(ContentPart contentPart, String provider) {
+		if (contentPart.getBase64() == null) {
+			String fileUri = contentPart.getUrl() != null ? contentPart.getUrl() : contentPart.getFileId();
+			return Part.fromUri(fileUri, contentPart.getMimeType());
+		}
+
+		try {
+			return Part.fromBytes(Base64.getDecoder().decode(contentPart.getBase64()), contentPart.getMimeType());
+		} catch (IllegalArgumentException exception) {
+			throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "Gemini 的 file.base64 不是合法的 base64", provider);
+		}
 	}
 
 	/**

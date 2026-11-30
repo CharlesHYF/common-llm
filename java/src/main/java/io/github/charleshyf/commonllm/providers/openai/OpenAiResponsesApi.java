@@ -14,6 +14,7 @@ import com.openai.models.responses.ResponseCreateParams;
 import com.openai.models.responses.ResponseFormatTextJsonSchemaConfig;
 import com.openai.models.responses.ResponseFunctionToolCall;
 import com.openai.models.responses.ResponseInputContent;
+import com.openai.models.responses.ResponseInputFile;
 import com.openai.models.responses.ResponseInputImage;
 import com.openai.models.responses.ResponseInputItem;
 import com.openai.models.responses.ResponseInputText;
@@ -277,6 +278,8 @@ final class OpenAiResponsesApi {
 			} else if (contentPart.getType() == ContentPartType.IMAGE) {
 				ResponseInputImage image = ResponseInputImage.builder().detail(ResponseInputImage.Detail.AUTO).imageUrl(buildImageUrl(contentPart)).build();
 				contents.add(ResponseInputContent.ofInputImage(image));
+			} else if (contentPart.getType() == ContentPartType.FILE) {
+				contents.add(ResponseInputContent.ofInputFile(buildInputFile(contentPart, provider)));
 			} else {
 				throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, message.getRole().getValue() + " 消息不支持 " + contentPart.getType().getValue() + " 内容", provider);
 			}
@@ -286,6 +289,37 @@ final class OpenAiResponsesApi {
 			EasyInputMessage.Content content = EasyInputMessage.Content.ofResponseInputMessageContentList(contents);
 			inputItems.add(ResponseInputItem.ofEasyInputMessage(EasyInputMessage.builder().role(EasyInputMessage.Role.USER).content(content).build()));
 		}
+	}
+
+	/**
+	 * 校验 base64 文件的 filename，OpenAI 缺少 filename 时返回 400，因此在本地报 CONFIG_INVALID
+	 */
+	static String validateBase64Filename(ContentPart contentPart, String provider) {
+		String filename = contentPart.getFilename();
+
+		if (filename == null || filename.isEmpty()) {
+			throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "base64 文件必须提供非空 filename", provider);
+		}
+
+		return filename;
+	}
+
+	/**
+	 * base64 转为 data URL 并只在此时发送 filename，filename 必须非空，mimeType 不在本地拦截
+	 */
+	private static ResponseInputFile buildInputFile(ContentPart contentPart, String provider) {
+		ResponseInputFile.Builder fileBuilder = ResponseInputFile.builder();
+
+		if (contentPart.getBase64() != null) {
+			fileBuilder.fileData("data:" + contentPart.getMimeType() + ";base64," + contentPart.getBase64());
+			fileBuilder.filename(validateBase64Filename(contentPart, provider));
+		} else if (contentPart.getUrl() != null) {
+			fileBuilder.fileUrl(contentPart.getUrl());
+		} else {
+			fileBuilder.fileId(contentPart.getFileId());
+		}
+
+		return fileBuilder.build();
 	}
 
 	/**

@@ -228,6 +228,8 @@ final class OpenAiChatApi {
 			} else if (contentPart.getType() == ContentPartType.IMAGE) {
 				ChatCompletionContentPartImage.ImageUrl imageUrl = ChatCompletionContentPartImage.ImageUrl.builder().url(buildImageUrl(contentPart)).build();
 				userParts.add(ChatCompletionContentPart.ofImageUrl(ChatCompletionContentPartImage.builder().imageUrl(imageUrl).build()));
+			} else if (contentPart.getType() == ContentPartType.FILE) {
+				userParts.add(ChatCompletionContentPart.ofFile(buildFilePart(contentPart, provider)));
 			} else {
 				throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "user 消息不支持 " + contentPart.getType().getValue() + " 内容", provider);
 			}
@@ -274,6 +276,30 @@ final class OpenAiChatApi {
 		}
 
 		return "data:" + contentPart.getMimeType() + ";base64," + contentPart.getBase64();
+	}
+
+	/**
+	 * Chat Completions 只接受 PDF 的 base64 与 fileId，filename 只在 base64 时发送且必须非空
+	 */
+	private static ChatCompletionContentPart.File buildFilePart(ContentPart contentPart, String provider) {
+		if (contentPart.getUrl() != null) {
+			throw CommonLlmException.of(ErrorCategory.SDK_UNSUPPORTED_FEATURE, "OpenAI Chat Completions 不支持 url 文件来源", provider);
+		}
+
+		if (!"application/pdf".equals(contentPart.getMimeType())) {
+			throw CommonLlmException.of(ErrorCategory.SDK_UNSUPPORTED_FEATURE, "OpenAI Chat Completions 的文件只支持 application/pdf：" + contentPart.getMimeType(), provider);
+		}
+
+		ChatCompletionContentPart.File.FileObject.Builder fileBuilder = ChatCompletionContentPart.File.FileObject.builder();
+
+		if (contentPart.getBase64() != null) {
+			fileBuilder.fileData("data:" + contentPart.getMimeType() + ";base64," + contentPart.getBase64());
+			fileBuilder.filename(OpenAiResponsesApi.validateBase64Filename(contentPart, provider));
+		} else {
+			fileBuilder.fileId(contentPart.getFileId());
+		}
+
+		return ChatCompletionContentPart.File.builder().file(fileBuilder.build()).build();
 	}
 
 	private static void applyToolChoice(ChatCompletionCreateParams.Builder builder, ToolChoice toolChoice) {

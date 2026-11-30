@@ -8,6 +8,7 @@ package io.github.charleshyf.commonllm.core;
 public enum ContentPartType {
 	TEXT("text"),
 	IMAGE("image"),
+	FILE("file"),
 	TOOL_CALL("tool_call"),
 	TOOL_RESULT("tool_result"),
 	REASONING("reasoning");

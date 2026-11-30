@@ -5,7 +5,9 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.anthropic.core.JsonValue;
 import com.anthropic.core.ObjectMappers;
 import com.anthropic.models.messages.Base64ImageSource;
+import com.anthropic.models.messages.Base64PdfSource;
 import com.anthropic.models.messages.ContentBlockParam;
+import com.anthropic.models.messages.FileDocumentSource;
 import com.anthropic.models.messages.JsonOutputFormat;
 import com.anthropic.models.messages.MessageCreateParams;
 import com.anthropic.models.messages.MessageParam;
@@ -23,6 +25,7 @@ import com.anthropic.models.messages.ToolChoiceTool;
 import com.anthropic.models.messages.ToolResultBlockParam;
 import com.anthropic.models.messages.ToolUseBlockParam;
 import com.anthropic.models.messages.UrlImageSource;
+import com.anthropic.models.messages.UrlPdfSource;
 import io.github.charleshyf.commonllm.core.CommonLlmException;
 import io.github.charleshyf.commonllm.core.ContentPart;
 import io.github.charleshyf.commonllm.core.ContentPartType;
@@ -231,6 +234,8 @@ final class AnthropicMessagesApi {
 				blocks.add(ContentBlockParam.ofText(contentPart.getText()));
 			} else if (contentPart.getType() == ContentPartType.IMAGE && message.getRole() == MessageRole.USER) {
 				blocks.add(buildImageBlock(contentPart));
+			} else if (contentPart.getType() == ContentPartType.FILE && message.getRole() == MessageRole.USER) {
+				blocks.add(buildDocumentBlock(contentPart, provider));
 			} else if (contentPart.getType() == ContentPartType.TOOL_CALL && message.getRole() == MessageRole.ASSISTANT) {
 				ToolUseBlockParam.Input input = ToolUseBlockParam.Input.builder().putAllAdditionalProperties(parseArguments(contentPart.getArguments(), provider)).build();
 				blocks.add(ContentBlockParam.ofToolUse(ToolUseBlockParam.builder().id(contentPart.getId()).name(contentPart.getName()).input(input).build()));
@@ -268,6 +273,32 @@ final class AnthropicMessagesApi {
 
 		Base64ImageSource source = Base64ImageSource.builder().data(contentPart.getBase64()).mediaType(Base64ImageSource.MediaType.of(contentPart.getMimeType())).build();
 		return ContentBlockParam.ofImage(source);
+	}
+
+	/**
+	 * 文件映射为 document 块：base64 与 url 只接受 PDF，fileId 另接受 text/plain，filename 不发送
+	 */
+	private static ContentBlockParam buildDocumentBlock(ContentPart contentPart, String provider) {
+		String mimeType = contentPart.getMimeType();
+		boolean isPdf = "application/pdf".equals(mimeType);
+
+		if (contentPart.getFileId() != null) {
+			if (!isPdf && !"text/plain".equals(mimeType)) {
+				throw CommonLlmException.of(ErrorCategory.SDK_UNSUPPORTED_FEATURE, "Anthropic 的 fileId 文件只支持 application/pdf 与 text/plain：" + mimeType, provider);
+			}
+
+			return ContentBlockParam.ofDocument(FileDocumentSource.of(contentPart.getFileId()));
+		}
+
+		if (!isPdf) {
+			throw CommonLlmException.of(ErrorCategory.SDK_UNSUPPORTED_FEATURE, "Anthropic 的 base64 与 url 文件只支持 application/pdf：" + mimeType, provider);
+		}
+
+		if (contentPart.getUrl() != null) {
+			return ContentBlockParam.ofDocument(UrlPdfSource.of(contentPart.getUrl()));
+		}
+
+		return ContentBlockParam.ofDocument(Base64PdfSource.of(contentPart.getBase64()));
 	}
 
 	private static void appendToolResults(Message message, List<ContentBlockParam> pendingToolResults, String provider) {

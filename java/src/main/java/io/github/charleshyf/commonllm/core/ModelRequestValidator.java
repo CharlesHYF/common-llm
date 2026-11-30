@@ -11,7 +11,7 @@ public final class ModelRequestValidator {
 	}
 
 	/**
-	 * 校验 messages 非空与 reasoning 公共规则，返回请求模型或配置默认模型，两者都没有报 CONFIG_INVALID
+	 * 校验 messages 非空与 reasoning、file 公共规则，返回请求模型或配置默认模型，两者都没有报 CONFIG_INVALID
 	 */
 	public static String validateAndResolveModel(ModelRequest request, String defaultModel, String provider) {
 		if (request.getMessages().isEmpty()) {
@@ -24,6 +24,7 @@ public final class ModelRequestValidator {
 			}
 
 			validateReasoningParts(message, provider);
+			validateFileParts(message, provider);
 		}
 
 		validateReasoning(request.getReasoning(), provider);
@@ -68,6 +69,43 @@ public final class ModelRequestValidator {
 		for (ContentPart contentPart : message.getContentParts()) {
 			if (contentPart.getType() == ContentPartType.REASONING) {
 				throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "reasoning 片段只能出现在 assistant 消息中", provider);
+			}
+		}
+	}
+
+	/**
+	 * 校验 file 片段只出现在 user 消息、mimeType 非空且 base64 / url / fileId 恰好一个非 null 且非空字符串
+	 */
+	private static void validateFileParts(Message message, String provider) {
+		for (ContentPart contentPart : message.getContentParts()) {
+			if (contentPart.getType() != ContentPartType.FILE) {
+				continue;
+			}
+
+			if (message.getRole() != MessageRole.USER) {
+				throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "file 片段只能出现在 user 消息中", provider);
+			}
+
+			if (contentPart.getMimeType() == null || contentPart.getMimeType().isEmpty()) {
+				throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "file 片段的 mimeType 不能为空", provider);
+			}
+
+			String selectedSource = null;
+			int sourceCount = 0;
+
+			for (String source : new String[] {contentPart.getBase64(), contentPart.getUrl(), contentPart.getFileId()}) {
+				if (source != null) {
+					selectedSource = source;
+					sourceCount++;
+				}
+			}
+
+			if (sourceCount != 1) {
+				throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "file 片段的 base64、url、fileId 必须且只能设置一个", provider);
+			}
+
+			if (selectedSource.isEmpty()) {
+				throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "file 片段的来源不能为空字符串", provider);
 			}
 		}
 	}

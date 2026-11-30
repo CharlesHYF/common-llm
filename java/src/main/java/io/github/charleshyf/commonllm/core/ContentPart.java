@@ -23,8 +23,10 @@ public final class ContentPart {
 	private final boolean isError;
 	private final String signature;
 	private final boolean isRedacted;
+	private final String fileId;
+	private final String filename;
 
-	private ContentPart(ContentPartType type, String text, String url, String base64, String mimeType, String id, String name, String arguments, String toolCallId, String content, boolean isError, String signature, boolean isRedacted) {
+	private ContentPart(ContentPartType type, String text, String url, String base64, String mimeType, String id, String name, String arguments, String toolCallId, String content, boolean isError, String signature, boolean isRedacted, String fileId, String filename) {
 		this.type = type;
 		this.text = text;
 		this.url = url;
@@ -38,36 +40,63 @@ public final class ContentPart {
 		this.isError = isError;
 		this.signature = signature;
 		this.isRedacted = isRedacted;
+		this.fileId = fileId;
+		this.filename = filename;
 	}
 
 	public static ContentPart text(String text) {
-		return new ContentPart(ContentPartType.TEXT, text, null, null, null, null, null, null, null, null, false, null, false);
+		return new ContentPart(ContentPartType.TEXT, text, null, null, null, null, null, null, null, null, false, null, false, null, null);
 	}
 
 	public static ContentPart imageUrl(String url) {
-		return new ContentPart(ContentPartType.IMAGE, null, url, null, null, null, null, null, null, null, false, null, false);
+		return new ContentPart(ContentPartType.IMAGE, null, url, null, null, null, null, null, null, null, false, null, false, null, null);
 	}
 
 	public static ContentPart imageBase64(String base64, String mimeType) {
-		return new ContentPart(ContentPartType.IMAGE, null, null, base64, mimeType, null, null, null, null, null, false, null, false);
+		return new ContentPart(ContentPartType.IMAGE, null, null, base64, mimeType, null, null, null, null, null, false, null, false, null, null);
 	}
 
 	/**
 	 * 组装工具调用片段，arguments 为 JSON 字符串
 	 */
 	public static ContentPart toolCall(String id, String name, String arguments) {
-		return new ContentPart(ContentPartType.TOOL_CALL, null, null, null, null, id, name, arguments, null, null, false, null, false);
+		return new ContentPart(ContentPartType.TOOL_CALL, null, null, null, null, id, name, arguments, null, null, false, null, false, null, null);
 	}
 
 	public static ContentPart toolResult(String toolCallId, String content, boolean isError) {
-		return new ContentPart(ContentPartType.TOOL_RESULT, null, null, null, null, null, null, null, toolCallId, content, isError, null, false);
+		return new ContentPart(ContentPartType.TOOL_RESULT, null, null, null, null, null, null, null, toolCallId, content, isError, null, false, null, null);
 	}
 
 	/**
 	 * 组装思考片段，id 为厂商条目 ID，signature 为厂商签名或加密内容
 	 */
 	public static ContentPart reasoning(String id, String text, String signature, boolean isRedacted) {
-		return new ContentPart(ContentPartType.REASONING, text, null, null, null, id, null, null, null, null, false, signature, isRedacted);
+		return new ContentPart(ContentPartType.REASONING, text, null, null, null, id, null, null, null, null, false, signature, isRedacted, null, null);
+	}
+
+	/**
+	 * 组装 base64 文件片段，base64 为不带 data: 前缀的标准 base64，filename 可为 null
+	 */
+	public static ContentPart fileBase64(String base64, String mimeType, String filename) {
+		return file(mimeType, base64, null, null, filename);
+	}
+
+	public static ContentPart fileUrl(String url, String mimeType) {
+		return file(mimeType, null, url, null, null);
+	}
+
+	/**
+	 * 组装 Files API 文件片段，Gemini 传 File.uri 而不是 name
+	 */
+	public static ContentPart fileId(String fileId, String mimeType) {
+		return file(mimeType, null, null, fileId, null);
+	}
+
+	/**
+	 * 按契约字段组装文件片段，base64 / url / fileId 只能有一个非 null，发送前由公共校验检查
+	 */
+	public static ContentPart file(String mimeType, String base64, String url, String fileId, String filename) {
+		return new ContentPart(ContentPartType.FILE, null, url, base64, mimeType, null, null, null, null, null, false, null, false, fileId, filename);
 	}
 
 	public ContentPartType getType() {
@@ -122,6 +151,14 @@ public final class ContentPart {
 		return isRedacted;
 	}
 
+	public String getFileId() {
+		return fileId;
+	}
+
+	public String getFilename() {
+		return filename;
+	}
+
 	/**
 	 * 转换为契约 JSON 结构，只输出该类型定义的字段
 	 */
@@ -135,6 +172,12 @@ public final class ContentPart {
 			putIfPresent(contractMap, "url", url);
 			putIfPresent(contractMap, "base64", base64);
 			putIfPresent(contractMap, "mimeType", mimeType);
+		} else if (type == ContentPartType.FILE) {
+			contractMap.put("mimeType", mimeType);
+			putIfPresent(contractMap, "base64", base64);
+			putIfPresent(contractMap, "url", url);
+			putIfPresent(contractMap, "fileId", fileId);
+			putIfPresent(contractMap, "filename", filename);
 		} else if (type == ContentPartType.TOOL_CALL) {
 			contractMap.put("id", id);
 			contractMap.put("name", name);

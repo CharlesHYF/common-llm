@@ -11,7 +11,7 @@
 common-llm for Java 把三家模型 API 与两种 Coding Agent 收敛到同一组请求、响应、事件与错误类型上，业务代码换厂商时只需要改配置里的 Provider 实例名。模型调用全部经过各厂商官方 Java SDK，Coding Agent 通过官方 CLI（`claude -p` 子进程、`codex app-server` JSON-RPC）接入。它是一个库，不是 HTTP 网关，也不做自动模型路由、成本优化或 Agent 编排。
 
 ## 特性
-- 模型 API：OpenAI（Responses API 与 Chat Completions）、Anthropic Messages、Gemini generateContent；统一的 `generate` / `stream`，支持工具调用、JSON Schema 结构化输出、图片输入、思考（reasoning）配置与回传、厂商原生参数透传。
+- 模型 API：OpenAI（Responses API 与 Chat Completions）、Anthropic Messages、Gemini generateContent；统一的 `generate` / `stream`，支持工具调用、JSON Schema 结构化输出、图片输入、文件输入、思考（reasoning）配置与回传、厂商原生参数透传。
 - 图片生成：OpenAI（Images API 与 Responses API `image_generation` 工具两条路径）与 Gemini（`generateContent` 原生出图）；统一的 `generateImage` / `streamImage`，支持文生图、图生图、蒙版、部分图片流式输出与多张生成。
 - Coding Agent：Claude Code 与 Codex；统一的 `run` / `runStream` / `resume` / `interrupt`，运行前探测可执行文件、版本与 CLI 参数集合。
 - 配置：YAML 或 JSON 文件、`${ENV}` 环境变量引用、可注入的 `ConfigProvider`（例如数据库），按字段合并，`reload()` 失败时保留旧配置。
@@ -328,6 +328,47 @@ public class ImageInput {
 	}
 }
 ```
+
+### 文件输入
+文件作为 user 消息中的 `ContentPart`，必填 `mimeType`，来源为 base64（标准 base64，不带 `data:` 前缀）、URL、`fileId` 三选一，`filename` 可选。四个 Provider 均声明 `file_input` 能力。本库不上传文件、不管理 Files API，`fileId` 由调用方经 `nativeClient()` 上传后传入；Gemini 传 Files API 返回的 `File.uri`，不是 `name`。
+```java
+import io.github.charleshyf.commonllm.CommonLlm;
+import io.github.charleshyf.commonllm.core.ContentPart;
+import io.github.charleshyf.commonllm.core.Message;
+import io.github.charleshyf.commonllm.core.MessageRole;
+import io.github.charleshyf.commonllm.core.ModelRequest;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Base64;
+import java.util.List;
+
+public class FileInput {
+
+	public static void main(String[] args) throws IOException {
+		String base64 = Base64.getEncoder().encodeToString(Files.readAllBytes(Path.of("weather-report.pdf")));
+		Message message = new Message(MessageRole.USER, List.of(
+			ContentPart.fileBase64(base64, "application/pdf", "weather-report.pdf"),
+			ContentPart.text("总结这份文件")));
+
+		try (CommonLlm commonLlm = CommonLlm.create()) {
+			System.out.println(commonLlm.generate(ModelRequest.builder().provider("openai").addMessage(message).build()).getText());
+		}
+	}
+}
+```
+
+其他来源使用 `ContentPart.fileUrl(url, mimeType)` 与 `ContentPart.fileId(fileId, mimeType)`；`ContentPart.file(mimeType, base64, url, fileId, filename)` 按契约字段直接组装。
+
+| Provider | base64 | URL | fileId | `filename` |
+| --- | --- | --- | --- | --- |
+| OpenAI Responses | `input_file.file_data`（data URL） | `input_file.file_url` | `input_file.file_id` | 只在 base64 时发送且必须非空，缺失或为空字符串时报 `CONFIG_INVALID` |
+| OpenAI Chat Completions | `file.file_data`（data URL），只接受 `application/pdf` | 不支持 | `file.file_id`，只接受 `application/pdf` | 只在 base64 时发送且必须非空，缺失或为空字符串时报 `CONFIG_INVALID` |
+| Anthropic | `document` 的 base64 来源，只接受 `application/pdf` | `document` 的 URL 来源，只接受 `application/pdf` | `document` 的 file 来源，接受 `application/pdf` 与 `text/plain`，不发送 beta 头 | 不发送 |
+| Gemini | `inlineData` | `fileData.fileUri` | `fileData.fileUri` | 不发送 |
+
+校验规则：`file` 片段出现在 user 以外的消息、`mimeType` 为空、来源不是恰好一个或选中的来源为空字符串时，在 Provider 映射之前报 `CONFIG_INVALID`；Provider 不接受的来源或 `mimeType` 报 `SDK_UNSUPPORTED_FEATURE`，本库不在本地下载、解码或转换文件。OpenAI Responses 与 Gemini 不在本地拦截 `mimeType`，由厂商返回错误。
 
 ### 厂商原生参数
 没有统一的厂商参数通过 `providerOptions` 透传，配置中的 `native_options` 作为每次请求的默认值，请求级优先。透传走官方 SDK 的 extra body 机制（OpenAI / Anthropic 的 additional body properties，Gemini 的 `HttpOptions.extraBody`）。键名与本库已映射的字段重名时报 `CONFIG_INVALID`，不会静默覆盖。思考相关的键（OpenAI Responses `reasoning`、Chat Completions `reasoning_effort`、Anthropic `thinking`）只在请求设置了非空 `reasoning` 时才算已映射字段，未设置时可以经 `providerOptions` 传入 `xhigh`、`max` 等其他档位。Anthropic 的 `output_config` 按子键合并：本库写入的 `effort`（`reasoning.effort` 为 `LOW` / `MEDIUM` / `HIGH` 时）与 `format`（设置了 JSON Schema 输出时）与 `providerOptions.output_config` 中同名子键冲突时报 `CONFIG_INVALID`，其余子键原样合并；本库需要写入子键而 `providerOptions.output_config` 不是对象时同样报 `CONFIG_INVALID`。`reasoning` 为空对象或只含 `includeContent=false` 时视为未设置。
@@ -773,6 +814,9 @@ public class ErrorHandling {
 - Chat Completions 的输出上限映射为 `max_completion_tokens`；兼容端点只认 `max_tokens` 时请经 `providerOptions` 传入。
 - Chat Completions 没有请求思考内容的参数，`includeContent=true` 报 `SDK_UNSUPPORTED_FEATURE`；`openai-java` 4.105.0 的消息与 chunk 没有 `reasoning_content` 字段，本库从附加属性中读取兼容端点（如 DeepSeek）返回的 `reasoning_content`，回传时经附加属性写入 assistant 消息。
 - OpenAI Responses 的多段思考摘要合并为一段（以空行连接），回传时作为一段 summary 发送；`reasoning_text` 类型的思考内容不映射。
+- Gemini Java SDK 的 `inlineData.data` 为 `byte[]`，文件 base64 在本地解码后再由 SDK 编码，非法 base64 报 `CONFIG_INVALID`。
+- OpenAI（Responses 与 Chat Completions）的 base64 文件必须传入非空 `filename`，缺失时在发出请求前报 `CONFIG_INVALID`（流式以 `error` 事件结束），本地不补默认文件名；厂商对不带 `filename` 的 `file_data` 返回 400。
+- Anthropic 的 `text/plain` 文件只能经 `fileId` 使用，base64 纯文本请改用 `text` 片段。
 - Gemini 图片生成不支持蒙版、部分图片（`partialImages`）、指定输出格式与压缩率、`size` / `quality` / `background`，也不支持 URL 输入图片；`google-genai` 2.3.0 的 `ImageConfig` 虽有 `outputMimeType` 等字段，本库按设计不映射。Gemini 不支持原生多张，由库内循环完成。
 - OpenAI Images API 编辑多张图片时，SDK 以同一个 multipart 字段上传图片列表，各图使用第一张图片的 MIME 类型。
 - 图片生成不使用配置中的 `native_options`，厂商原生参数请经请求的 `providerOptions` 传入。
