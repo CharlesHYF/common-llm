@@ -18,7 +18,7 @@ common-llm 把 OpenAI、Anthropic、Google Gemini 三家模型 API，以及 Clau
 - **图片生成**：`generateImage` 与 `streamImage` 覆盖 OpenAI（Images API 或 Responses `image_generation` 工具，由 `image_api` 切换）与 Gemini（原生出图）的文生图、图生图，厂商支持时提供蒙版、部分图片与多张输出。
 - **官方 SDK 优先**：三家模型 API 全部经官方 SDK 调用；OpenAI 同时支持 Responses API 与 Chat Completions，可接入 OpenAI 兼容端点。
 - **Coding Agent**：Claude Code 与 Codex 统一提供 `run`、`runStream`、`resume`、`interrupt` 与能力查询，事件统一为 `started`、`message`、`tool_started`、`tool_completed`、`file_changed`、`approval_requested`、`usage`、`completed` 等类型。
-- **安全默认值**：审批请求未提供处理器时一律拒绝；Codex 默认 `workspace-write` 沙箱且关闭网络；参数以数组传给子进程，不拼接 shell；超时与取消会结束整个进程组。
+- **安全默认值**：审批请求未提供处理器时一律拒绝；Codex 默认 `workspace-write` 沙箱且关闭网络（TypeScript 显式关闭；Java、Go、Python 沿用 Codex 默认值，用户的 `config.toml` 可以改变它）；参数以数组传给子进程，不拼接 shell；超时与取消会结束 Agent 子进程及其子孙进程（各语言差异见各自 README 的已知限制）。
 - **统一错误分类**：19 个固定分类（如 `AUTH_FAILED`、`RATE_LIMITED`、`CLI_NOT_FOUND`），携带是否可重试、厂商错误码与请求 ID，错误信息自动脱敏。
 - **灵活配置**：YAML / JSON 配置文件，`${ENV}` 引用环境变量，可注入数据库等自定义 `ConfigProvider` 并在运行时 `reload`。
 - **不丢厂商能力**：`providerOptions` 透传厂商原生参数，`nativeClient()` 直接访问底层 SDK 客户端。
