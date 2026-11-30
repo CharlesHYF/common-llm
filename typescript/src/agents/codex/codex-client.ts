@@ -16,10 +16,8 @@ import {
 } from "../../core/agent-support.js";
 import { createError, isCommonLlmError } from "../../core/errors.js";
 import {
-	compareVersions,
-	parseVersion,
+	probeVersion,
 	resolveExecutable,
-	runCommand,
 } from "../../core/process.js";
 import { redactText } from "../../core/redaction.js";
 import { CodexExecEventConverter } from "./codex-mapper.js";
@@ -232,7 +230,7 @@ export class CodexAgentClient implements AgentClient {
 	}
 
 	/**
-	 * 解析可执行文件并执行 --version，低于最低支持版本时报 CLI_VERSION_UNSUPPORTED
+	 * 解析可执行文件并执行 --version，按失败原因报 CLI_PROCESS_FAILED、CLI_PROTOCOL_ERROR 或 CLI_VERSION_UNSUPPORTED
 	 */
 	private getRuntime(): Promise<CodexRuntime> {
 		if (this.runtimePromise === null) {
@@ -248,31 +246,7 @@ export class CodexAgentClient implements AgentClient {
 	private async probeRuntime(): Promise<CodexRuntime> {
 		const environment = buildChildEnvironment(this.environment, this.config.env_allowlist, {});
 		const executablePath = await resolveExecutable(this.config.executable_path, environment.PATH, AGENT_NAME);
-		let versionText: string;
-
-		try {
-			const output = await runCommand(executablePath, ["--version"], environment, 30);
-			versionText = output.stdout;
-		} catch (error) {
-			throw createError("CLI_PROCESS_FAILED", "执行 codex --version 失败", {
-				provider: AGENT_NAME,
-				cause: error,
-			});
-		}
-
-		const version = parseVersion(versionText);
-
-		if (version === null) {
-			throw createError("CLI_PROTOCOL_ERROR", "无法解析 codex --version 的输出", {
-				provider: AGENT_NAME,
-			});
-		}
-
-		if (compareVersions(version, MIN_CODEX_VERSION) < 0) {
-			throw createError("CLI_VERSION_UNSUPPORTED", `Codex ${version.text} 低于最低支持版本 ${MIN_CODEX_VERSION.text}`, {
-				provider: AGENT_NAME,
-			});
-		}
+		const version = await probeVersion(executablePath, environment, MIN_CODEX_VERSION, "Codex", AGENT_NAME);
 
 		return {
 			executablePath,

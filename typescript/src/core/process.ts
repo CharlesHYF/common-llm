@@ -1,7 +1,7 @@
 /**
  * 提供可执行文件定位、探测命令执行与子进程组终止等进程工具
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-11-30
  */
 
 import { execFile } from "node:child_process";
@@ -27,6 +27,12 @@ export interface SemanticVersion {
 }
 
 const MILLISECONDS_PER_SECOND = 1000;
+// 单条探测命令的最长执行秒数
+const PROBE_TIMEOUT_SECONDS = 30;
+// 版本探测失败时消息中保留的 stderr 末尾码点数
+const PROBE_STDERR_TAIL_CHARS = 500;
+// 版本号无法解析时消息中保留的 stdout 码点数
+const PROBE_STDOUT_PREVIEW_CHARS = 200;
 
 const trackedProcesses: Set<ChildProcess> = new Set();
 let isExitHookInstalled = false;
@@ -104,6 +110,88 @@ export function runCommand(executable: string, args: readonly string[], env: Nod
 				stdout,
 				stderr,
 			});
+		});
+	});
+}
+
+/**
+ * 执行 --version 并校验最低版本，进程失败报 CLI_PROCESS_FAILED，输出无法解析报 CLI_PROTOCOL_ERROR，版本过低报 CLI_VERSION_UNSUPPORTED
+ */
+export async function probeVersion(executablePath: string, env: NodeJS.ProcessEnv, minimum: SemanticVersion, displayName: string, provider: string): Promise<SemanticVersion> {
+	const commandText = `${executablePath} --version`;
+	const stdout = await runVersionCommand(executablePath, env, commandText, provider);
+	const version = parseVersion(stdout);
+
+	if (version === null) {
+		const stdoutPreview = Array.from(stdout.trim()).slice(0, PROBE_STDOUT_PREVIEW_CHARS).join("");
+
+		throw createError("CLI_PROTOCOL_ERROR", `无法从 ${commandText} 的输出解析版本号：${stdoutPreview}`, {
+			provider,
+		});
+	}
+
+	if (compareVersions(version, minimum) < 0) {
+		throw createError("CLI_VERSION_UNSUPPORTED", `${displayName} 当前版本 ${version.text}，最低要求 ${minimum.text}`, {
+			provider,
+		});
+	}
+
+	return version;
+}
+
+/**
+ * 执行 --version 并返回 stdout，启动失败、超时、被信号结束或非零退出时报 CLI_PROCESS_FAILED
+ */
+function runVersionCommand(executablePath: string, env: NodeJS.ProcessEnv, commandText: string, provider: string): Promise<string> {
+	return new Promise((resolve, reject) => {
+		execFile(executablePath, [
+			"--version",
+		], {
+			env,
+			timeout: PROBE_TIMEOUT_SECONDS * MILLISECONDS_PER_SECOND,
+			maxBuffer: 4 * 1024 * 1024,
+			windowsHide: true,
+			encoding: "utf8",
+		}, (error, stdout, stderr) => {
+			if (!error) {
+				resolve(stdout);
+				return;
+			}
+
+			if (error.code === "ENOENT") {
+				reject(createError("CLI_NOT_FOUND", `找不到可执行文件：${executablePath}`, {
+					provider,
+					cause: error,
+				}));
+				return;
+			}
+
+			let reason: string;
+			let statusCode: number | undefined;
+
+			if (typeof error.code === "string") {
+				reason = `无法执行：${error.message}`;
+			} else if (error.killed) {
+				reason = `超时，超过 ${PROBE_TIMEOUT_SECONDS} 秒未结束`;
+			} else if (typeof error.code === "number") {
+				reason = `失败，退出码 ${error.code}`;
+				statusCode = error.code;
+			} else {
+				reason = `失败，进程被信号 ${error.signal ?? "未知"} 结束`;
+			}
+
+			let message = `执行 ${commandText} ${reason}`;
+			const stderrTail = Array.from(stderr.trim()).slice(-PROBE_STDERR_TAIL_CHARS).join("");
+
+			if (stderrTail !== "") {
+				message = `${message}，stderr：${stderrTail}`;
+			}
+
+			reject(createError("CLI_PROCESS_FAILED", message, {
+				provider,
+				retriable: false,
+				statusCode,
+			}));
 		});
 	});
 }

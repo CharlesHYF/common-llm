@@ -1118,9 +1118,9 @@ await llm.close();
 | `PROVIDER_ERROR` | 5xx（可重试）、其余 4xx（含 OpenAI 内容审核拒绝 `moderation_blocked`）、Gemini 未返回图片（`vendorCode` 为 finishReason）、Agent 结果失败 | 视状态码 |
 | `SDK_UNSUPPORTED_FEATURE` | 请求了 Provider / Agent / CLI 不支持的能力，或图片请求用了所选路径不支持的字段 | 否 |
 | `CLI_NOT_FOUND` | 可执行文件不存在 | 否 |
-| `CLI_VERSION_UNSUPPORTED` | CLI 版本低于最低支持版本 | 否 |
-| `CLI_PROCESS_FAILED` | 非零退出且没有结果、输出超过上限 | 否 |
-| `CLI_PROTOCOL_ERROR` | 单行超过上限、Codex 输出非法 JSON、进程结束但没有结果 | 否 |
+| `CLI_VERSION_UNSUPPORTED` | `--version` 解析出的版本低于最低支持版本 | 否 |
+| `CLI_PROCESS_FAILED` | 非零退出且没有结果、输出超过上限；`--version` 非零退出、被信号结束、超时或无法启动（消息含命令、退出码或原因与 stderr 末尾） | 否 |
+| `CLI_PROTOCOL_ERROR` | 单行超过上限、Codex 输出非法 JSON、进程结束但没有结果；`--version` 退出码为 0 但解析不到版本号 | 否 |
 | `AGENT_APPROVAL_REQUIRED` | 预留，本实现当前不产生 | 否 |
 | `SANDBOX_DENIED` | 预留，本实现当前不产生 | 否 |
 | `INTERNAL_ERROR` | 本库自身缺陷 | 否 |

@@ -1,13 +1,12 @@
 /**
  * 探测 Claude Code 可执行文件、版本与 claude -p --help 支持的参数集合
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-11-30
  */
 
 import { createError } from "../../core/errors.js";
 import {
-	compareVersions,
-	parseVersion,
+	probeVersion,
 	resolveExecutable,
 	runCommand,
 } from "../../core/process.js";
@@ -34,21 +33,7 @@ export const MIN_CLAUDE_CODE_VERSION: SemanticVersion = {
  */
 export async function probeClaudeCode(executable: string, environment: Record<string, string>): Promise<ClaudeCodeRuntime> {
 	const executablePath = await resolveExecutable(executable, environment.PATH, "claude_code");
-	const versionOutput = await runProbe(executablePath, ["--version"], environment);
-	const version = parseVersion(versionOutput);
-
-	if (version === null) {
-		throw createError("CLI_PROTOCOL_ERROR", "无法解析 claude --version 的输出", {
-			provider: "claude_code",
-		});
-	}
-
-	if (compareVersions(version, MIN_CLAUDE_CODE_VERSION) < 0) {
-		throw createError("CLI_VERSION_UNSUPPORTED", `Claude Code ${version.text} 低于最低支持版本 ${MIN_CLAUDE_CODE_VERSION.text}`, {
-			provider: "claude_code",
-		});
-	}
-
+	const version = await probeVersion(executablePath, environment, MIN_CLAUDE_CODE_VERSION, "Claude Code", "claude_code");
 	const helpOutput = await runProbe(executablePath, ["-p", "--help"], environment);
 
 	return {
