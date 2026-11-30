@@ -41,6 +41,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -50,7 +51,7 @@ import java.util.regex.Pattern;
 /**
  * 通过 claude -p 子进程调用 Claude Code 的 Agent 客户端
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-11-30
  */
 public final class ClaudeCodeAgentClient implements AgentClient {
 
@@ -68,6 +69,7 @@ public final class ClaudeCodeAgentClient implements AgentClient {
 	private final AgentRunTracker runTracker;
 	private final ScheduledExecutorService scheduler;
 	private ProbeResult probeResult;
+	private volatile boolean isClosed;
 
 	public ClaudeCodeAgentClient(AgentConfig config, IdGenerator idGenerator, Map<String, String> environment) {
 		this.config = config;
@@ -140,10 +142,14 @@ public final class ClaudeCodeAgentClient implements AgentClient {
 		return new AgentCapability(ClaudeStreamMapper.AGENT, "cli", probe.executable.toString(), probe.version.toString(), features, eventTypes, new ArrayList<>(probe.supportedOptions));
 	}
 
+	/**
+	 * 先停止定时器再关闭运行，关闭后提交的延迟收尾任务一律改为立即结束进程树
+	 */
 	@Override
 	public void close() {
-		runTracker.cancelAll();
+		isClosed = true;
 		scheduler.shutdownNow();
+		runTracker.closeAll();
 
 		synchronized (this) {
 			probeResult = null;
@@ -226,6 +232,10 @@ public final class ClaudeCodeAgentClient implements AgentClient {
 	}
 
 	private ClaudeRun startRun(AgentRequest request, boolean isStreaming) {
+		if (isClosed) {
+			throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "Claude Code 客户端已关闭", ClaudeStreamMapper.AGENT);
+		}
+
 		validateRequest(request);
 		ProbeResult probe = probe();
 		Path workingDirectory = WorkingDirectoryResolver.resolve(request.getWorkingDirectory(), config.getWorkingDirectory(), ClaudeStreamMapper.AGENT);
@@ -434,10 +444,17 @@ public final class ClaudeCodeAgentClient implements AgentClient {
 
 		private void start(List<String> command, Path workingDirectory, Map<String, String> processEnvironment) {
 			ProcessLimits limits = new ProcessLimits(config.getMaxOutputBytes(), config.getMaxLineBytes(), config.getMaxStderrBytes(), killGrace);
-			runTracker.register(runId, this::cancel);
+			runTracker.register(runId, this::cancel, this::closeRun);
 			process = ManagedProcess.start(command, workingDirectory, processEnvironment, limits, this, ClaudeStreamMapper.AGENT);
 			process.writeAndCloseStdin(prompt);
-			scheduler.schedule(this::onTimeout, timeout.toMillis(), TimeUnit.MILLISECONDS);
+
+			try {
+				scheduler.schedule(this::onTimeout, timeout.toMillis(), TimeUnit.MILLISECONDS);
+			} catch (RejectedExecutionException exception) {
+				// 启动期间客户端被关闭，结束刚启动的进程树后按客户端已关闭失败
+				terminateAsync();
+				throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "Claude Code 客户端已关闭", ClaudeStreamMapper.AGENT);
+			}
 		}
 
 		@Override
@@ -447,7 +464,19 @@ public final class ClaudeCodeAgentClient implements AgentClient {
 
 			// 输出 result 后进程应自行退出，超过 kill_grace 仍存活则结束进程树
 			if (!hadTerminalEvent && emitter.hasTerminalEvent()) {
+				scheduleTerminateAfterKillGrace();
+			}
+		}
+
+		/**
+		 * kill_grace 后结束仍存活的进程树，客户端关闭后定时器拒绝任务时立即结束
+		 */
+		private void scheduleTerminateAfterKillGrace() {
+			try {
 				scheduler.schedule(this::terminateIfAlive, killGrace.toMillis(), TimeUnit.MILLISECONDS);
+			} catch (RejectedExecutionException exception) {
+				// 定时器只在 close 后拒绝任务，运行已无法延迟收尾，结束进程树时仍按 kill_grace 先发结束信号再强制结束
+				terminateIfAlive();
 			}
 		}
 
@@ -509,6 +538,14 @@ public final class ClaudeCodeAgentClient implements AgentClient {
 
 			isCancelled = true;
 			terminateAsync();
+		}
+
+		/**
+		 * 客户端关闭时取消未结束的运行，已输出 result 但仍存活的进程同样结束
+		 */
+		private void closeRun() {
+			cancel();
+			terminateIfAlive();
 		}
 
 		private void terminateAsync() {

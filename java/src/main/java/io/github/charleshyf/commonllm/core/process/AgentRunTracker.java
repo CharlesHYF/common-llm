@@ -11,9 +11,9 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
 
 /**
- * 限制单个 AgentClient 的并发运行数并按 runId 登记取消操作
+ * 限制单个 AgentClient 的并发运行数并按 runId 登记取消与关闭操作
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-11-30
  */
 public final class AgentRunTracker {
 
@@ -21,6 +21,7 @@ public final class AgentRunTracker {
 	private final int maxConcurrentRuns;
 	private final Semaphore permits;
 	private final Map<String, Runnable> cancelActions = new ConcurrentHashMap<>();
+	private final Map<String, Runnable> closeActions = new ConcurrentHashMap<>();
 
 	public AgentRunTracker(String agent, int maxConcurrentRuns) {
 		this.agent = agent;
@@ -37,14 +38,20 @@ public final class AgentRunTracker {
 		}
 	}
 
-	public void register(String runId, Runnable cancelAction) {
+	/**
+	 * 登记运行的取消操作与客户端关闭时执行的关闭操作
+	 */
+	public void register(String runId, Runnable cancelAction, Runnable closeAction) {
 		cancelActions.put(runId, cancelAction);
+		closeActions.put(runId, closeAction);
 	}
 
 	/**
 	 * 运行结束时注销并释放名额，重复调用只释放一次
 	 */
 	public void release(String runId) {
+		closeActions.remove(runId);
+
 		if (cancelActions.remove(runId) != null) {
 			permits.release();
 		}
@@ -64,11 +71,14 @@ public final class AgentRunTracker {
 		return true;
 	}
 
-	public void cancelAll() {
-		List<Runnable> actions = new ArrayList<>(cancelActions.values());
+	/**
+	 * 客户端关闭时对所有未结束的运行执行关闭操作
+	 */
+	public void closeAll() {
+		List<Runnable> actions = new ArrayList<>(closeActions.values());
 
-		for (Runnable cancelAction : actions) {
-			cancelAction.run();
+		for (Runnable closeAction : actions) {
+			closeAction.run();
 		}
 	}
 }

@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -37,7 +38,7 @@ import java.util.concurrent.TimeoutException;
 /**
  * 单次 Codex 运行：App Server 进程、握手、线程与 turn 生命周期、审批、中断与超时
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-11-30
  */
 final class CodexRun {
 
@@ -91,10 +92,18 @@ final class CodexRun {
 	 */
 	void start(List<String> command, Map<String, String> processEnvironment) {
 		ProcessLimits limits = new ProcessLimits(config.getMaxOutputBytes(), config.getMaxLineBytes(), config.getMaxStderrBytes(), killGrace);
-		runTracker.register(runId, this::cancel);
+		runTracker.register(runId, this::cancel, this::closeRun);
 		process = ManagedProcess.start(command, settings.workingDirectory, processEnvironment, limits, connection, CodexEventMapper.AGENT);
 		connection.attach(process);
-		scheduler.schedule(this::onTimeout, timeout.toMillis(), TimeUnit.MILLISECONDS);
+
+		try {
+			scheduler.schedule(this::onTimeout, timeout.toMillis(), TimeUnit.MILLISECONDS);
+		} catch (RejectedExecutionException exception) {
+			// 启动期间客户端被关闭，结束刚启动的进程树后按客户端已关闭失败
+			terminateAsync();
+			throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "Codex 客户端已关闭", CodexEventMapper.AGENT);
+		}
+
 		Thread runThread = new Thread(this::execute, "common-llm-codex-run-" + runId);
 		runThread.setDaemon(true);
 		runThread.start();
@@ -129,11 +138,24 @@ final class CodexRun {
 				sendInterrupt();
 			}
 		} catch (CommonLlmException exception) {
+			// 进程已退出或已记录超时、取消、输出超限时由 onExit 按结束原因组装终止事件，避免与读取线程竞争
+			if (hasStopCause() || exception.getCategory() == ErrorCategory.CLI_PROCESS_FAILED) {
+				scheduleAfterKillGrace(this::terminateIfAlive);
+				return;
+			}
+
 			if (!emitter.hasTerminalEvent() && !exitFuture.isDone()) {
 				emitter.emit(AgentEvent.builder(AgentEventType.FAILED).error(exception.getErrorInfo()));
 				process.terminate();
 			}
 		}
+	}
+
+	/**
+	 * 是否已记录超时、取消或输出超限，这些结束原因在结束进程前写入
+	 */
+	private boolean hasStopCause() {
+		return isTimedOut || isCancelRequested || isForcedCancel || violationError != null;
 	}
 
 	/**
@@ -336,7 +358,19 @@ final class CodexRun {
 	 */
 	private void finishAfterTerminal() {
 		process.closeStdin();
-		scheduler.schedule(this::terminateIfAlive, killGrace.toMillis(), TimeUnit.MILLISECONDS);
+		scheduleAfterKillGrace(this::terminateIfAlive);
+	}
+
+	/**
+	 * 在 kill_grace 后执行收尾任务，客户端关闭后定时器拒绝任务时立即结束仍存活的进程树
+	 */
+	private void scheduleAfterKillGrace(Runnable task) {
+		try {
+			scheduler.schedule(task, killGrace.toMillis(), TimeUnit.MILLISECONDS);
+		} catch (RejectedExecutionException exception) {
+			// 定时器只在 close 后拒绝任务，运行已无法延迟收尾，结束进程树时仍按 kill_grace 先发结束信号再强制结束
+			terminateIfAlive();
+		}
 	}
 
 	private void terminateIfAlive() {
@@ -368,7 +402,15 @@ final class CodexRun {
 			sendInterrupt();
 		}
 
-		scheduler.schedule(this::forceCancel, killGrace.toMillis(), TimeUnit.MILLISECONDS);
+		scheduleAfterKillGrace(this::forceCancel);
+	}
+
+	/**
+	 * 客户端关闭时取消运行并结束仍存活的进程树，定时器已停止，取消的延迟任务会改为立即执行
+	 */
+	private void closeRun() {
+		cancel();
+		terminateIfAlive();
 	}
 
 	private synchronized void sendInterrupt() {

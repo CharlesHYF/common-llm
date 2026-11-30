@@ -40,7 +40,7 @@ import java.util.concurrent.ScheduledExecutorService;
 /**
  * 通过 codex app-server stdio JSON-RPC 调用 Codex 的 Agent 客户端
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-11-30
  */
 public final class CodexAgentClient implements AgentClient {
 
@@ -57,6 +57,7 @@ public final class CodexAgentClient implements AgentClient {
 	private Path executable;
 	private CliVersion version;
 	private boolean isHandshakeVerified;
+	private volatile boolean isClosed;
 
 	public CodexAgentClient(AgentConfig config, IdGenerator idGenerator, Map<String, String> environment) {
 		this.config = config;
@@ -128,10 +129,14 @@ public final class CodexAgentClient implements AgentClient {
 		return new AgentCapability(CodexEventMapper.AGENT, "app_server", executable.toString(), version.toString(), features, eventTypes, null);
 	}
 
+	/**
+	 * 先停止定时器再关闭运行，关闭后提交的延迟收尾任务一律改为立即结束进程树
+	 */
 	@Override
 	public void close() {
-		runTracker.cancelAll();
+		isClosed = true;
 		scheduler.shutdownNow();
+		runTracker.closeAll();
 
 		synchronized (this) {
 			executable = null;
@@ -175,6 +180,10 @@ public final class CodexAgentClient implements AgentClient {
 	}
 
 	private CodexRun startRun(AgentRequest request) {
+		if (isClosed) {
+			throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "Codex 客户端已关闭", CodexEventMapper.AGENT);
+		}
+
 		CodexRun.CodexRunSettings settings = buildSettings(request);
 		probeExecutable();
 		Map<String, String> processEnvironment = buildEnvironment(request.getEnvAllowlist());
