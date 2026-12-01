@@ -933,6 +933,10 @@ public class ErrorHandling {
 | `ProviderSwitchExample` | 同时配置官方 OpenAI 与本地 vLLM 兼容端点并按实例名切换 |
 | `DatabaseConfigProviderExample` | 把配置表映射为 `ConfigProvider` 并演示 `reload()` |
 | `ImageGenerationExample` | 文生图并把图片保存到文件，参数为 Provider 实例名（默认 `openai`）与输出目录（默认 `generated-images`） |
+| `EmbeddingExample` | 对两条中文文本生成向量并打印维度与输入 token，参数为 Provider 实例名（默认 `openai`） |
+| `ReasoningExample` | 开启思考并按顺序打印思考内容、正文与 reasoning token，参数为 Provider 实例名（默认 `anthropic`） |
+| `FileInputExample` | 以 base64 发送本地 PDF 并要求一句话概括，参数为本地 PDF 路径（必填）与 Provider 实例名（默认 `openai`） |
+| `PromptCachingExample` | 在长 system 文本上设置缓存断点并连续请求两次，打印输入 token 与缓存命中 token，参数为 Provider 实例名（默认 `anthropic`） |
 
 先安装库，再编译示例并导出运行时类路径：
 ```bash
