@@ -1173,6 +1173,10 @@ await llm.close();
 | `examples/multi-provider-config.ts` | 同时配置 OpenAI 与兼容端点并按实例名调用 | `node examples/multi-provider-config.ts` |
 | `examples/database-config-provider.ts` | 用内存表实现 `ConfigProvider` 并 reload | `node examples/database-config-provider.ts` |
 | `examples/image-generation.ts` | 文生图并把图片保存到文件 | `node examples/image-generation.ts openai ./output` |
+| `examples/embedding.ts` | 对两条文本生成向量并打印维度与用量 | `node examples/embedding.ts openai` |
+| `examples/reasoning.ts` | 开启思考并按顺序打印思考内容、正文与思考 token | `node examples/reasoning.ts anthropic` |
+| `examples/file-input.ts` | 以 base64 发送本地 PDF 并要求一句话概括 | `node examples/file-input.ts ./report.pdf openai` |
+| `examples/prompt-caching.ts` | 在 system 片段设置缓存断点并对比两次请求的缓存命中 | `node examples/prompt-caching.ts anthropic` |
 
 ## 许可证
 [MIT](../LICENSE)
