@@ -742,6 +742,9 @@ async def generate_or_none(llm: CommonLlm) -> str | None:
 | `examples/config_switch.py` | 同时配置官方 OpenAI 与 OpenAI 兼容端点，按实例名切换 | `uv run python examples/config_switch.py` |
 | `examples/image_generation.py` | 文生图并把结果保存到文件 | `uv run python examples/image_generation.py openai ./output` |
 | `examples/embedding.py` | 计算多条文本的向量并打印维度 | `uv run python examples/embedding.py openai` |
+| `examples/reasoning.py` | 开启思考并返回思考内容，按顺序打印思考片段、正文与推理 token | `uv run python examples/reasoning.py anthropic` |
+| `examples/file_input.py` | 以 base64 发送本地 PDF，要求一句话概括内容 | `uv run python examples/file_input.py ./sample.pdf openai` |
+| `examples/prompt_caching.py` | 在较长的 system 文本上设置缓存断点，连续请求两次对比 `cached_input_tokens` | `uv run python examples/prompt_caching.py anthropic` |
 | `examples/database_config_provider.py` | 用 `sqlite3` 配置表实现 `ConfigProvider` 并演示 `reload()` | `uv run python examples/database_config_provider.py` |
 
 ## 许可证
