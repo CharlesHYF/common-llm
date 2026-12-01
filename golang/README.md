@@ -897,6 +897,10 @@ if errors.As(err, &commonErr) {
 | `config-switch` | 运行时覆盖配置，同时启用官方 OpenAI 与 OpenAI 兼容端点并切换调用 | `go run ./examples/config-switch` |
 | `image-generation` | 文生图并把生成的图片保存到当前目录 | `go run ./examples/image-generation` |
 | `database-config-provider` | 把配置表映射为 `ConfigProvider`（`database/sql` 实现与内存实现），演示 `Reload` | `go run ./examples/database-config-provider` |
+| `embedding` | 对两条中文文本发起文本向量化，打印每条的下标与向量维度、模型名与输入 token | `go run ./examples/embedding [Provider 实例名，默认 openai]` |
+| `reasoning` | 开启思考参数并要求返回思考内容，按顺序打印思考片段与正文及 `ReasoningTokens` | `go run ./examples/reasoning [Provider 实例名，默认 anthropic]` |
+| `file-input` | 以 base64 文件片段发送本地 PDF（带 `Filename`），要求模型一句话概括 | `go run ./examples/file-input <PDF 路径> [Provider 实例名，默认 openai]` |
+| `prompt-caching` | 在较长的 system 文本片段上设置 `CacheControl`，连续请求两次对比 `CachedInputTokens` | `go run ./examples/prompt-caching [Provider 实例名，默认 anthropic]` |
 
 ## 许可证
 MIT，见仓库根目录 [LICENSE](../LICENSE)。
