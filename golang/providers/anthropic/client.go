@@ -1,6 +1,6 @@
 // Anthropic Provider 适配器：经官方 anthropic-sdk-go 的 Messages API 调用
 // 创建日期：2026-11-16
-// 修改日期：2026-11-30
+// 修改日期：2026-12-17
 
 package anthropic
 
@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	sdk "github.com/anthropics/anthropic-sdk-go/v2"
 	"github.com/anthropics/anthropic-sdk-go/v2/option"
@@ -62,10 +63,11 @@ type Options struct {
 
 // Client Anthropic 适配器，实现 core.ModelClient。
 type Client struct {
-	config config.ProviderConfig
-	native sdk.Client
-	logger *slog.Logger
-	ids    core.IDGenerator
+	isClosed atomic.Bool
+	config   config.ProviderConfig
+	native   sdk.Client
+	logger   *slog.Logger
+	ids      core.IDGenerator
 }
 
 // New 按配置创建官方 SDK 客户端，不读取 ANTHROPIC_* 环境变量，重试交给 SDK。
@@ -343,7 +345,7 @@ func (c *Client) stream(ctx context.Context, request *core.ModelRequest, prepare
 		}
 	}
 
-	streamErr := core.NewError(core.CategoryProviderError, "流在收到 message_stop 前结束", c.config.Name)
+	streamErr := core.NewError(core.CategoryProviderError, "流在收到 message_stop 前结束", c.config.Name).WithRetriable(true)
 	if err := stream.Err(); err != nil {
 		streamErr = c.mapError(ctx, err)
 	}
@@ -369,13 +371,18 @@ func (c *Client) NativeClient() any {
 	return c.native
 }
 
-// Close SDK 客户端没有需要释放的资源。
+// Close 拒绝后续请求。
 func (c *Client) Close() error {
+	c.isClosed.Store(true)
 	return nil
 }
 
 // prepare 校验请求、解析模型与 max_tokens，组装参数与请求级选项
 func (c *Client) prepare(request *core.ModelRequest, traceID string) (*preparedRequest, error) {
+	if c.isClosed.Load() {
+		return nil, core.NewError(core.CategoryConfigInvalid, "客户端已关闭", c.config.Name)
+	}
+
 	if err := core.ValidateModelRequest(request, c.config.Name); err != nil {
 		return nil, err
 	}

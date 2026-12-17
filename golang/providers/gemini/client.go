@@ -1,6 +1,6 @@
 // Gemini Provider 适配器：经官方 google.golang.org/genai 的 generateContent 调用
 // 创建日期：2026-11-16
-// 修改日期：2026-11-30
+// 修改日期：2026-12-17
 
 package gemini
 
@@ -9,12 +9,15 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"iter"
 	"log/slog"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"google.golang.org/genai"
 
@@ -22,6 +25,17 @@ import (
 	"github.com/CharlesHYF/common-llm/golang/core"
 	"github.com/CharlesHYF/common-llm/golang/internal/providerkit"
 )
+
+var generatedCallID = regexp.MustCompile("^gemini_call_[0-9]+$")
+
+// resolveVendorCallID 本地生成的 gemini_call_<序号> 回传时为空，其余标识原样回传
+func resolveVendorCallID(part core.ContentPart) string {
+	if generatedCallID.MatchString(part.ID) {
+		return ""
+	}
+
+	return part.ID
+}
 
 // mappedTopLevelKeys 由适配器映射的请求体顶层字段，providerOptions 不得重名
 var mappedTopLevelKeys = []string{
@@ -73,6 +87,7 @@ type Options struct {
 
 // Client Gemini 适配器，实现 core.ModelClient。
 type Client struct {
+	isClosed    atomic.Bool
 	config      config.ProviderConfig
 	logger      *slog.Logger
 	ids         core.IDGenerator
@@ -110,10 +125,12 @@ func (c *Client) nativeClient(ctx context.Context) (*genai.Client, error) {
 
 	timeout := providerkit.RequestTimeout(&core.ModelRequest{}, c.config)
 	attempts := int32(c.config.MaxRetries + 1)
+	httpClient := providerkit.NewHTTPClient(c.config.ConnectTimeoutSeconds)
+	httpClient.Transport = streamTransport{RoundTripper: httpClient.Transport}
 	clientConfig := &genai.ClientConfig{
 		APIKey:     c.config.APIKey,
 		Backend:    genai.BackendGeminiAPI,
-		HTTPClient: providerkit.NewHTTPClient(c.config.ConnectTimeoutSeconds),
+		HTTPClient: httpClient,
 		HTTPOptions: genai.HTTPOptions{
 			BaseURL:      c.config.BaseURL,
 			Timeout:      &timeout,
@@ -147,7 +164,8 @@ func (c *Client) Generate(ctx context.Context, request *core.ModelRequest) (*cor
 	}
 
 	callLogger := providerkit.NewCallLogger(c.logger, c.config.Name, prepared.model, prepared.traceID)
-	response, err := prepared.native.Models.GenerateContent(ctx, prepared.model, prepared.contents, prepared.config)
+	usage := &usageFields{}
+	response, err := prepared.native.Models.GenerateContent(context.WithValue(ctx, usageKey{}, usage), prepared.model, prepared.contents, prepared.config)
 
 	if err != nil {
 		commonErr := c.mapError(ctx, err)
@@ -155,14 +173,15 @@ func (c *Client) Generate(ctx context.Context, request *core.ModelRequest) (*cor
 		return nil, commonErr
 	}
 
-	collected, finishReason := collectParts(response, 0)
+	collected, finishReason := collectParts(response, map[string]bool{})
 	contentParts := []core.ContentPart{}
 
 	for _, collectedPart := range collected {
 		contentParts = append(contentParts, collectedPart.part)
 	}
 
-	mapped := core.BuildModelResponse(c.config.Name, core.NonEmptyStringPtr(response.ModelVersion), core.NonEmptyStringPtr(response.ResponseID), contentParts, mapFinishReason(finishReason, hasToolCall(contentParts)), core.NonEmptyStringPtr(finishReason), mapUsage(response.UsageMetadata), prepared.traceID, nil)
+	finish, reason := resolveFinish(finishReason, readBlockReason(response), hasToolCall(contentParts))
+	mapped := core.BuildModelResponse(c.config.Name, core.NonEmptyStringPtr(response.ModelVersion), core.NonEmptyStringPtr(response.ResponseID), contentParts, finish, reason, mapUsage(response.UsageMetadata, usage), prepared.traceID, nil)
 
 	if request.IncludeRawResponse {
 		raw, marshalErr := json.Marshal(response)
@@ -196,13 +215,22 @@ func (c *Client) Stream(ctx context.Context, request *core.ModelRequest) iter.Se
 		var model *string
 		var responseID *string
 		accumulated := []collectedPart{}
+		usedIDs := map[string]bool{}
+		blockReason := ""
 		toolCount := 0
 		finishReason := ""
 		var lastUsage *genai.GenerateContentResponseUsageMetadata
 
-		for chunk, chunkErr := range prepared.native.Models.GenerateContentStream(ctx, prepared.model, prepared.contents, prepared.config) {
+		fields := &usageFields{}
+		streamContext := context.WithValue(ctx, usageKey{}, fields)
+		for chunk, chunkErr := range prepared.native.Models.GenerateContentStream(streamContext, prepared.model, prepared.contents, prepared.config) {
 			if chunkErr != nil {
 				streamErr := c.mapError(ctx, chunkErr)
+				var syntaxError *json.SyntaxError
+				if streamErr.Info.Category == core.CategoryProviderError && errors.As(chunkErr, &syntaxError) {
+					streamErr = core.NewError(core.CategoryProviderError, "Gemini 流返回了无效分片", c.config.Name).WithRetriable(true)
+				}
+
 				yield(builder.ErrorEvent(streamErr))
 				return
 			}
@@ -217,7 +245,7 @@ func (c *Client) Stream(ctx context.Context, request *core.ModelRequest) iter.Se
 				}
 			}
 
-			chunkParts, chunkFinish := collectParts(chunk, toolCount)
+			chunkParts, chunkFinish := collectParts(chunk, usedIDs)
 
 			for _, chunkPart := range chunkParts {
 				event, hasEvent := buildStreamEvent(builder, chunkPart.part, toolCount)
@@ -233,13 +261,21 @@ func (c *Client) Stream(ctx context.Context, request *core.ModelRequest) iter.Se
 				}
 			}
 
-			if chunkFinish != "" {
+			if isFinishReason(chunkFinish) {
 				finishReason = chunkFinish
 			}
+
+			blockReason = core.FirstNonEmpty(readBlockReason(chunk), blockReason)
 
 			if chunk.UsageMetadata != nil {
 				lastUsage = chunk.UsageMetadata
 			}
+		}
+
+		if finishReason == "" && blockReason == "" {
+			streamErr := core.NewError(core.CategoryProviderError, "Gemini 流缺少结束原因", c.config.Name).WithRetriable(true)
+			yield(builder.ErrorEvent(streamErr))
+			return
 		}
 
 		finalParts := []core.ContentPart{}
@@ -247,13 +283,14 @@ func (c *Client) Stream(ctx context.Context, request *core.ModelRequest) iter.Se
 			finalParts = append(finalParts, accumulatedPart.part)
 		}
 
-		usage := mapUsage(lastUsage)
+		usage := mapUsage(lastUsage, fields)
 
 		if lastUsage != nil && !yield(builder.UsageEvent(usage)) {
 			return
 		}
 
-		response := core.BuildModelResponse(c.config.Name, model, responseID, finalParts, mapFinishReason(finishReason, toolCount > 0), core.NonEmptyStringPtr(finishReason), usage, builder.TraceID(), nil)
+		finish, reason := resolveFinish(finishReason, blockReason, toolCount > 0)
+		response := core.BuildModelResponse(c.config.Name, model, responseID, finalParts, finish, reason, usage, builder.TraceID(), nil)
 		yield(builder.Completed(response))
 	}
 }
@@ -338,13 +375,18 @@ func (c *Client) NativeClient() any {
 	return native
 }
 
-// Close SDK 客户端没有需要释放的资源。
+// Close 拒绝后续请求。
 func (c *Client) Close() error {
+	c.isClosed.Store(true)
 	return nil
 }
 
 // prepare 校验请求、检查 providerOptions 冲突并组装 SDK 参数
 func (c *Client) prepare(ctx context.Context, request *core.ModelRequest, traceID string) (*preparedRequest, error) {
+	if c.isClosed.Load() {
+		return nil, core.NewError(core.CategoryConfigInvalid, "客户端已关闭", c.config.Name)
+	}
+
 	if err := core.ValidateModelRequest(request, c.config.Name); err != nil {
 		return nil, err
 	}
@@ -485,7 +527,7 @@ func buildThinkingConfig(reasoning *core.Reasoning) *genai.ThinkingConfig {
 func buildContents(messages []core.Message, provider string) ([]*genai.Content, *genai.Content, error) {
 	contents := []*genai.Content{}
 	systemParts := []*genai.Part{}
-	toolNames := map[string]string{}
+	calls := map[string]core.ContentPart{}
 
 	for _, message := range messages {
 		switch message.Role {
@@ -503,7 +545,7 @@ func buildContents(messages []core.Message, provider string) ([]*genai.Content, 
 
 			contents = append(contents, &genai.Content{Role: genai.RoleUser, Parts: parts})
 		case core.RoleAssistant:
-			parts, err := buildModelParts(message.Content, toolNames)
+			parts, err := buildModelParts(message.Content, calls)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -517,14 +559,20 @@ func buildContents(messages []core.Message, provider string) ([]*genai.Content, 
 					continue
 				}
 
+				call, exists := calls[part.ToolCallID]
+				if !exists {
+					return nil, nil, core.NewError(core.CategoryConfigInvalid, "Gemini 工具结果缺少对应的工具调用", provider)
+				}
+
+				delete(calls, part.ToolCallID)
 				responseKey := "output"
 				if part.IsError {
 					responseKey = "error"
 				}
 
 				parts = append(parts, &genai.Part{FunctionResponse: &genai.FunctionResponse{
-					ID:       part.ToolCallID,
-					Name:     toolNames[part.ToolCallID],
+					ID:       resolveVendorCallID(call),
+					Name:     call.Name,
 					Response: map[string]any{responseKey: part.Content},
 				}})
 			}
@@ -541,7 +589,7 @@ func buildContents(messages []core.Message, provider string) ([]*genai.Content, 
 }
 
 // buildModelParts 按片段顺序映射 assistant 文本、思考片段与历史函数调用，只有签名的 reasoning 片段把签名挂到紧随其后的文本或函数调用上
-func buildModelParts(contentParts []core.ContentPart, toolNames map[string]string) ([]*genai.Part, error) {
+func buildModelParts(contentParts []core.ContentPart, calls map[string]core.ContentPart) ([]*genai.Part, error) {
 	parts := []*genai.Part{}
 	var pendingSignature []byte
 
@@ -558,9 +606,13 @@ func buildModelParts(contentParts []core.ContentPart, toolNames map[string]strin
 				}
 			}
 
-			toolNames[part.ID] = part.Name
+			if args == nil || validateNumbers(args) != nil {
+				return nil, core.NewError(core.CategoryConfigInvalid, "工具参数必须是 JSON 对象且整数不得超出安全范围", "")
+			}
+
+			calls[part.ID] = part
 			parts = append(parts, &genai.Part{
-				FunctionCall:     &genai.FunctionCall{ID: part.ID, Name: part.Name, Args: args},
+				FunctionCall:     &genai.FunctionCall{ID: resolveVendorCallID(part), Name: part.Name, Args: args},
 				ThoughtSignature: pendingSignature,
 			})
 			pendingSignature = nil
@@ -739,8 +791,28 @@ type collectedPart struct {
 	hasSignature bool
 }
 
+// normalizeArgumentZeros 将参数中的负零转换为统一的 JSON 数字零。
+func normalizeArgumentZeros(value any) any {
+	switch current := value.(type) {
+	case float64:
+		if current == 0 {
+			return float64(0)
+		}
+	case map[string]any:
+		for key, child := range current {
+			current[key] = normalizeArgumentZeros(child)
+		}
+	case []any:
+		for index, child := range current {
+			current[index] = normalizeArgumentZeros(child)
+		}
+	}
+
+	return value
+}
+
 // collectParts 按顺序提取首个候选的思考、文本与函数调用片段，缺少 id 的函数调用按出现顺序生成 gemini_call_<序号>
-func collectParts(response *genai.GenerateContentResponse, toolOffset int) ([]collectedPart, string) {
+func collectParts(response *genai.GenerateContentResponse, usedIDs map[string]bool) ([]collectedPart, string) {
 	collected := []collectedPart{}
 
 	if response == nil || len(response.Candidates) == 0 || response.Candidates[0] == nil {
@@ -748,7 +820,6 @@ func collectParts(response *genai.GenerateContentResponse, toolOffset int) ([]co
 	}
 
 	candidate := response.Candidates[0]
-	toolCount := toolOffset
 
 	if candidate.Content == nil {
 		return collected, string(candidate.FinishReason)
@@ -774,18 +845,27 @@ func collectParts(response *genai.GenerateContentResponse, toolOffset int) ([]co
 		}
 
 		if part.FunctionCall != nil {
-			callID := core.FirstNonEmpty(part.FunctionCall.ID, "gemini_call_"+strconv.Itoa(toolCount))
-			toolCount++
+			callID := part.FunctionCall.ID
+			for ordinal := len(usedIDs); callID == "" || usedIDs[callID]; ordinal++ {
+				callID = "gemini_call_" + strconv.Itoa(ordinal)
+			}
+
+			usedIDs[callID] = true
 			arguments := "{}"
 
 			if part.FunctionCall.Args != nil {
-				encoded, err := core.CompactJSON(part.FunctionCall.Args)
+				encoded, err := core.CompactJSON(normalizeArgumentZeros(part.FunctionCall.Args))
 				if err == nil {
 					arguments = encoded
 				}
 			}
 
-			collected = append(collected, collectedPart{part: core.ToolCallPart(callID, part.FunctionCall.Name, arguments), hasSignature: hasSignature})
+			call := core.ToolCallPart(callID, part.FunctionCall.Name, arguments)
+			collected = append(collected, collectedPart{part: call, hasSignature: hasSignature})
+			continue
+		}
+
+		if part.InlineData != nil || part.FileData != nil || part.ExecutableCode != nil || part.CodeExecutionResult != nil || part.FunctionResponse != nil {
 			continue
 		}
 
@@ -809,27 +889,55 @@ func encodeSignature(signature []byte) *string {
 	return core.StringPtr(base64.StdEncoding.EncodeToString(signature))
 }
 
-// mapUsage 映射用量；SDK 的计数字段为 omitempty 整数，缓存与推理用量为 0 时视为厂商未返回
-func mapUsage(usage *genai.GenerateContentResponseUsageMetadata) core.Usage {
+func mapUsage(usage *genai.GenerateContentResponseUsageMetadata, fields *usageFields) core.Usage {
 	if usage == nil {
 		return core.Usage{}
 	}
 
-	mapped := core.Usage{
-		InputTokens:  core.Int64Ptr(int64(usage.PromptTokenCount)),
-		OutputTokens: core.Int64Ptr(int64(usage.CandidatesTokenCount)),
-		TotalTokens:  core.Int64Ptr(int64(usage.TotalTokenCount)),
+	readCount := func(name string, value int32) *int64 {
+		if value == 0 && fields.counts[name] == nil {
+			return nil
+		}
+
+		return core.Int64Ptr(int64(value))
 	}
 
-	if usage.CachedContentTokenCount != 0 {
-		mapped.CachedInputTokens = core.Int64Ptr(int64(usage.CachedContentTokenCount))
+	return core.Usage{
+		InputTokens:       readCount("promptTokenCount", usage.PromptTokenCount),
+		OutputTokens:      readCount("candidatesTokenCount", usage.CandidatesTokenCount),
+		CachedInputTokens: readCount("cachedContentTokenCount", usage.CachedContentTokenCount),
+		ReasoningTokens:   readCount("thoughtsTokenCount", usage.ThoughtsTokenCount),
+		TotalTokens:       readCount("totalTokenCount", usage.TotalTokenCount),
+	}
+}
+
+func isFinishReason(reason string) bool {
+	return strings.TrimSpace(reason) != "" && reason != "FINISH_REASON_UNSPECIFIED"
+}
+
+func readBlockReason(response *genai.GenerateContentResponse) string {
+	if response.PromptFeedback == nil {
+		return ""
 	}
 
-	if usage.ThoughtsTokenCount != 0 {
-		mapped.ReasoningTokens = core.Int64Ptr(int64(usage.ThoughtsTokenCount))
+	reason := string(response.PromptFeedback.BlockReason)
+	if strings.TrimSpace(reason) == "" || reason == "BLOCK_REASON_UNSPECIFIED" || reason == "BLOCKED_REASON_UNSPECIFIED" {
+		return ""
 	}
 
-	return mapped
+	return reason
+}
+
+func resolveFinish(reason string, blockReason string, hasToolCall bool) (core.FinishReason, *string) {
+	if !isFinishReason(reason) {
+		if blockReason != "" {
+			return core.FinishContentFilter, core.StringPtr(blockReason)
+		}
+
+		reason = ""
+	}
+
+	return mapFinishReason(reason, hasToolCall), core.NonEmptyStringPtr(reason)
 }
 
 // mapFinishReason 含函数调用时为 tool_calls，其余按 finishReason 映射
@@ -873,6 +981,10 @@ func (c *Client) mapError(ctx context.Context, err error) *core.Error {
 			WithStatusCode(apiErr.Code).
 			WithVendorCode(apiErr.Status).
 			WithRetriable(isRetriable)
+	}
+
+	if errors.Is(err, io.ErrUnexpectedEOF) && ctx.Err() == nil {
+		return core.WrapError(core.CategoryNetworkError, "Gemini 连接中断", c.config.Name, err).WithRetriable(true)
 	}
 
 	if transportErr := core.ClassifyTransportError(ctx, err, c.config.Name); transportErr != nil {

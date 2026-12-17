@@ -1,6 +1,6 @@
 // OpenAI Provider 适配器：按配置选择 Responses API 或 Chat Completions，经官方 openai-go SDK 调用
 // 创建日期：2026-11-16
-// 修改日期：2026-11-30
+// 修改日期：2026-12-17
 
 package openai
 
@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"sync/atomic"
 
 	sdk "github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
@@ -43,10 +44,11 @@ type Options struct {
 
 // Client OpenAI 适配器，实现 core.ModelClient。
 type Client struct {
-	config config.ProviderConfig
-	native sdk.Client
-	logger *slog.Logger
-	ids    core.IDGenerator
+	isClosed atomic.Bool
+	config   config.ProviderConfig
+	native   sdk.Client
+	logger   *slog.Logger
+	ids      core.IDGenerator
 }
 
 // New 按配置创建官方 SDK 客户端，重试次数交给 SDK 内置机制。
@@ -158,8 +160,9 @@ func (c *Client) NativeClient() any {
 	return c.native
 }
 
-// Close SDK 客户端没有需要释放的资源。
+// Close 拒绝后续请求。
 func (c *Client) Close() error {
+	c.isClosed.Store(true)
 	return nil
 }
 
@@ -173,6 +176,10 @@ type preparedRequest struct {
 
 // prepare 校验请求、解析模型并组装请求级 SDK 选项
 func (c *Client) prepare(request *core.ModelRequest) (*preparedRequest, error) {
+	if c.isClosed.Load() {
+		return nil, core.NewError(core.CategoryConfigInvalid, "客户端已关闭", c.config.Name)
+	}
+
 	if err := core.ValidateModelRequest(request, c.config.Name); err != nil {
 		return nil, err
 	}

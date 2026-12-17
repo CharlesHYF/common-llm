@@ -1,6 +1,6 @@
 // Codex App Server 适配器：通过 codex app-server 的 stdio JSON-RPC 执行 run
 // 创建日期：2026-11-16
-// 修改日期：2026-11-30
+// 修改日期：2026-12-17
 
 package codex
 
@@ -68,8 +68,6 @@ type Client struct {
 	registry   *agentruntime.RunRegistry
 	probeMutex sync.Mutex
 	probe      *probeResult
-	closeMutex sync.RWMutex
-	isClosed   bool
 }
 
 // probeResult 运行时探测结果，缓存到 Close 为止
@@ -156,12 +154,14 @@ func (c *Client) Capabilities(ctx context.Context) (*core.AgentCapability, error
 	}, nil
 }
 
-// Close 结束全部进行中的 run 并清除探测缓存。
-func (c *Client) Close() error {
-	c.closeMutex.Lock()
-	c.isClosed = true
-	c.closeMutex.Unlock()
+// Retire 停止接收新任务并在已有任务结束时通知配置管理方。
+func (c *Client) Retire() <-chan struct{} {
+	return c.registry.Retire()
+}
 
+// Close 中断全部进行中的任务并清除探测缓存。
+func (c *Client) Close() error {
+	c.Retire()
 	c.registry.InterruptAll()
 
 	c.probeMutex.Lock()
@@ -180,11 +180,7 @@ func (c *Client) RunStream(ctx context.Context, request *core.AgentRequest) iter
 
 	builder := core.NewAgentEventBuilder(core.AgentCodex, core.ResolveTraceID(traceID, c.ids), c.ids.NewRunID())
 
-	c.closeMutex.RLock()
-	isClosed := c.isClosed
-	c.closeMutex.RUnlock()
-
-	if isClosed {
+	if c.registry.IsRetired() {
 		return agentruntime.FailedBeforeStart(builder, core.NewError(core.CategoryConfigInvalid, "客户端已关闭", core.AgentCodex), core.AgentCodex)
 	}
 
@@ -199,7 +195,11 @@ func (c *Client) RunStream(ctx context.Context, request *core.AgentRequest) iter
 
 	runContext, cancel := context.WithTimeout(ctx, plan.timeout)
 	execution := newRunExecution(c, plan, builder, runContext)
-	c.registry.Register(builder.RunID(), execution.interrupt)
+	if !c.registry.Register(builder.RunID(), execution.interrupt) {
+		cancel()
+		c.limiter.Release()
+		return agentruntime.FailedBeforeStart(builder, core.NewError(core.CategoryConfigInvalid, "客户端已关闭", core.AgentCodex), core.AgentCodex)
+	}
 
 	go func() {
 		defer c.limiter.Release()

@@ -1,6 +1,6 @@
 // Gemini 文本向量化：经官方 google.golang.org/genai 的 EmbedContent 调用 batchEmbedContents
 // 创建日期：2026-11-30
-// 修改日期：2026-11-30
+// 修改日期：2026-12-17
 
 package gemini
 
@@ -8,6 +8,7 @@ import (
 	"context"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"google.golang.org/genai"
 
@@ -22,7 +23,8 @@ var embeddingMappedKeys = []string{
 
 // EmbeddingClient Gemini 文本向量化客户端，复用 Client 的 SDK 客户端与错误映射，实现 core.EmbeddingClient。
 type EmbeddingClient struct {
-	client *Client
+	isClosed atomic.Bool
+	client   *Client
 }
 
 // Embeddings 返回共用同一 SDK 客户端的文本向量化客户端。
@@ -40,13 +42,18 @@ func (c *EmbeddingClient) NativeClient() any {
 	return c.client.NativeClient()
 }
 
-// Close 向量化客户端与模型客户端共用 SDK 客户端，没有单独需要释放的资源。
+// Close 拒绝后续请求。
 func (c *EmbeddingClient) Close() error {
+	c.isClosed.Store(true)
 	return nil
 }
 
 // Embed 校验请求并调用 EmbedContent，每条 input 构造一个 Content，向量按返回顺序对应 inputs。
 func (c *EmbeddingClient) Embed(ctx context.Context, request *core.EmbeddingRequest) (*core.EmbeddingResponse, error) {
+	if c.isClosed.Load() {
+		return nil, core.NewError(core.CategoryConfigInvalid, "客户端已关闭", c.client.config.Name)
+	}
+
 	provider := c.client.config.Name
 
 	if err := core.ValidateEmbeddingRequest(request, provider); err != nil {

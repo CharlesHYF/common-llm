@@ -1,6 +1,6 @@
 // OpenAI Responses API 的请求组装、响应映射与流式事件映射
 // 创建日期：2026-11-16
-// 修改日期：2026-11-30
+// 修改日期：2026-12-17
 
 package openai
 
@@ -400,7 +400,7 @@ func (c *Client) streamResponses(ctx context.Context, request *core.ModelRequest
 		}
 	}
 
-	streamErr := core.NewError(core.CategoryProviderError, "流在收到完成事件前结束", c.config.Name)
+	streamErr := core.NewError(core.CategoryProviderError, "流在收到完成事件前结束", c.config.Name).WithRetriable(true)
 	if err := stream.Err(); err != nil {
 		streamErr = c.mapError(ctx, err)
 	}

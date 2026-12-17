@@ -1,6 +1,6 @@
 // 模型与 Agent 请求的公共校验与 providerOptions 合并
 // 创建日期：2026-11-16
-// 修改日期：2026-11-30
+// 修改日期：2026-12-17
 
 package core
 
@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"unicode"
 )
 
 // ValidateModelRequest 校验模型请求的必填字段与片段组合是否合法。
@@ -20,7 +21,26 @@ func ValidateModelRequest(request *ModelRequest, provider string) error {
 		return NewError(CategoryConfigInvalid, "messages 至少需要 1 条", provider)
 	}
 
+	pending := map[string]bool{}
 	for messageIndex, message := range request.Messages {
+		for _, part := range message.Content {
+			if part.Type == PartToolResult {
+				delete(pending, part.ToolCallID)
+				continue
+			}
+
+			if part.Type != PartToolCall {
+				continue
+			}
+
+			// 未收到结果的工具调用标识重复时无法关联结果
+			if IsBlankToolField(part.ID) || IsBlankToolField(part.Name) || pending[part.ID] {
+				return NewError(CategoryConfigInvalid, "工具调用标识或名称为空，或标识重复", provider)
+			}
+
+			pending[part.ID] = true
+		}
+
 		if err := validateMessage(message, messageIndex, provider); err != nil {
 			return err
 		}
@@ -325,4 +345,15 @@ func FirstNonEmpty(values ...string) string {
 	}
 
 	return ""
+}
+
+// IsBlankToolField 统一使用 Unicode 空白字符和字节顺序标记判空，不修改原始标识。
+func IsBlankToolField(value string) bool {
+	for _, character := range value {
+		if !unicode.IsSpace(character) && character != '\ufeff' {
+			return false
+		}
+	}
+
+	return true
 }

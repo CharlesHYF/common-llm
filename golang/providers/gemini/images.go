@@ -1,6 +1,6 @@
 // Gemini 图片生成：经 generateContent 原生出图，n 张时按 image_concurrency 库内循环
 // 创建日期：2026-11-16
-// 修改日期：2026-11-16
+// 修改日期：2026-12-17
 
 package gemini
 
@@ -10,6 +10,7 @@ import (
 	"iter"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"google.golang.org/genai"
 
@@ -37,7 +38,8 @@ var imageUnsupportedFields = []string{
 
 // ImageClient Gemini 图片生成客户端，复用 Client 的 SDK 客户端与错误映射，实现 core.ImageClient。
 type ImageClient struct {
-	client *Client
+	isClosed atomic.Bool
+	client   *Client
 }
 
 // Images 返回共用同一 SDK 客户端的图片生成客户端。
@@ -60,8 +62,9 @@ func (c *ImageClient) NativeClient() any {
 	return c.client.NativeClient()
 }
 
-// Close 图片客户端与模型客户端共用 SDK 客户端，没有单独需要释放的资源。
+// Close 拒绝后续请求。
 func (c *ImageClient) Close() error {
+	c.isClosed.Store(true)
 	return nil
 }
 
@@ -77,6 +80,10 @@ type imagePlan struct {
 
 // prepare 校验请求、拒绝 Gemini 不支持的字段、检查 providerOptions 冲突并组装 SDK 参数
 func (c *ImageClient) prepare(ctx context.Context, request *core.ImageRequest, isStream bool) (*imagePlan, error) {
+	if c.isClosed.Load() {
+		return nil, core.NewError(core.CategoryConfigInvalid, "客户端已关闭", c.client.config.Name)
+	}
+
 	provider := c.client.config.Name
 
 	if err := core.ValidateImageRequest(request, provider); err != nil {
@@ -170,7 +177,8 @@ func (c *ImageClient) Generate(ctx context.Context, request *core.ImageRequest) 
 
 // generateOne 单次调用 generateContent，响应中没有图片时报 PROVIDER_ERROR
 func (c *ImageClient) generateOne(ctx context.Context, plan *imagePlan) (*core.ImageResponse, error) {
-	result, err := plan.native.Models.GenerateContent(ctx, plan.model, plan.contents, cloneConfig(plan.config))
+	fields := &usageFields{}
+	result, err := plan.native.Models.GenerateContent(context.WithValue(ctx, usageKey{}, fields), plan.model, plan.contents, cloneConfig(plan.config))
 	if err != nil {
 		return nil, c.client.mapError(ctx, err)
 	}
@@ -186,7 +194,7 @@ func (c *ImageClient) generateOne(ctx context.Context, plan *imagePlan) (*core.I
 		ID:       core.NonEmptyStringPtr(result.ResponseID),
 		Images:   images,
 		Text:     text,
-		Usage:    mapUsage(result.UsageMetadata),
+		Usage:    mapUsage(result.UsageMetadata, fields),
 		TraceID:  plan.traceID,
 	}
 
@@ -236,7 +244,9 @@ func (c *ImageClient) streamOne(ctx context.Context, plan *imagePlan, sink *prov
 	finishReason := ""
 	var lastUsage *genai.GenerateContentResponseUsageMetadata
 
-	for chunk, chunkErr := range plan.native.Models.GenerateContentStream(ctx, plan.model, plan.contents, cloneConfig(plan.config)) {
+	fields := &usageFields{}
+	streamContext := context.WithValue(ctx, usageKey{}, fields)
+	for chunk, chunkErr := range plan.native.Models.GenerateContentStream(streamContext, plan.model, plan.contents, cloneConfig(plan.config)) {
 		if chunkErr != nil {
 			return nil, c.client.mapError(ctx, chunkErr)
 		}
@@ -280,7 +290,7 @@ func (c *ImageClient) streamOne(ctx context.Context, plan *imagePlan, sink *prov
 		ID:       responseID,
 		Images:   images,
 		Text:     text.String(),
-		Usage:    mapUsage(lastUsage),
+		Usage:    mapUsage(lastUsage, fields),
 		TraceID:  plan.traceID,
 	}, nil
 }

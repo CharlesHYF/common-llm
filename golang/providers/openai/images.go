@@ -1,6 +1,6 @@
 // OpenAI 图片生成：Images API（generate / edit）与 Responses API image_generation 工具两条路径
 // 创建日期：2026-11-16
-// 修改日期：2026-11-16
+// 修改日期：2026-12-17
 
 package openai
 
@@ -14,6 +14,7 @@ import (
 	"iter"
 	"net/http"
 	"strings"
+	"sync/atomic"
 
 	sdk "github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
@@ -43,7 +44,8 @@ var imagesMappedKeys = []string{
 
 // ImageClient OpenAI 图片生成客户端，复用 Client 的 SDK 客户端与错误映射，实现 core.ImageClient。
 type ImageClient struct {
-	client *Client
+	isClosed atomic.Bool
+	client   *Client
 }
 
 // Images 返回共用同一 SDK 客户端的图片生成客户端。
@@ -82,8 +84,9 @@ func (c *ImageClient) NativeClient() any {
 	return c.client.native
 }
 
-// Close 图片客户端与模型客户端共用 SDK 客户端，没有单独需要释放的资源。
+// Close 拒绝后续请求。
 func (c *ImageClient) Close() error {
+	c.isClosed.Store(true)
 	return nil
 }
 
@@ -98,6 +101,10 @@ type imagePlan struct {
 
 // prepare 校验请求、按路径拒绝不支持的字段并检查 providerOptions 冲突
 func (c *ImageClient) prepare(request *core.ImageRequest, isStream bool) (*imagePlan, error) {
+	if c.isClosed.Load() {
+		return nil, core.NewError(core.CategoryConfigInvalid, "客户端已关闭", c.client.config.Name)
+	}
+
 	provider := c.client.config.Name
 
 	if err := core.ValidateImageRequest(request, provider); err != nil {

@@ -1,6 +1,6 @@
 // CommonLlm 门面：按配置装配模型与 Agent 客户端，并按 provider 与 agent 名称路由调用
 // 创建日期：2026-11-16
-// 修改日期：2026-11-30
+// 修改日期：2026-12-17
 
 package commonllm
 
@@ -47,9 +47,18 @@ type Options struct {
 
 // CommonLlm 统一调用入口，可并发使用。
 type CommonLlm struct {
-	options Options
-	mutex   sync.RWMutex
-	current *clientSet
+	options          Options
+	mutex            sync.RWMutex
+	current          *clientSet
+	retired          map[managedAgent]struct{}
+	retiredProviders map[*clientSet]struct{}
+	isClosed         bool
+}
+
+// managedAgent 让配置刷新与全局关闭分别控制停止接收任务和中断任务。
+type managedAgent interface {
+	core.AgentClient
+	Retire() <-chan struct{}
 }
 
 // clientSet 一份配置对应的全部客户端
@@ -59,8 +68,10 @@ type clientSet struct {
 	models     map[string]core.ModelClient
 	images     map[string]core.ImageClient
 	embeddings map[string]core.EmbeddingClient
-	agents     map[string]core.AgentClient
+	agents     map[string]managedAgent
 	inFlight   sync.WaitGroup
+	closeOnce  sync.Once
+	closeErr   error
 }
 
 // Create 加载全部配置来源并装配客户端，配置非法时返回 *Error。
@@ -69,7 +80,11 @@ func Create(ctx context.Context, options Options) (*CommonLlm, error) {
 		options.IDGenerator = core.UUIDGenerator{}
 	}
 
-	instance := &CommonLlm{options: options}
+	instance := &CommonLlm{
+		options:          options,
+		retired:          make(map[managedAgent]struct{}),
+		retiredProviders: make(map[*clientSet]struct{}),
+	}
 	clients, err := instance.buildClients(ctx)
 
 	if err != nil {
@@ -105,7 +120,7 @@ func (c *CommonLlm) buildClients(ctx context.Context) (*clientSet, error) {
 		models:     map[string]core.ModelClient{},
 		images:     map[string]core.ImageClient{},
 		embeddings: map[string]core.EmbeddingClient{},
-		agents:     map[string]core.AgentClient{},
+		agents:     map[string]managedAgent{},
 	}
 
 	for name, providerConfig := range resolved.Providers {
@@ -413,33 +428,106 @@ func (c *CommonLlm) Reload(ctx context.Context) error {
 	}
 
 	c.mutex.Lock()
+	if c.isClosed {
+		c.mutex.Unlock()
+		_ = clients.close()
+		return core.NewError(core.CategoryConfigInvalid, "客户端已关闭", "")
+	}
+
 	previous := c.current
+	c.retiredProviders[previous] = struct{}{}
+	for _, agent := range previous.agents {
+		idle := agent.Retire()
+		c.retired[agent] = struct{}{}
+		go c.closeWhenIdle(agent, idle)
+	}
+
 	c.current = clients
 	c.mutex.Unlock()
 
 	go func() {
 		previous.inFlight.Wait()
 
-		for _, model := range previous.models {
-			_ = model.Close()
-		}
+		_ = previous.closeProviders()
+		c.mutex.Lock()
+		delete(c.retiredProviders, previous)
+		c.mutex.Unlock()
 	}()
 
 	return nil
 }
 
-// Close 释放全部 SDK 客户端并结束进行中的 Agent run。
+// closeWhenIdle 等待旧配置的任务结束，全局关闭时由 Close 负责中断。
+func (c *CommonLlm) closeWhenIdle(agent managedAgent, idle <-chan struct{}) {
+	<-idle
+	c.mutex.Lock()
+	_, exists := c.retired[agent]
+	delete(c.retired, agent)
+	c.mutex.Unlock()
+
+	if exists {
+		_ = agent.Close()
+	}
+}
+
+// Close 释放当前客户端和仍有任务的旧客户端。
 func (c *CommonLlm) Close() error {
 	c.mutex.Lock()
-	defer c.mutex.Unlock()
+	if c.isClosed {
+		c.mutex.Unlock()
+		return nil
+	}
+
+	c.isClosed = true
+	current := c.current
+	retired := c.retired
+	retiredProviders := c.retiredProviders
+	c.retiredProviders = nil
+	c.retired = nil
+	c.mutex.Unlock()
 
 	closeErrors := []error{}
+	for previous := range retiredProviders {
+		closeErrors = append(closeErrors, previous.closeProviders())
+	}
 
-	for _, model := range c.current.models {
+	closeErrors = append(closeErrors, current.close())
+	for agent := range retired {
+		closeErrors = append(closeErrors, agent.Close())
+	}
+
+	return errors.Join(closeErrors...)
+}
+
+func (s *clientSet) closeProviders() error {
+	s.closeOnce.Do(func() {
+		s.closeErr = s.releaseProviders()
+	})
+
+	return s.closeErr
+}
+
+func (s *clientSet) releaseProviders() error {
+	closeErrors := []error{}
+	for _, image := range s.images {
+		closeErrors = append(closeErrors, image.Close())
+	}
+
+	for _, embedding := range s.embeddings {
+		closeErrors = append(closeErrors, embedding.Close())
+	}
+
+	for _, model := range s.models {
 		closeErrors = append(closeErrors, model.Close())
 	}
 
-	for _, agent := range c.current.agents {
+	return errors.Join(closeErrors...)
+}
+
+func (s *clientSet) close() error {
+	closeErrors := []error{s.closeProviders()}
+
+	for _, agent := range s.agents {
 		closeErrors = append(closeErrors, agent.Close())
 	}
 

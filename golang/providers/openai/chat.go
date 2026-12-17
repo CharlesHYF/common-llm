@@ -1,12 +1,13 @@
 // OpenAI Chat Completions 的请求组装、响应映射与流式事件映射
 // 创建日期：2026-11-16
-// 修改日期：2026-11-30
+// 修改日期：2026-12-17
 
 package openai
 
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"strings"
 
 	sdk "github.com/openai/openai-go/v3"
@@ -27,6 +28,97 @@ var chatMappedKeys = []string{
 	"response_format",
 	"stream",
 	"stream_options",
+}
+
+// 校验原始值，避免 SDK 将布尔值、数组或对象转换为可用的文本。
+func isValidChatHeader(raw string) bool {
+	var fields struct {
+		ID      *string           `json:"id"`
+		Model   *string           `json:"model"`
+		Choices []json.RawMessage `json:"choices"`
+		Usage   map[string]any    `json:"usage"`
+	}
+
+	if json.Unmarshal([]byte(raw), &fields) != nil {
+		return false
+	}
+
+	for _, choice := range fields.Choices {
+		if string(choice) == "null" {
+			return false
+		}
+	}
+
+	return isValidChatCounts(fields.Usage, "prompt_tokens", "completion_tokens", "total_tokens") &&
+		isValidChatCounts(fields.Usage["prompt_tokens_details"], "cached_tokens") &&
+		isValidChatCounts(fields.Usage["completion_tokens_details"], "reasoning_tokens")
+}
+
+func isValidChatCounts(value any, names ...string) bool {
+	if value == nil {
+		return true
+	}
+
+	fields, valid := value.(map[string]any)
+	if !valid {
+		return false
+	}
+
+	for _, name := range names {
+		count, valid := fields[name].(float64)
+		if fields[name] != nil && (!valid || count < 0 || count > 9007199254740991 || math.Trunc(count) != count) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func isValidChatChoice(raw string) bool {
+	type messageFields struct {
+		Content   *string `json:"content"`
+		Reasoning *string `json:"reasoning_content"`
+	}
+	var fields struct {
+		Index        *float64       `json:"index"`
+		Message      *messageFields `json:"message"`
+		Delta        *messageFields `json:"delta"`
+		FinishReason *string        `json:"finish_reason"`
+	}
+
+	if !strings.HasPrefix(strings.TrimSpace(raw), "{") || json.Unmarshal([]byte(raw), &fields) != nil {
+		return false
+	}
+
+	return fields.Index == nil || (*fields.Index >= 0 && *fields.Index <= math.MaxInt32 && math.Trunc(*fields.Index) == *fields.Index)
+}
+
+func isValidToolList(field respjson.Field) bool {
+	raw := strings.TrimSpace(field.Raw())
+	return raw == "" || raw == "null" || strings.HasPrefix(raw, "[")
+}
+
+// 校验原始字段类型，避免 SDK 将非字符串标识转换为同名字符串。
+func isValidChatTool(raw string, isDelta bool) bool {
+	var fields struct {
+		ID       *string `json:"id"`
+		Function struct {
+			Name      *string `json:"name"`
+			Arguments *string `json:"arguments"`
+		} `json:"function"`
+		Index json.RawMessage `json:"index"`
+	}
+
+	if !strings.HasPrefix(strings.TrimSpace(raw), "{") || json.Unmarshal([]byte(raw), &fields) != nil {
+		return false
+	}
+
+	if !isDelta || len(fields.Index) == 0 {
+		return true
+	}
+
+	var index float64
+	return json.Unmarshal(fields.Index, &index) == nil && index >= 0 && index <= math.MaxInt32 && math.Trunc(index) == index
 }
 
 // chatReasoningKey 请求设置 reasoning 时由适配器映射的思考参数字段
@@ -268,6 +360,10 @@ func (c *Client) generateChat(ctx context.Context, request *core.ModelRequest, p
 	}
 
 	choice := completion.Choices[0]
+	if !isValidChatHeader(completion.RawJSON()) || !isValidChatChoice(choice.RawJSON()) {
+		return nil, core.NewError(core.CategoryProviderError, "模型响应字段类型无效", c.config.Name).WithRequestID(stringValue(prepared.requestID()))
+	}
+
 	contentParts := []core.ContentPart{}
 	reasoningContent := readExtraString(choice.Message.JSON.ExtraFields, chatReasoningContentKey)
 
@@ -279,7 +375,17 @@ func (c *Client) generateChat(ctx context.Context, request *core.ModelRequest, p
 		contentParts = append(contentParts, core.TextPart(choice.Message.Content))
 	}
 
+	assignedIDs := map[string]bool{}
+	if !isValidToolList(choice.Message.JSON.ToolCalls) {
+		return nil, core.NewError(core.CategoryProviderError, "工具调用列表无效", c.config.Name).WithRequestID(stringValue(prepared.requestID()))
+	}
+
 	for _, toolCall := range choice.Message.ToolCalls {
+		if !isValidChatTool(toolCall.RawJSON(), false) || core.IsBlankToolField(toolCall.ID) || core.IsBlankToolField(toolCall.Function.Name) || assignedIDs[toolCall.ID] {
+			return nil, core.NewError(core.CategoryProviderError, "工具调用标识重复或标识、名称为空", c.config.Name).WithRequestID(stringValue(prepared.requestID()))
+		}
+
+		assignedIDs[toolCall.ID] = true
 		contentParts = append(contentParts, core.ToolCallPart(toolCall.ID, toolCall.Function.Name, toolCall.Function.Arguments))
 	}
 
@@ -315,6 +421,7 @@ func (c *Client) streamChat(ctx context.Context, request *core.ModelRequest, pre
 	var responseID *string
 	text := ""
 	reasoningContent := ""
+	assignedIDs := map[string]bool{}
 	toolOrdinals := map[int64]int{}
 	tools := []*chatToolAccumulator{}
 	finishReason := ""
@@ -322,6 +429,10 @@ func (c *Client) streamChat(ctx context.Context, request *core.ModelRequest, pre
 
 	for stream.Next() {
 		chunk := stream.Current()
+		if !isValidChatHeader(chunk.RawJSON()) {
+			yield(builder.ErrorEvent(core.NewError(core.CategoryProviderError, "模型响应头、用量或候选列表无效", c.config.Name).WithRequestID(stringValue(prepared.requestID()))))
+			return
+		}
 
 		if !hasStarted {
 			hasStarted = true
@@ -338,7 +449,21 @@ func (c *Client) streamChat(ctx context.Context, request *core.ModelRequest, pre
 			usage = &mapped
 		}
 
+		indexes := make(map[int64]bool)
 		for _, choice := range chunk.Choices {
+			if !isValidChatChoice(choice.RawJSON()) || indexes[choice.Index] {
+				yield(builder.ErrorEvent(core.NewError(core.CategoryProviderError, "候选序号或内容类型无效", c.config.Name).WithRequestID(stringValue(prepared.requestID()))))
+				return
+			}
+
+			indexes[choice.Index] = true
+		}
+
+		for _, choice := range chunk.Choices {
+			if choice.Index != 0 {
+				continue
+			}
+
 			reasoningDelta := readExtraString(choice.Delta.JSON.ExtraFields, chatReasoningContentKey)
 
 			if reasoningDelta != "" {
@@ -357,31 +482,56 @@ func (c *Client) streamChat(ctx context.Context, request *core.ModelRequest, pre
 				}
 			}
 
+			if !isValidToolList(choice.Delta.JSON.ToolCalls) {
+				yield(builder.ErrorEvent(core.NewError(core.CategoryProviderError, "工具调用列表无效", c.config.Name).WithRequestID(stringValue(prepared.requestID()))))
+				return
+			}
+
 			for _, toolDelta := range choice.Delta.ToolCalls {
+				if !isValidChatTool(toolDelta.RawJSON(), true) {
+					yield(builder.ErrorEvent(core.NewError(core.CategoryProviderError, "工具调用序号、标识或名称无效", c.config.Name).WithRequestID(stringValue(prepared.requestID()))))
+					return
+				}
+
 				ordinal, exists := toolOrdinals[toolDelta.Index]
 				if !exists {
 					ordinal = len(tools)
 					toolOrdinals[toolDelta.Index] = ordinal
-					tools = append(tools, &chatToolAccumulator{
-						id:   toolDelta.ID,
-						name: toolDelta.Function.Name,
-					})
+					tools = append(tools, &chatToolAccumulator{})
 				}
 
-				tools[ordinal].arguments += toolDelta.Function.Arguments
-				callID := core.NonEmptyStringPtr(toolDelta.ID)
-				name := core.NonEmptyStringPtr(toolDelta.Function.Name)
+				tool := tools[ordinal]
+				wasReady := tool.id != "" && tool.name != ""
+				id := toolDelta.ID
+				name := toolDelta.Function.Name
+				if (id != "" && tool.id != "" && tool.id != id) || (name != "" && tool.name != "" && tool.name != name) {
+					yield(builder.ErrorEvent(core.NewError(core.CategoryProviderError, "同一工具调用的标识或名称冲突", c.config.Name).WithRequestID(stringValue(prepared.requestID()))))
+					return
+				}
 
-				if !core.ShouldEmitToolDelta(callID, name, toolDelta.Function.Arguments) {
+				tool.id = core.FirstNonEmpty(tool.id, id)
+				tool.name = core.FirstNonEmpty(tool.name, name)
+				tool.arguments += toolDelta.Function.Arguments
+				if tool.id == "" || tool.name == "" {
 					continue
 				}
 
-				if !yield(builder.ToolCallDelta(ordinal, callID, name, toolDelta.Function.Arguments)) {
+				if !wasReady {
+					if core.IsBlankToolField(tool.id) || core.IsBlankToolField(tool.name) || assignedIDs[tool.id] {
+						yield(builder.ErrorEvent(core.NewError(core.CategoryProviderError, "工具调用标识重复或标识、名称为空", c.config.Name).WithRequestID(stringValue(prepared.requestID()))))
+						return
+					}
+
+					assignedIDs[tool.id] = true
+					if !yield(builder.ToolCallDelta(ordinal, core.StringPtr(tool.id), core.StringPtr(tool.name), tool.arguments)) {
+						return
+					}
+				} else if toolDelta.Function.Arguments != "" && !yield(builder.ToolCallDelta(ordinal, nil, nil, toolDelta.Function.Arguments)) {
 					return
 				}
 			}
 
-			if choice.FinishReason != "" {
+			if strings.TrimSpace(choice.FinishReason) != "" {
 				finishReason = choice.FinishReason
 			}
 		}
@@ -389,6 +539,13 @@ func (c *Client) streamChat(ctx context.Context, request *core.ModelRequest, pre
 
 	if err := stream.Err(); err != nil {
 		streamErr := c.mapError(ctx, err)
+		yield(builder.ErrorEvent(streamErr))
+		return
+	}
+
+	if strings.TrimSpace(finishReason) == "" {
+		streamErr := core.NewError(core.CategoryProviderError, "Chat Completions 流缺少结束原因", c.config.Name).
+			WithRequestID(stringValue(prepared.requestID())).WithRetriable(true)
 		yield(builder.ErrorEvent(streamErr))
 		return
 	}
@@ -403,6 +560,11 @@ func (c *Client) streamChat(ctx context.Context, request *core.ModelRequest, pre
 	}
 
 	for _, tool := range tools {
+		if tool.id == "" || tool.name == "" {
+			yield(builder.ErrorEvent(core.NewError(core.CategoryProviderError, "工具调用缺少标识或名称", c.config.Name).WithRequestID(stringValue(prepared.requestID())).WithRetriable(true)))
+			return
+		}
+
 		contentParts = append(contentParts, core.ToolCallPart(tool.id, tool.name, tool.arguments))
 	}
 

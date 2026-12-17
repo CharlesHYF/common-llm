@@ -1,6 +1,6 @@
 // OpenAI 文本向量化：经官方 openai-go SDK 的 Embeddings.New 调用 embeddings 接口
 // 创建日期：2026-11-30
-// 修改日期：2026-11-30
+// 修改日期：2026-12-17
 
 package openai
 
@@ -8,6 +8,7 @@ import (
 	"context"
 	"net/http"
 	"strconv"
+	"sync/atomic"
 
 	sdk "github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
@@ -26,7 +27,8 @@ var embeddingMappedKeys = []string{
 
 // EmbeddingClient OpenAI 文本向量化客户端，复用 Client 的 SDK 客户端与错误映射，实现 core.EmbeddingClient。
 type EmbeddingClient struct {
-	client *Client
+	isClosed atomic.Bool
+	client   *Client
 }
 
 // Embeddings 返回共用同一 SDK 客户端的文本向量化客户端，两种 api 都调用 embeddings 接口。
@@ -44,13 +46,18 @@ func (c *EmbeddingClient) NativeClient() any {
 	return c.client.native
 }
 
-// Close 向量化客户端与模型客户端共用 SDK 客户端，没有单独需要释放的资源。
+// Close 拒绝后续请求。
 func (c *EmbeddingClient) Close() error {
+	c.isClosed.Store(true)
 	return nil
 }
 
 // Embed 校验请求并调用 embeddings 接口，显式发送 encoding_format = float，data 按 index 排回 inputs 顺序。
 func (c *EmbeddingClient) Embed(ctx context.Context, request *core.EmbeddingRequest) (*core.EmbeddingResponse, error) {
+	if c.isClosed.Load() {
+		return nil, core.NewError(core.CategoryConfigInvalid, "客户端已关闭", c.client.config.Name)
+	}
+
 	provider := c.client.config.Name
 
 	if err := core.ValidateEmbeddingRequest(request, provider); err != nil {

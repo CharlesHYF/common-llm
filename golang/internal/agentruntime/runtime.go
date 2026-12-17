@@ -1,6 +1,6 @@
 // Agent 运行时公共能力：可执行文件解析、版本探测、环境变量组装、工作目录校验与并发限制
 // 创建日期：2026-11-16
-// 修改日期：2026-11-30
+// 修改日期：2026-12-17
 
 package agentruntime
 
@@ -381,8 +381,9 @@ func (l *RunLimiter) Release() {
 
 // RunRegistry 记录进行中的 run，用于 interrupt 与 close。
 type RunRegistry struct {
-	mutex sync.Mutex
-	runs  map[string]func()
+	mutex       sync.Mutex
+	runs        map[string]func()
+	retiredIdle chan struct{}
 }
 
 // NewRunRegistry 创建 run 注册表。
@@ -390,12 +391,40 @@ func NewRunRegistry() *RunRegistry {
 	return &RunRegistry{runs: map[string]func(){}}
 }
 
-// Register 记录 run 的中断函数。
-func (r *RunRegistry) Register(runID string, interrupt func()) {
+// Retire 拒绝新任务，最后一个运行结束时通知调用方释放客户端。
+func (r *RunRegistry) Retire() <-chan struct{} {
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
 
+	if r.retiredIdle == nil {
+		r.retiredIdle = make(chan struct{})
+		if len(r.runs) == 0 {
+			close(r.retiredIdle)
+		}
+	}
+
+	return r.retiredIdle
+}
+
+// IsRetired 检查客户端是否停止接收任务。
+func (r *RunRegistry) IsRetired() bool {
+	r.mutex.Lock()
+	defer r.mutex.Unlock()
+
+	return r.retiredIdle != nil
+}
+
+// Register 登记中断函数，防止探测期间刷新配置后仍然启动进程。
+func (r *RunRegistry) Register(runID string, interrupt func()) bool {
+	r.mutex.Lock()
+	defer r.mutex.Unlock()
+
+	if r.retiredIdle != nil {
+		return false
+	}
+
 	r.runs[runID] = interrupt
+	return true
 }
 
 // Unregister 删除 run 记录。
@@ -403,7 +432,14 @@ func (r *RunRegistry) Unregister(runID string) {
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
 
+	if _, exists := r.runs[runID]; !exists {
+		return
+	}
+
 	delete(r.runs, runID)
+	if r.retiredIdle != nil && len(r.runs) == 0 {
+		close(r.retiredIdle)
+	}
 }
 
 // Interrupt 调用指定 run 的中断函数，run 不存在时返回 false。
