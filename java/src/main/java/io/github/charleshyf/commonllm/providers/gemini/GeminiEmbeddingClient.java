@@ -7,6 +7,7 @@ import com.google.genai.types.EmbedContentResponse;
 import com.google.genai.types.HttpOptions;
 import io.github.charleshyf.commonllm.config.ProviderConfig;
 import io.github.charleshyf.commonllm.core.CommonLlmException;
+import io.github.charleshyf.commonllm.core.ErrorCategory;
 import io.github.charleshyf.commonllm.core.EmbeddingClient;
 import io.github.charleshyf.commonllm.core.EmbeddingFeature;
 import io.github.charleshyf.commonllm.core.EmbeddingRequest;
@@ -28,7 +29,7 @@ import java.util.Set;
 /**
  * 基于 models.embedContent 的 Gemini 向量化客户端，Gemini API 模式下发往 batchEmbedContents
  * 创建日期：2026-11-30
- * 修改日期：2026-11-30
+ * 修改日期：2026-12-17
  */
 public final class GeminiEmbeddingClient implements EmbeddingClient {
 
@@ -38,6 +39,7 @@ public final class GeminiEmbeddingClient implements EmbeddingClient {
 	private final ProviderConfig config;
 	private final IdGenerator idGenerator;
 	private final Client client;
+	private volatile boolean isClosed;
 
 	/**
 	 * 复用同一 Provider 的 com.google.genai.Client
@@ -52,6 +54,10 @@ public final class GeminiEmbeddingClient implements EmbeddingClient {
 	public EmbeddingResponse embed(EmbeddingRequest request) {
 		String provider = config.getInstanceName();
 		String traceId = resolveTraceId(request);
+		if (isClosed) {
+			throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "客户端已关闭", provider);
+		}
+
 		String model = EmbeddingRequestValidator.validateAndResolveModel(request, config.getDefaultEmbeddingModel(), provider);
 		Map<String, Object> extraBody = ProviderOptionsMerger.merge(Map.of(), request.getProviderOptions(), MAPPED_FIELDS, provider);
 		EmbedContentConfig embedConfig = buildConfig(request, extraBody);
@@ -168,7 +174,7 @@ public final class GeminiEmbeddingClient implements EmbeddingClient {
 	 */
 	@Override
 	public void close() {
-		// 共用的 Client 由所属 ModelClient 负责关闭
+		isClosed = true;
 	}
 
 	private String resolveTraceId(EmbeddingRequest request) {

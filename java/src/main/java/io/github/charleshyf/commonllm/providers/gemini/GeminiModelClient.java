@@ -1,16 +1,21 @@
 package io.github.charleshyf.commonllm.providers.gemini;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.genai.Client;
 import com.google.genai.JsonSerializable;
 import com.google.genai.ResponseStream;
 import com.google.genai.errors.ApiException;
 import com.google.genai.errors.GenAiIOException;
+import com.google.genai.types.ClientOptions;
 import com.google.genai.types.Content;
+import com.google.genai.types.FunctionCall;
 import com.google.genai.types.FunctionCallingConfig;
 import com.google.genai.types.FunctionCallingConfigMode;
 import com.google.genai.types.FunctionDeclaration;
+import com.google.genai.types.FunctionResponse;
 import com.google.genai.types.GenerateContentConfig;
 import com.google.genai.types.GenerateContentResponse;
 import com.google.genai.types.HttpOptions;
@@ -51,21 +56,26 @@ import io.github.charleshyf.commonllm.observability.CallLogger;
 import io.github.charleshyf.commonllm.observability.IdGenerator;
 
 import java.io.InterruptedIOException;
+import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 
 /**
  * 基于官方 Google GenAI Java SDK 的 Gemini 模型客户端
  * 创建日期：2026-11-16
- * 修改日期：2026-11-30
+ * 修改日期：2026-12-17
  */
 public final class GeminiModelClient implements ModelClient {
 
@@ -73,9 +83,14 @@ public final class GeminiModelClient implements ModelClient {
 	private static final Set<String> CONTENT_FILTER_REASONS = Set.of("SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "IMAGE_SAFETY");
 	private static final String GENERATED_CALL_ID_PREFIX = "gemini_call_";
 
+	// 仅在副本中保留工具参数对象的空值，不修改 SDK 的全局序列化配置。
+	private static final ObjectMapper RESPONSE_MAPPER = JsonSerializable.objectMapper().copy()
+		.setDefaultPropertyInclusion(JsonInclude.Value.construct(JsonInclude.Include.NON_ABSENT, JsonInclude.Include.ALWAYS));
+
 	private final ProviderConfig config;
 	private final IdGenerator idGenerator;
 	private final Client client;
+	private volatile boolean isClosed;
 
 	/**
 	 * 重试交给 SDK：attempts 含首次请求，因此为 max_retries + 1
@@ -91,12 +106,17 @@ public final class GeminiModelClient implements ModelClient {
 			httpOptions.baseUrl(config.getBaseUrl());
 		}
 
-		this.client = Client.builder().apiKey(config.getApiKey()).vertexAI(false).httpOptions(httpOptions.build()).build();
+		ClientOptions options = ClientOptions.builder().customHttpClient(GeminiResponseSource.createClient()).build();
+		this.client = Client.builder().apiKey(config.getApiKey()).vertexAI(false).httpOptions(httpOptions.build()).clientOptions(options).build();
 	}
 
 	@Override
 	public ModelResponse generate(ModelRequest request) {
 		String provider = config.getInstanceName();
+		if (isClosed) {
+			throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "客户端已关闭", provider);
+		}
+
 		String model = ModelRequestValidator.validateAndResolveModel(request, config.getDefaultModel(), provider);
 		ModelRequestValidator.validateCacheControlUnsupported(request, provider);
 		String traceId = ModelRequestValidator.resolveTraceId(request, idGenerator.newTraceId());
@@ -122,6 +142,10 @@ public final class GeminiModelClient implements ModelClient {
 		String traceId = ModelRequestValidator.resolveTraceId(request, idGenerator.newTraceId());
 
 		try {
+			if (isClosed) {
+				throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "客户端已关闭", provider);
+			}
+
 			String model = ModelRequestValidator.validateAndResolveModel(request, config.getDefaultModel(), provider);
 			ModelRequestValidator.validateCacheControlUnsupported(request, provider);
 			GeminiStreamSource source = new GeminiStreamSource(model, buildContents(request), buildConfig(request), provider, traceId);
@@ -158,13 +182,14 @@ public final class GeminiModelClient implements ModelClient {
 
 	@Override
 	public void close() {
+		isClosed = true;
 		client.close();
 	}
 
 	private List<Content> buildContents(ModelRequest request) {
 		String provider = config.getInstanceName();
 		List<Content> contents = new ArrayList<>();
-		Map<String, String> toolNamesById = new HashMap<>();
+		Map<String, ContentPart> callsById = new HashMap<>();
 
 		for (Message message : request.getMessages()) {
 			if (message.getRole() == MessageRole.SYSTEM) {
@@ -174,10 +199,10 @@ public final class GeminiModelClient implements ModelClient {
 			List<Part> parts = new ArrayList<>();
 
 			if (message.getRole() == MessageRole.ASSISTANT) {
-				appendAssistantParts(message, parts, toolNamesById, provider);
+				appendAssistantParts(message, parts, callsById, provider);
 			} else {
 				for (ContentPart contentPart : message.getContentParts()) {
-					parts.add(buildPart(message.getRole(), contentPart, toolNamesById, provider));
+					parts.add(buildPart(message.getRole(), contentPart, callsById, provider));
 				}
 			}
 
@@ -191,12 +216,12 @@ public final class GeminiModelClient implements ModelClient {
 	/**
 	 * 带文本的 reasoning part 回传为 thought 片段；只有签名的挂到其后的 text 或 tool_call 片段上，后面没有时发送空文本片段
 	 */
-	private void appendAssistantParts(Message message, List<Part> parts, Map<String, String> toolNamesById, String provider) {
+	private void appendAssistantParts(Message message, List<Part> parts, Map<String, ContentPart> callsById, String provider) {
 		byte[] pendingSignature = null;
 
 		for (ContentPart contentPart : message.getContentParts()) {
 			if (contentPart.getType() != ContentPartType.REASONING) {
-				Part part = buildPart(MessageRole.ASSISTANT, contentPart, toolNamesById, provider);
+				Part part = buildPart(MessageRole.ASSISTANT, contentPart, callsById, provider);
 
 				if (pendingSignature != null) {
 					part = part.toBuilder().thoughtSignature(pendingSignature).build();
@@ -243,7 +268,19 @@ public final class GeminiModelClient implements ModelClient {
 		}
 	}
 
-	private Part buildPart(MessageRole role, ContentPart contentPart, Map<String, String> toolNamesById, String provider) {
+	/**
+	 * 本地生成的 gemini_call_<序号> 回传时为空，其余标识原样回传
+	 */
+	private static String resolveVendorCallId(ContentPart part) {
+		String id = part.getId();
+		if (id == null || id.isEmpty() || id.matches(GENERATED_CALL_ID_PREFIX + "[0-9]+")) {
+			return null;
+		}
+
+		return id;
+	}
+
+	private Part buildPart(MessageRole role, ContentPart contentPart, Map<String, ContentPart> callsById, String provider) {
 		if (contentPart.getType() == ContentPartType.TEXT) {
 			return Part.fromText(contentPart.getText());
 		}
@@ -261,20 +298,32 @@ public final class GeminiModelClient implements ModelClient {
 		}
 
 		if (contentPart.getType() == ContentPartType.TOOL_CALL && role == MessageRole.ASSISTANT) {
-			toolNamesById.put(contentPart.getId(), contentPart.getName());
-			return Part.fromFunctionCall(contentPart.getName(), parseArguments(contentPart.getArguments(), provider));
+			callsById.put(contentPart.getId(), contentPart);
+			FunctionCall.Builder call = FunctionCall.builder().name(contentPart.getName()).args(parseArguments(contentPart.getArguments(), provider));
+			String vendorId = resolveVendorCallId(contentPart);
+			if (vendorId != null) {
+				call.id(vendorId);
+			}
+
+			return Part.builder().functionCall(call).build();
 		}
 
 		if (contentPart.getType() == ContentPartType.TOOL_RESULT && role == MessageRole.TOOL) {
-			String toolName = toolNamesById.get(contentPart.getToolCallId());
+			ContentPart matched = callsById.remove(contentPart.getToolCallId());
 
-			if (toolName == null) {
+			if (matched == null) {
 				throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "Gemini 的 tool_result 需要在之前的 assistant 消息中找到同 id 的 tool_call：" + contentPart.getToolCallId(), provider);
 			}
 
 			Map<String, Object> response = new LinkedHashMap<>();
 			response.put(contentPart.isError() ? "error" : "output", contentPart.getContent());
-			return Part.fromFunctionResponse(toolName, response);
+			FunctionResponse.Builder result = FunctionResponse.builder().name(matched.getName()).response(response);
+			String vendorId = resolveVendorCallId(matched);
+			if (vendorId != null) {
+				result.id(vendorId);
+			}
+
+			return Part.builder().functionResponse(result).build();
 		}
 
 		throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, role.getValue() + " 消息不支持 " + contentPart.getType().getValue() + " 内容", provider);
@@ -447,16 +496,18 @@ public final class GeminiModelClient implements ModelClient {
 	 */
 	static ModelResponse mapResponse(String provider, JsonNode responseNode, String traceId, boolean shouldIncludeRaw) {
 		List<ContentPart> contentParts = new ArrayList<>();
+		Set<String> usedIds = new HashSet<>();
 		JsonNode candidate = readFirstCandidate(responseNode);
 
 		for (JsonNode part : readCandidateParts(candidate)) {
-			contentParts.addAll(buildContentParts(part, countToolCalls(contentParts)));
+			contentParts.addAll(buildContentParts(part, usedIds));
 		}
 
-		String vendorFinishReason = JsonSupport.textOrNull(candidate, "finishReason");
+		String vendorFinishReason = readFinishReason(candidate);
+		String blockReason = readBlockReason(responseNode);
 		Usage usage = mapUsage(JsonSupport.fieldOrNull(responseNode, "usageMetadata"));
 		Map<String, Object> rawResponse = shouldIncludeRaw ? JsonSupport.toMap(responseNode) : null;
-		return new ModelResponse(provider, JsonSupport.textOrNull(responseNode, "modelVersion"), JsonSupport.textOrNull(responseNode, "responseId"), contentParts, mapFinishReason(vendorFinishReason, hasToolCall(contentParts)), vendorFinishReason, usage, traceId, null, rawResponse);
+		return new ModelResponse(provider, JsonSupport.textOrNull(responseNode, "modelVersion"), JsonSupport.textOrNull(responseNode, "responseId"), contentParts, resolveFinish(vendorFinishReason, blockReason, hasToolCall(contentParts)), vendorFinishReason == null ? blockReason : vendorFinishReason, usage, traceId, null, rawResponse);
 	}
 
 	private static JsonNode readFirstCandidate(JsonNode responseNode) {
@@ -487,7 +538,7 @@ public final class GeminiModelClient implements ModelClient {
 	/**
 	 * 把单个厂商片段转为标准片段；非 thought 片段上的签名转为紧挨在它之前的 reasoning part，缺少 id 的函数调用按序号生成 id
 	 */
-	private static List<ContentPart> buildContentParts(JsonNode part, int toolCountBefore) {
+	private static List<ContentPart> buildContentParts(JsonNode part, Set<String> usedIds) {
 		List<ContentPart> contentParts = new ArrayList<>();
 		String signature = readSignature(part);
 
@@ -518,14 +569,20 @@ public final class GeminiModelClient implements ModelClient {
 			return contentParts;
 		}
 
-		String callId = JsonSupport.textOrNull(functionCall, "id");
-
-		if (callId == null || callId.isEmpty()) {
-			callId = GENERATED_CALL_ID_PREFIX + toolCountBefore;
+		String vendorId = JsonSupport.textOrNull(functionCall, "id");
+		if (vendorId != null && vendorId.isEmpty()) {
+			vendorId = null;
 		}
 
+		String callId = vendorId;
+		int ordinal = usedIds.size();
+		while (callId == null || usedIds.contains(callId)) {
+			callId = GENERATED_CALL_ID_PREFIX + ordinal++;
+		}
+
+		usedIds.add(callId);
 		JsonNode args = JsonSupport.fieldOrNull(functionCall, "args");
-		String arguments = args == null ? "{}" : JsonSupport.toJson(args);
+		String arguments = args == null ? "{}" : encodeArguments(args).replace("\u2028", "\\u2028").replace("\u2029", "\\u2029");
 		contentParts.add(ContentPart.toolCall(callId, JsonSupport.textOrNull(functionCall, "name"), arguments));
 		return contentParts;
 	}
@@ -533,6 +590,40 @@ public final class GeminiModelClient implements ModelClient {
 	private static String readSignature(JsonNode part) {
 		String signature = JsonSupport.textOrNull(part, "thoughtSignature");
 		return signature == null || signature.isEmpty() ? null : signature;
+	}
+
+	/**
+	 * 按 Unicode 码点排列键，与其他语言统一小数和指数表示
+	 */
+	private static String encodeArguments(JsonNode value) {
+		if (value.isObject()) {
+			Map<String, String> fields = new TreeMap<>((left, right) -> Arrays.compareUnsigned(left.getBytes(StandardCharsets.UTF_8), right.getBytes(StandardCharsets.UTF_8)));
+			for (Map.Entry<String, JsonNode> entry : value.properties()) {
+				fields.put(entry.getKey(), JsonSupport.toJson(entry.getKey()) + ":" + encodeArguments(entry.getValue()));
+			}
+
+			return "{" + String.join(",", fields.values()) + "}";
+		}
+
+		if (value.isArray()) {
+			List<String> children = new ArrayList<>();
+			for (JsonNode child : value) {
+				children.add(encodeArguments(child));
+			}
+
+			return "[" + String.join(",", children) + "]";
+		}
+
+		if (value.isFloatingPointNumber()) {
+			BigDecimal number = BigDecimal.valueOf(value.doubleValue()).stripTrailingZeros();
+			if (number.scale() > 0) {
+				return number.toString().replace('E', 'e');
+			}
+
+			return number.toPlainString();
+		}
+
+		return JsonSupport.toJson(value);
 	}
 
 	private static int countToolCalls(List<ContentPart> contentParts) {
@@ -551,6 +642,24 @@ public final class GeminiModelClient implements ModelClient {
 		return countToolCalls(contentParts) > 0;
 	}
 
+	private static String readFinishReason(JsonNode candidate) {
+		String reason = JsonSupport.textOrNull(candidate, "finishReason");
+		return reason == null || reason.isBlank() || "FINISH_REASON_UNSPECIFIED".equals(reason) ? null : reason;
+	}
+
+	private static String readBlockReason(JsonNode response) {
+		String reason = JsonSupport.textOrNull(response.path("promptFeedback"), "blockReason");
+		return reason == null || reason.isBlank() || "BLOCK_REASON_UNSPECIFIED".equals(reason) || "BLOCKED_REASON_UNSPECIFIED".equals(reason) ? null : reason;
+	}
+
+	private static FinishReason resolveFinish(String reason, String blockReason, boolean hasToolCall) {
+		if (reason == null && blockReason != null) {
+			return FinishReason.CONTENT_FILTER;
+		}
+
+		return mapFinishReason(reason, hasToolCall);
+	}
+
 	static FinishReason mapFinishReason(String vendorFinishReason, boolean hasToolCall) {
 		if (hasToolCall) {
 			return FinishReason.TOOL_CALLS;
@@ -564,7 +673,7 @@ public final class GeminiModelClient implements ModelClient {
 			return FinishReason.LENGTH;
 		}
 
-		if (CONTENT_FILTER_REASONS.contains(vendorFinishReason)) {
+		if (vendorFinishReason != null && CONTENT_FILTER_REASONS.contains(vendorFinishReason)) {
 			return FinishReason.CONTENT_FILTER;
 		}
 
@@ -587,7 +696,7 @@ public final class GeminiModelClient implements ModelClient {
 
 	private static JsonNode toNode(JsonSerializable vendorObject) {
 		try {
-			return JsonSupport.parseTree(vendorObject.toJson());
+			return JsonSupport.parseTree(RESPONSE_MAPPER.writeValueAsString(vendorObject));
 		} catch (JsonProcessingException exception) {
 			throw new CommonLlmException(ErrorInfo.builder(ErrorCategory.PROVIDER_ERROR, "Gemini 响应无法解析").cause(exception).build(), exception);
 		}
@@ -599,8 +708,14 @@ public final class GeminiModelClient implements ModelClient {
 		}
 
 		try {
-			return JsonSupport.parseMap(arguments);
-		} catch (JsonProcessingException exception) {
+			JsonNode parsed = JsonSupport.parseTree(arguments);
+			if (parsed == null || !parsed.isObject()) {
+				throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "工具参数必须是 JSON 对象", provider);
+			}
+
+			GeminiResponseSource.validateNumbers(parsed);
+			return JsonSupport.toMap(parsed);
+		} catch (java.io.IOException exception) {
 			throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "tool_call.arguments 不是合法的 JSON 对象", provider);
 		}
 	}
@@ -619,6 +734,12 @@ public final class GeminiModelClient implements ModelClient {
 			boolean isAuthFailure = apiException.code() == 400 && vendorMessage != null && vendorMessage.contains("API_KEY_INVALID");
 			ErrorInfo error = HttpErrorClassifier.buildError(provider, apiException.code(), apiException.status(), vendorMessage, null, false, isAuthFailure, null);
 			return new CommonLlmException(error, exception);
+		}
+
+		for (Throwable cause = exception; cause != null; cause = cause.getCause()) {
+			if (cause instanceof GeminiResponseSource.InvalidFunctionCallException) {
+				return CommonLlmException.of(ErrorCategory.PROVIDER_ERROR, "Gemini 返回了无效的工具调用或参数", provider);
+			}
 		}
 
 		if (exception instanceof GenAiIOException) {
@@ -664,6 +785,7 @@ public final class GeminiModelClient implements ModelClient {
 		private final String provider;
 		private final String traceId;
 		private final List<ContentPart> finalParts = new ArrayList<>();
+		private final Set<String> usedIds = new HashSet<>();
 		private boolean isLastPartSigned;
 		private ResponseStream<GenerateContentResponse> responseStream;
 		private Iterator<GenerateContentResponse> vendorChunks;
@@ -671,6 +793,7 @@ public final class GeminiModelClient implements ModelClient {
 		private String responseId;
 		private boolean hasStarted;
 		private String vendorFinishReason;
+		private String blockReason;
 		private JsonNode lastUsage;
 
 		private GeminiStreamSource(String model, List<Content> contents, GenerateContentConfig generateConfig, String provider, String traceId) {
@@ -697,6 +820,13 @@ public final class GeminiModelClient implements ModelClient {
 				handleChunk(toNode(vendorChunks.next()), emitter);
 				return true;
 			} catch (RuntimeException exception) {
+				if (exception instanceof GenAiIOException && exception.getCause() instanceof JsonProcessingException) {
+					throw new CommonLlmException(ErrorInfo.builder(ErrorCategory.PROVIDER_ERROR, "Gemini 流返回了无效分片")
+						.provider(provider)
+						.retriable(true)
+						.build(), exception);
+				}
+
 				throw mapException(exception, provider);
 			}
 		}
@@ -715,10 +845,14 @@ public final class GeminiModelClient implements ModelClient {
 				appendStreamPart(part, emitter);
 			}
 
-			String chunkFinishReason = JsonSupport.textOrNull(candidate, "finishReason");
-
-			if (chunkFinishReason != null && !chunkFinishReason.isEmpty()) {
+			String chunkFinishReason = readFinishReason(candidate);
+			if (chunkFinishReason != null) {
 				vendorFinishReason = chunkFinishReason;
+			}
+
+			String chunkBlockReason = readBlockReason(chunkNode);
+			if (chunkBlockReason != null) {
+				blockReason = chunkBlockReason;
 			}
 
 			JsonNode usageNode = JsonSupport.fieldOrNull(chunkNode, "usageMetadata");
@@ -735,12 +869,16 @@ public final class GeminiModelClient implements ModelClient {
 			boolean isThought = JsonSupport.isTrue(part, "thought");
 			String text = JsonSupport.textOrNull(part, "text");
 
+			if ((isThought || part.has("text")) && (text == null || text.isEmpty()) && readSignature(part) == null) {
+				return;
+			}
+
 			if (canMergePart(part, isThought)) {
 				ContentPart lastPart = finalParts.get(finalParts.size() - 1);
 				String mergedText = lastPart.getText() + (text == null ? "" : text);
 				finalParts.set(finalParts.size() - 1, isThought ? ContentPart.reasoning(null, mergedText, null, false) : ContentPart.text(mergedText));
 			} else {
-				finalParts.addAll(buildContentParts(part, countToolCalls(finalParts)));
+				finalParts.addAll(buildContentParts(part, usedIds));
 				isLastPartSigned = readSignature(part) != null;
 			}
 
@@ -748,7 +886,11 @@ public final class GeminiModelClient implements ModelClient {
 				emitter.emitReasoningDelta(text);
 			} else if (part.has("functionCall")) {
 				ContentPart toolPart = finalParts.get(finalParts.size() - 1);
-				emitter.emitToolCallDelta(countToolCalls(finalParts) - 1, toolPart.getId(), toolPart.getName(), toolPart.getArguments());
+				if (toolPart.getType() != ContentPartType.TOOL_CALL || usedIds.isEmpty()) {
+					throw CommonLlmException.of(ErrorCategory.PROVIDER_ERROR, "Gemini 工具调用片段无效", provider);
+				}
+
+				emitter.emitToolCallDelta(usedIds.size() - 1, toolPart);
 			} else if (part.has("text")) {
 				emitter.emitTextDelta(text);
 			}
@@ -769,13 +911,21 @@ public final class GeminiModelClient implements ModelClient {
 		}
 
 		private void emitFinalEvents(ModelEventEmitter emitter) {
+			if (vendorFinishReason == null && blockReason == null) {
+				emitter.emitError(ErrorInfo.builder(ErrorCategory.PROVIDER_ERROR, "Gemini 流缺少结束原因")
+					.provider(provider)
+					.retriable(true)
+					.build());
+				return;
+			}
+
 			Usage usage = mapUsage(lastUsage);
 
 			if (lastUsage != null) {
 				emitter.emitUsage(usage);
 			}
 
-			emitter.emitCompleted(new ModelResponse(provider, responseModel, responseId, finalParts, mapFinishReason(vendorFinishReason, hasToolCall(finalParts)), vendorFinishReason, usage, traceId, null, null));
+			emitter.emitCompleted(new ModelResponse(provider, responseModel, responseId, finalParts, resolveFinish(vendorFinishReason, blockReason, hasToolCall(finalParts)), vendorFinishReason == null ? blockReason : vendorFinishReason, usage, traceId, null, null));
 		}
 
 		@Override

@@ -32,7 +32,7 @@ import java.util.Set;
 /**
  * 基于官方 OpenAI Java SDK embeddings.create 的向量化客户端
  * 创建日期：2026-11-30
- * 修改日期：2026-11-30
+ * 修改日期：2026-12-17
  */
 public final class OpenAiEmbeddingClient implements EmbeddingClient {
 
@@ -44,6 +44,7 @@ public final class OpenAiEmbeddingClient implements EmbeddingClient {
 	private final ProviderConfig config;
 	private final IdGenerator idGenerator;
 	private final OpenAIClient client;
+	private volatile boolean isClosed;
 
 	/**
 	 * 复用同一 Provider 的 OpenAIClient，不区分 api 都调用 embeddings.create
@@ -58,6 +59,10 @@ public final class OpenAiEmbeddingClient implements EmbeddingClient {
 	public EmbeddingResponse embed(EmbeddingRequest request) {
 		String provider = config.getInstanceName();
 		String traceId = resolveTraceId(request);
+		if (isClosed) {
+			throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "客户端已关闭", provider);
+		}
+
 		String model = EmbeddingRequestValidator.validateAndResolveModel(request, config.getDefaultEmbeddingModel(), provider);
 		Map<String, Object> extraBody = ProviderOptionsMerger.merge(Map.of(), request.getProviderOptions(), MAPPED_FIELDS, provider);
 
@@ -173,7 +178,7 @@ public final class OpenAiEmbeddingClient implements EmbeddingClient {
 	 */
 	@Override
 	public void close() {
-		// 共用的 OpenAIClient 由所属 ModelClient 负责关闭
+		isClosed = true;
 	}
 
 	/**

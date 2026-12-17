@@ -34,6 +34,7 @@ import io.github.charleshyf.commonllm.core.ModelRequest;
 import io.github.charleshyf.commonllm.core.ModelResponse;
 import io.github.charleshyf.commonllm.core.ModelStream;
 import io.github.charleshyf.commonllm.core.ProviderCapability;
+import io.github.charleshyf.commonllm.core.process.AgentRunTracker;
 import io.github.charleshyf.commonllm.providers.anthropic.AnthropicModelClient;
 import io.github.charleshyf.commonllm.providers.gemini.GeminiEmbeddingClient;
 import io.github.charleshyf.commonllm.providers.gemini.GeminiImageClient;
@@ -49,13 +50,15 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * common-llm 的统一入口：按配置装配模型与 Coding Agent 客户端
  * 创建日期：2026-11-16
- * 修改日期：2026-11-30
+ * 修改日期：2026-12-17
  */
 public final class CommonLlm implements AutoCloseable {
 
@@ -63,6 +66,7 @@ public final class CommonLlm implements AutoCloseable {
 	private static final String DEFAULT_CONFIG_FILE = "common-llm.yaml";
 
 	private final CommonLlmOptions options;
+	private final Set<ClientGeneration> retiredGenerations = ConcurrentHashMap.newKeySet();
 	private volatile ClientGeneration currentGeneration;
 	private volatile boolean isClosed;
 
@@ -286,6 +290,7 @@ public final class CommonLlm implements AutoCloseable {
 	 * 重新加载全部配置来源；失败时保留旧配置并抛出 CONFIG_INVALID
 	 */
 	public synchronized void reload() {
+		ClientGeneration oldGeneration = currentGeneration();
 		ClientGeneration newGeneration;
 
 		try {
@@ -302,9 +307,9 @@ public final class CommonLlm implements AutoCloseable {
 			throw new CommonLlmException(error, exception);
 		}
 
-		ClientGeneration oldGeneration = currentGeneration;
 		currentGeneration = newGeneration;
-		oldGeneration.retire();
+		retiredGenerations.add(oldGeneration);
+		oldGeneration.retire(retiredGenerations);
 	}
 
 	@Override
@@ -315,6 +320,10 @@ public final class CommonLlm implements AutoCloseable {
 
 		isClosed = true;
 		currentGeneration.closeClients();
+
+		for (ClientGeneration generation : retiredGenerations) {
+			generation.closeClients();
+		}
 	}
 
 	private ClientGeneration currentGeneration() {
@@ -406,7 +415,7 @@ public final class CommonLlm implements AutoCloseable {
 		private final Map<String, EmbeddingClient> embeddingClients = new LinkedHashMap<>();
 		private final Map<String, AgentClient> agentClients = new LinkedHashMap<>();
 		private final AtomicInteger inFlightCount = new AtomicInteger();
-		private final AtomicBoolean isRetired = new AtomicBoolean(false);
+		private volatile Set<ClientGeneration> retiredGenerations;
 		private final AtomicBoolean isClosed = new AtomicBoolean(false);
 
 		private ClientGeneration(CommonLlmConfig config, CommonLlmOptions options) {
@@ -437,10 +446,13 @@ public final class CommonLlm implements AutoCloseable {
 					continue;
 				}
 
+				// 直接通过 agent() 启动的任务也需要等进程退出后再释放旧配置。
+				AgentRunTracker tracker = new AgentRunTracker(agentConfig.getName(), agentConfig.getMaxConcurrentRuns(), this::tryAcquire, this::release);
+
 				if (AgentConfig.AGENT_CLAUDE_CODE.equals(agentConfig.getName())) {
-					agentClients.put(agentConfig.getName(), new ClaudeCodeAgentClient(agentConfig, options.getIdGenerator(), options.getEnvironment()));
+					agentClients.put(agentConfig.getName(), new ClaudeCodeAgentClient(agentConfig, options.getIdGenerator(), options.getEnvironment(), tracker));
 				} else {
-					agentClients.put(agentConfig.getName(), new CodexAgentClient(agentConfig, options.getIdGenerator(), options.getEnvironment()));
+					agentClients.put(agentConfig.getName(), new CodexAgentClient(agentConfig, options.getIdGenerator(), options.getEnvironment(), tracker));
 				}
 			}
 		}
@@ -510,7 +522,7 @@ public final class CommonLlm implements AutoCloseable {
 		private boolean tryAcquire() {
 			inFlightCount.incrementAndGet();
 
-			if (isRetired.get()) {
+			if (retiredGenerations != null || isClosed.get()) {
 				release();
 				return false;
 			}
@@ -519,13 +531,13 @@ public final class CommonLlm implements AutoCloseable {
 		}
 
 		private void release() {
-			if (inFlightCount.decrementAndGet() == 0 && isRetired.get()) {
+			if (inFlightCount.decrementAndGet() == 0 && retiredGenerations != null) {
 				closeClients();
 			}
 		}
 
-		private void retire() {
-			isRetired.set(true);
+		private void retire(Set<ClientGeneration> retiredGenerations) {
+			this.retiredGenerations = retiredGenerations;
 
 			if (inFlightCount.get() == 0) {
 				closeClients();
@@ -551,6 +563,10 @@ public final class CommonLlm implements AutoCloseable {
 
 			for (AgentClient agentClient : agentClients.values()) {
 				agentClient.close();
+			}
+
+			if (retiredGenerations != null) {
+				retiredGenerations.remove(this);
 			}
 		}
 	}

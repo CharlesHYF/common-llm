@@ -6,7 +6,7 @@ import java.util.Deque;
 /**
  * 按契约规则生成带序号的模型事件并缓存待读取事件
  * 创建日期：2026-11-16
- * 修改日期：2026-11-30
+ * 修改日期：2026-12-17
  */
 public final class ModelEventEmitter {
 
@@ -58,6 +58,14 @@ public final class ModelEventEmitter {
 		}
 
 		add(newBuilder(ModelEventType.TOOL_CALL_DELTA).index(index).toolCallId(toolCallId).toolName(toolName).argumentsDelta(safeDelta));
+	}
+
+	public void emitToolCallDelta(int index, ContentPart part) {
+		add(newBuilder(ModelEventType.TOOL_CALL_DELTA)
+			.index(index)
+			.toolCallId(part.getId())
+			.toolName(part.getName())
+			.argumentsDelta(part.getArguments()));
 	}
 
 	public void emitUsage(Usage usage) {

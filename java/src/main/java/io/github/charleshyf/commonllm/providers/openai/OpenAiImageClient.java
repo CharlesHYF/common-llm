@@ -6,6 +6,7 @@ import com.openai.core.Timeout;
 import com.openai.models.responses.ResponseCreateParams;
 import io.github.charleshyf.commonllm.config.ProviderConfig;
 import io.github.charleshyf.commonllm.core.CommonLlmException;
+import io.github.charleshyf.commonllm.core.ErrorCategory;
 import io.github.charleshyf.commonllm.core.ImageClient;
 import io.github.charleshyf.commonllm.core.ImageEventEmitter;
 import io.github.charleshyf.commonllm.core.ImageFeature;
@@ -28,7 +29,7 @@ import java.util.Map;
 /**
  * 基于官方 OpenAI Java SDK 的图片生成客户端，按 image_api 选择 Images API 或 Responses 图片工具
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-12-17
  */
 public final class OpenAiImageClient implements ImageClient {
 
@@ -36,6 +37,7 @@ public final class OpenAiImageClient implements ImageClient {
 	private final IdGenerator idGenerator;
 	private final OpenAIClient client;
 	private final boolean isResponsesApi;
+	private volatile boolean isClosed;
 
 	/**
 	 * 复用同一 Provider 的 OpenAIClient，不另建连接池
@@ -51,6 +53,10 @@ public final class OpenAiImageClient implements ImageClient {
 	public ImageResponse generate(ImageRequest request) {
 		String provider = config.getInstanceName();
 		String traceId = resolveTraceId(request);
+		if (isClosed) {
+			throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "客户端已关闭", provider);
+		}
+
 		String imageModel = ImageRequestValidator.validateAndResolveModel(request, config.getDefaultImageModel(), provider);
 		long startNanos = System.nanoTime();
 
@@ -70,6 +76,10 @@ public final class OpenAiImageClient implements ImageClient {
 		String traceId = resolveTraceId(request);
 
 		try {
+			if (isClosed) {
+				throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "客户端已关闭", provider);
+			}
+
 			String imageModel = ImageRequestValidator.validateAndResolveModel(request, config.getDefaultImageModel(), provider);
 			ImageStreamSource source;
 
@@ -143,7 +153,7 @@ public final class OpenAiImageClient implements ImageClient {
 	 */
 	@Override
 	public void close() {
-		// 共用的 OpenAIClient 由所属 ModelClient 负责关闭
+		isClosed = true;
 	}
 
 	/**

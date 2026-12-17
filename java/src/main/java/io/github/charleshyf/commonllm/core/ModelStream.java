@@ -6,7 +6,7 @@ import java.util.NoSuchElementException;
 /**
  * 同步迭代的模型流，保证有且只有一个终止事件
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-12-17
  */
 public final class ModelStream implements Iterator<ModelEvent>, AutoCloseable {
 
@@ -105,7 +105,7 @@ public final class ModelStream implements Iterator<ModelEvent>, AutoCloseable {
 
 		// 厂商流结束却没有终止事件时补发协议错误，保证终止事件唯一
 		if (isSourceFinished && !emitter.hasTerminalEvent()) {
-			emitter.emitError(ErrorInfo.builder(ErrorCategory.PROVIDER_ERROR, "厂商流在完成前结束").provider(emitter.getProvider()).build());
+			emitter.emitError(ErrorInfo.builder(ErrorCategory.PROVIDER_ERROR, "厂商流在完成前结束").provider(emitter.getProvider()).retriable(true).build());
 		}
 	}
 

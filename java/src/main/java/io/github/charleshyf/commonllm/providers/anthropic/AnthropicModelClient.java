@@ -49,7 +49,7 @@ import java.util.TreeMap;
 /**
  * 基于官方 Anthropic Java SDK 的 Messages API 模型客户端
  * 创建日期：2026-11-16
- * 修改日期：2026-11-30
+ * 修改日期：2026-12-17
  */
 public final class AnthropicModelClient implements ModelClient {
 
@@ -58,6 +58,7 @@ public final class AnthropicModelClient implements ModelClient {
 	private final ProviderConfig config;
 	private final IdGenerator idGenerator;
 	private final AnthropicClient client;
+	private volatile boolean isClosed;
 
 	public AnthropicModelClient(ProviderConfig config, IdGenerator idGenerator) {
 		this.config = config;
@@ -77,6 +78,10 @@ public final class AnthropicModelClient implements ModelClient {
 	@Override
 	public ModelResponse generate(ModelRequest request) {
 		String provider = config.getInstanceName();
+		if (isClosed) {
+			throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "客户端已关闭", provider);
+		}
+
 		String model = ModelRequestValidator.validateAndResolveModel(request, config.getDefaultModel(), provider);
 		String traceId = ModelRequestValidator.resolveTraceId(request, idGenerator.newTraceId());
 		MessageCreateParams params = buildParams(request, model);
@@ -100,6 +105,10 @@ public final class AnthropicModelClient implements ModelClient {
 		String traceId = ModelRequestValidator.resolveTraceId(request, idGenerator.newTraceId());
 
 		try {
+			if (isClosed) {
+				throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "客户端已关闭", provider);
+			}
+
 			String model = ModelRequestValidator.validateAndResolveModel(request, config.getDefaultModel(), provider);
 			MessageCreateParams params = buildParams(request, model);
 			MessagesStreamSource source = new MessagesStreamSource(params, buildRequestOptions(request), provider, traceId);
@@ -137,6 +146,7 @@ public final class AnthropicModelClient implements ModelClient {
 
 	@Override
 	public void close() {
+		isClosed = true;
 		client.close();
 	}
 

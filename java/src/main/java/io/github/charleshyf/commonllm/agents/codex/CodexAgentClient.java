@@ -38,7 +38,7 @@ import java.util.concurrent.ScheduledExecutorService;
 /**
  * 通过 codex app-server stdio JSON-RPC 调用 Codex 的 Agent 客户端
  * 创建日期：2026-11-16
- * 修改日期：2026-11-30
+ * 修改日期：2026-12-17
  */
 public final class CodexAgentClient implements AgentClient {
 
@@ -58,10 +58,14 @@ public final class CodexAgentClient implements AgentClient {
 	private volatile boolean isClosed;
 
 	public CodexAgentClient(AgentConfig config, IdGenerator idGenerator, Map<String, String> environment) {
+		this(config, idGenerator, environment, new AgentRunTracker(CodexEventMapper.AGENT, config.getMaxConcurrentRuns()));
+	}
+
+	public CodexAgentClient(AgentConfig config, IdGenerator idGenerator, Map<String, String> environment, AgentRunTracker runTracker) {
 		this.config = config;
 		this.idGenerator = idGenerator;
 		this.environment = environment;
-		this.runTracker = new AgentRunTracker(CodexEventMapper.AGENT, config.getMaxConcurrentRuns());
+		this.runTracker = runTracker;
 		this.scheduler = Executors.newSingleThreadScheduledExecutor(runnable -> {
 			Thread thread = new Thread(runnable, "common-llm-codex-timer");
 			thread.setDaemon(true);

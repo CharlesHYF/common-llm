@@ -42,7 +42,7 @@ import java.util.Set;
 /**
  * 基于 generateContent 原生出图的 Gemini 图片生成客户端
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-12-17
  */
 public final class GeminiImageClient implements ImageClient {
 
@@ -52,6 +52,7 @@ public final class GeminiImageClient implements ImageClient {
 	private final ProviderConfig config;
 	private final IdGenerator idGenerator;
 	private final Client client;
+	private volatile boolean isClosed;
 
 	/**
 	 * 复用同一 Provider 的 com.google.genai.Client
@@ -100,6 +101,10 @@ public final class GeminiImageClient implements ImageClient {
 	 */
 	private String validate(ImageRequest request, boolean isStreaming) {
 		String provider = config.getInstanceName();
+		if (isClosed) {
+			throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "客户端已关闭", provider);
+		}
+
 		String model = ImageRequestValidator.validateAndResolveModel(request, config.getDefaultImageModel(), provider);
 		ImageRequestValidator.rejectIfPresent(request.getSize(), "size（请使用 aspectRatio 与 imageSize）", PATH_NAME, provider);
 		ImageRequestValidator.rejectIfPresent(request.getQuality(), "quality", PATH_NAME, provider);
@@ -262,7 +267,7 @@ public final class GeminiImageClient implements ImageClient {
 	 */
 	@Override
 	public void close() {
-		// 共用的 Client 由所属 ModelClient 负责关闭
+		isClosed = true;
 	}
 
 	private String resolveTraceId(ImageRequest request) {

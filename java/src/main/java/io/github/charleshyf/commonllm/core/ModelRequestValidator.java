@@ -1,13 +1,34 @@
 package io.github.charleshyf.commonllm.core;
 
+import java.util.HashSet;
+import java.util.Set;
+
 /**
  * 校验模型请求的通用必填项并解析实际模型名
  * 创建日期：2026-11-16
- * 修改日期：2026-11-30
+ * 修改日期：2026-12-17
  */
 public final class ModelRequestValidator {
 
 	private ModelRequestValidator() {
+	}
+
+	private static void validateToolIds(Message message, Set<String> pending, String provider) {
+		for (ContentPart part : message.getContentParts()) {
+			if (part.getType() == ContentPartType.TOOL_RESULT) {
+				pending.remove(part.getToolCallId());
+				continue;
+			}
+
+			if (part.getType() != ContentPartType.TOOL_CALL) {
+				continue;
+			}
+
+			// 未收到结果的工具调用标识重复时无法关联结果
+			if (ToolCall.isBlankField(part.getId()) || ToolCall.isBlankField(part.getName()) || !pending.add(part.getId())) {
+				throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "工具调用标识或名称为空，或标识重复", provider);
+			}
+		}
 	}
 
 	/**
@@ -18,11 +39,13 @@ public final class ModelRequestValidator {
 			throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "messages 至少需要 1 条", provider);
 		}
 
+		Set<String> pending = new HashSet<>();
 		for (Message message : request.getMessages()) {
 			if (message.getContentParts().isEmpty()) {
 				throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "消息内容不能为空", provider);
 			}
 
+			validateToolIds(message, pending, provider);
 			validateReasoningParts(message, provider);
 			validateFileParts(message, provider);
 			validatePartCacheControls(message, provider);

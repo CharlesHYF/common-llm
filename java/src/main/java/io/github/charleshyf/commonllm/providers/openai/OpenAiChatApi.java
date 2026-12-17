@@ -1,5 +1,6 @@
 package io.github.charleshyf.commonllm.providers.openai;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.openai.client.OpenAIClient;
 import com.openai.core.JsonValue;
@@ -29,6 +30,7 @@ import io.github.charleshyf.commonllm.core.CommonLlmException;
 import io.github.charleshyf.commonllm.core.ContentPart;
 import io.github.charleshyf.commonllm.core.ContentPartType;
 import io.github.charleshyf.commonllm.core.ErrorCategory;
+import io.github.charleshyf.commonllm.core.ErrorInfo;
 import io.github.charleshyf.commonllm.core.FinishReason;
 import io.github.charleshyf.commonllm.core.JsonSupport;
 import io.github.charleshyf.commonllm.core.Message;
@@ -39,23 +41,26 @@ import io.github.charleshyf.commonllm.core.ModelResponse;
 import io.github.charleshyf.commonllm.core.ModelStreamSource;
 import io.github.charleshyf.commonllm.core.Reasoning;
 import io.github.charleshyf.commonllm.core.ResponseFormat;
+import io.github.charleshyf.commonllm.core.ToolCall;
 import io.github.charleshyf.commonllm.core.ToolChoice;
 import io.github.charleshyf.commonllm.core.ToolChoiceType;
 import io.github.charleshyf.commonllm.core.ToolDefinition;
 import io.github.charleshyf.commonllm.core.Usage;
 
+import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.TreeMap;
 
 /**
  * OpenAI Chat Completions 的请求组装、响应解析与流式映射
  * 创建日期：2026-11-16
- * 修改日期：2026-11-30
+ * 修改日期：2026-12-17
  */
 final class OpenAiChatApi {
 
@@ -131,8 +136,18 @@ final class OpenAiChatApi {
 	static ModelResponse generate(OpenAIClient client, ChatCompletionCreateParams params, RequestOptions requestOptions, String provider, String traceId, boolean shouldIncludeRaw) {
 		try (HttpResponseFor<ChatCompletion> rawResponse = client.chat().completions().withRawResponse().create(params, requestOptions)) {
 			String requestId = OpenAiSupport.readRequestId(rawResponse.headers());
-			JsonNode completionNode = OpenAiSupport.toNode(rawResponse.parse());
+			// SDK 解析枚举时会把空对象转成空值，先读取原始字段类型。
+			JsonNode completionNode = JsonSupport.mapper().readTree(rawResponse.body());
+			if (completionNode == null || !completionNode.isObject()) {
+				throw CommonLlmException.of(ErrorCategory.PROVIDER_ERROR, "模型响应必须为对象", provider);
+			}
+
 			return mapCompletion(provider, completionNode, requestId, traceId, shouldIncludeRaw);
+		} catch (JsonProcessingException exception) {
+			throw new CommonLlmException(ErrorInfo.builder(ErrorCategory.PROVIDER_ERROR, "模型响应不是有效的 JSON").provider(provider).cause(exception).build(), exception);
+		} catch (IOException exception) {
+			ErrorCategory category = exception instanceof InterruptedIOException ? ErrorCategory.TIMEOUT : ErrorCategory.NETWORK_ERROR;
+			throw new CommonLlmException(ErrorInfo.builder(category, "读取模型响应失败").provider(provider).retriable(true).cause(exception).build(), exception);
 		} catch (RuntimeException exception) {
 			throw OpenAiSupport.mapException(exception, provider);
 		}
@@ -148,7 +163,16 @@ final class OpenAiChatApi {
 	static ModelResponse mapCompletion(String provider, JsonNode completionNode, String requestId, String traceId, boolean shouldIncludeRaw) {
 		List<ContentPart> contentParts = new ArrayList<>();
 		JsonNode choicesNode = completionNode.get("choices");
-		JsonNode choiceNode = choicesNode != null && choicesNode.isArray() && choicesNode.size() > 0 ? choicesNode.get(0) : null;
+		if (choicesNode == null || !choicesNode.isArray() || choicesNode.isEmpty()) {
+			throw new CommonLlmException(ErrorInfo.builder(ErrorCategory.PROVIDER_ERROR, "Chat Completions 响应没有 choices")
+				.provider(provider)
+				.requestId(requestId)
+				.build());
+		}
+
+		JsonNode choiceNode = choicesNode.get(0);
+		validateChatHeader(completionNode, provider);
+		validateChatChoice(choiceNode, provider);
 		JsonNode messageNode = JsonSupport.fieldOrNull(choiceNode, "message");
 		String content = JsonSupport.textOrNull(messageNode, "content");
 		String reasoningContent = JsonSupport.textOrNull(messageNode, REASONING_CONTENT_FIELD);
@@ -163,11 +187,26 @@ final class OpenAiChatApi {
 
 		JsonNode toolCallsNode = JsonSupport.fieldOrNull(messageNode, "tool_calls");
 
+		if (toolCallsNode != null && !toolCallsNode.isNull() && !toolCallsNode.isArray()) {
+			throw CommonLlmException.of(ErrorCategory.PROVIDER_ERROR, "工具调用列表无效", provider);
+		}
+
 		if (toolCallsNode != null && toolCallsNode.isArray()) {
+			Set<String> ids = new HashSet<>();
 			for (JsonNode toolCallNode : toolCallsNode) {
+				if (!isValidTool(toolCallNode)) {
+					throw CommonLlmException.of(ErrorCategory.PROVIDER_ERROR, "工具调用或参数类型无效", provider);
+				}
+
 				JsonNode functionNode = toolCallNode.get("function");
 				String arguments = JsonSupport.textOrNull(functionNode, "arguments");
-				contentParts.add(ContentPart.toolCall(JsonSupport.textOrNull(toolCallNode, "id"), JsonSupport.textOrNull(functionNode, "name"), arguments == null ? "" : arguments));
+				String id = JsonSupport.textOrNull(toolCallNode, "id");
+				String name = JsonSupport.textOrNull(functionNode, "name");
+				if (!toolCallNode.path("id").isTextual() || !toolCallNode.path("function").path("name").isTextual() || ToolCall.isBlankField(id) || ToolCall.isBlankField(name) || !ids.add(id)) {
+					throw CommonLlmException.of(ErrorCategory.PROVIDER_ERROR, "工具调用标识重复或标识、名称为空", provider);
+				}
+
+				contentParts.add(ContentPart.toolCall(id, name, arguments == null ? "" : arguments));
 			}
 		}
 
@@ -375,7 +414,8 @@ final class OpenAiChatApi {
 		private final String traceId;
 		private final StringBuilder textBuilder = new StringBuilder();
 		private final StringBuilder reasoningBuilder = new StringBuilder();
-		private final Map<Integer, PendingToolCall> toolCalls = new TreeMap<>();
+		private final Set<String> assignedIds = new HashSet<>();
+		private final Map<Integer, PendingToolCall> toolCalls = new LinkedHashMap<>();
 		private HttpResponseFor<StreamResponse<ChatCompletionChunk>> rawResponse;
 		private StreamResponse<ChatCompletionChunk> streamResponse;
 		private Iterator<ChatCompletionChunk> vendorChunks;
@@ -412,12 +452,15 @@ final class OpenAiChatApi {
 
 				handleChunk(OpenAiSupport.toNode(vendorChunks.next()), emitter);
 				return true;
+			} catch (CommonLlmException exception) {
+				throw exception;
 			} catch (RuntimeException exception) {
 				throw OpenAiSupport.mapException(exception, provider);
 			}
 		}
 
 		private void handleChunk(JsonNode chunkNode, ModelEventEmitter emitter) {
+			validateChatHeader(chunkNode, provider);
 			if (!hasStarted) {
 				hasStarted = true;
 				model = JsonSupport.textOrNull(chunkNode, "model");
@@ -433,12 +476,22 @@ final class OpenAiChatApi {
 
 			JsonNode choicesNode = chunkNode.get("choices");
 
-			if (choicesNode == null || !choicesNode.isArray()) {
+			if (choicesNode == null || choicesNode.isNull()) {
 				return;
 			}
 
+			Set<Integer> indexes = new HashSet<>();
 			for (JsonNode choiceNode : choicesNode) {
-				handleChoice(choiceNode, emitter);
+				validateChatChoice(choiceNode, provider);
+				if (!indexes.add(choiceNode.path("index").asInt())) {
+					throw CommonLlmException.of(ErrorCategory.PROVIDER_ERROR, "模型候选序号重复", provider);
+				}
+			}
+
+			for (JsonNode choiceNode : choicesNode) {
+				if (choiceNode.path("index").asInt() == 0) {
+					handleChoice(choiceNode, emitter);
+				}
 			}
 		}
 
@@ -460,28 +513,88 @@ final class OpenAiChatApi {
 
 			JsonNode toolDeltas = JsonSupport.fieldOrNull(deltaNode, "tool_calls");
 
+			if (toolDeltas != null && !toolDeltas.isNull() && !toolDeltas.isArray()) {
+				throw invalidTool("工具调用列表无效", false);
+			}
+
 			if (toolDeltas != null && toolDeltas.isArray()) {
 				for (JsonNode toolDelta : toolDeltas) {
-					int toolIndex = toolDelta.path("index").asInt();
+					if (!isValidTool(toolDelta)) {
+						throw invalidTool("工具调用或参数类型无效", false);
+					}
+
+					JsonNode indexNode = toolDelta.path("index");
+					if (toolDelta.hasNonNull("index") && (!indexNode.isNumber() || !indexNode.canConvertToExactIntegral() || !indexNode.canConvertToInt() || indexNode.intValue() < 0)) {
+						throw invalidTool("工具调用序号无效", false);
+					}
+
+					JsonNode function = toolDelta.path("function");
+					if ((toolDelta.hasNonNull("id") && !toolDelta.path("id").isTextual()) || (function.hasNonNull("name") && !function.path("name").isTextual())) {
+						throw invalidTool("工具调用标识或名称类型无效", false);
+					}
+
+					int toolIndex = indexNode.asInt();
 					JsonNode functionNode = JsonSupport.fieldOrNull(toolDelta, "function");
 					String toolCallId = JsonSupport.textOrNull(toolDelta, "id");
 					String toolName = JsonSupport.textOrNull(functionNode, "name");
 					String argumentsDelta = JsonSupport.textOrNull(functionNode, "arguments");
 					String safeDelta = argumentsDelta == null ? "" : argumentsDelta;
-					PendingToolCall toolCall = toolCalls.computeIfAbsent(toolIndex, index -> new PendingToolCall(toolCallId, toolName));
+					PendingToolCall toolCall = toolCalls.computeIfAbsent(toolIndex, index -> new PendingToolCall(toolCalls.size()));
+					boolean wasReady = toolCall.isReady();
+					if (toolCallId != null && !toolCallId.isEmpty()) {
+						if (toolCall.toolCallId != null && !toolCall.toolCallId.equals(toolCallId)) {
+							throw invalidTool("同一工具调用的标识冲突", false);
+						}
+
+						toolCall.toolCallId = toolCallId;
+					}
+
+					if (toolName != null && !toolName.isEmpty()) {
+						if (toolCall.toolName != null && !toolCall.toolName.equals(toolName)) {
+							throw invalidTool("同一工具调用的名称冲突", false);
+						}
+
+						toolCall.toolName = toolName;
+					}
+
 					toolCall.arguments.append(safeDelta);
-					emitter.emitToolCallDelta(toolIndex, toolCallId, toolName, safeDelta);
+					if (wasReady) {
+						emitter.emitToolCallDelta(toolCall.ordinal, null, null, safeDelta);
+					} else if (toolCall.isReady()) {
+						if (ToolCall.isBlankField(toolCall.toolCallId) || ToolCall.isBlankField(toolCall.toolName) || !assignedIds.add(toolCall.toolCallId)) {
+							throw invalidTool("工具调用标识重复或标识、名称为空", false);
+						}
+
+						emitter.emitToolCallDelta(toolCall.ordinal, toolCall.toolCallId, toolCall.toolName, toolCall.arguments.toString());
+					}
 				}
 			}
 
 			String finishReason = JsonSupport.textOrNull(choiceNode, "finish_reason");
 
-			if (finishReason != null) {
+			if (finishReason != null && !finishReason.isBlank()) {
 				vendorFinishReason = finishReason;
 			}
 		}
 
+		private CommonLlmException invalidTool(String message, boolean isRetriable) {
+			return new CommonLlmException(ErrorInfo.builder(ErrorCategory.PROVIDER_ERROR, message)
+				.provider(provider)
+				.requestId(requestId)
+				.retriable(isRetriable)
+				.build());
+		}
+
 		private void emitFinalEvents(ModelEventEmitter emitter) {
+			if (vendorFinishReason == null || vendorFinishReason.isBlank()) {
+				emitter.emitError(ErrorInfo.builder(ErrorCategory.PROVIDER_ERROR, "Chat Completions 流缺少结束原因")
+					.provider(provider)
+					.requestId(requestId)
+					.retriable(true)
+					.build());
+				return;
+			}
+
 			List<ContentPart> contentParts = new ArrayList<>();
 
 			if (reasoningBuilder.length() > 0) {
@@ -493,6 +606,10 @@ final class OpenAiChatApi {
 			}
 
 			for (PendingToolCall toolCall : toolCalls.values()) {
+				if (!toolCall.isReady()) {
+					throw invalidTool("工具调用缺少标识或名称", true);
+				}
+
 				contentParts.add(ContentPart.toolCall(toolCall.toolCallId, toolCall.toolName, toolCall.arguments.toString()));
 			}
 
@@ -521,13 +638,79 @@ final class OpenAiChatApi {
 	 */
 	private static final class PendingToolCall {
 
-		private final String toolCallId;
-		private final String toolName;
+		private final int ordinal;
+		private String toolCallId;
+		private String toolName;
 		private final StringBuilder arguments = new StringBuilder();
 
-		private PendingToolCall(String toolCallId, String toolName) {
-			this.toolCallId = toolCallId;
-			this.toolName = toolName;
+		private PendingToolCall(int ordinal) {
+			this.ordinal = ordinal;
 		}
+
+		private boolean isReady() {
+			return toolCallId != null && toolName != null;
+		}
+	}
+
+	private static void validateChatHeader(JsonNode payload, String provider) {
+		if (!payload.isObject() || (payload.hasNonNull("id") && !payload.path("id").isTextual())
+			|| (payload.hasNonNull("model") && !payload.path("model").isTextual())) {
+			throw CommonLlmException.of(ErrorCategory.PROVIDER_ERROR, "响应标识或模型类型无效", provider);
+		}
+
+		JsonNode choices = payload.path("choices");
+		if (payload.hasNonNull("choices") && !choices.isArray()) {
+			throw CommonLlmException.of(ErrorCategory.PROVIDER_ERROR, "模型候选列表无效", provider);
+		}
+
+		for (JsonNode choice : choices) {
+			if (choice.isNull()) {
+				throw CommonLlmException.of(ErrorCategory.PROVIDER_ERROR, "模型候选列表无效", provider);
+			}
+		}
+
+		JsonNode usage = payload.path("usage");
+		validateChatCounts(usage, provider, "prompt_tokens", "completion_tokens", "total_tokens");
+		validateChatCounts(usage.path("prompt_tokens_details"), provider, "cached_tokens");
+		validateChatCounts(usage.path("completion_tokens_details"), provider, "reasoning_tokens");
+	}
+
+	private static void validateChatCounts(JsonNode fields, String provider, String... names) {
+		if (fields.isMissingNode() || fields.isNull()) {
+			return;
+		}
+
+		if (!fields.isObject()) {
+			throw CommonLlmException.of(ErrorCategory.PROVIDER_ERROR, "模型用量必须为对象", provider);
+		}
+
+		for (String name : names) {
+			JsonNode count = fields.path(name);
+			if (fields.hasNonNull(name) && (!count.isNumber() || !count.canConvertToExactIntegral() || count.asDouble() < 0 || count.asDouble() > 9007199254740991L)) {
+				throw CommonLlmException.of(ErrorCategory.PROVIDER_ERROR, "模型用量必须为非负整数", provider);
+			}
+		}
+	}
+
+	private static void validateChatChoice(JsonNode choice, String provider) {
+		JsonNode index = choice.path("index");
+		if (!choice.isObject() || (choice.hasNonNull("index") && (!index.isNumber() || !index.canConvertToExactIntegral() || !index.canConvertToInt() || index.intValue() < 0))
+			|| (choice.hasNonNull("finish_reason") && !choice.path("finish_reason").isTextual())) {
+			throw CommonLlmException.of(ErrorCategory.PROVIDER_ERROR, "候选序号或结束原因无效", provider);
+		}
+
+		for (String key : List.of("message", "delta")) {
+			JsonNode message = choice.path(key);
+			if (choice.hasNonNull(key) && (!message.isObject() || (message.hasNonNull("content") && !message.path("content").isTextual())
+				|| (message.hasNonNull(REASONING_CONTENT_FIELD) && !message.path(REASONING_CONTENT_FIELD).isTextual()))) {
+				throw CommonLlmException.of(ErrorCategory.PROVIDER_ERROR, "候选内容类型无效", provider);
+			}
+		}
+	}
+
+	private static boolean isValidTool(JsonNode tool) {
+		JsonNode function = tool.path("function");
+		return tool.isObject() && (!tool.hasNonNull("function") || function.isObject())
+			&& (!function.hasNonNull("arguments") || function.path("arguments").isTextual());
 	}
 }

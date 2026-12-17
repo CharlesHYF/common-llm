@@ -50,7 +50,7 @@ import java.util.regex.Pattern;
 /**
  * 通过 claude -p 子进程调用 Claude Code 的 Agent 客户端
  * 创建日期：2026-11-16
- * 修改日期：2026-11-30
+ * 修改日期：2026-12-17
  */
 public final class ClaudeCodeAgentClient implements AgentClient {
 
@@ -71,10 +71,14 @@ public final class ClaudeCodeAgentClient implements AgentClient {
 	private volatile boolean isClosed;
 
 	public ClaudeCodeAgentClient(AgentConfig config, IdGenerator idGenerator, Map<String, String> environment) {
+		this(config, idGenerator, environment, new AgentRunTracker(ClaudeStreamMapper.AGENT, config.getMaxConcurrentRuns()));
+	}
+
+	public ClaudeCodeAgentClient(AgentConfig config, IdGenerator idGenerator, Map<String, String> environment, AgentRunTracker runTracker) {
 		this.config = config;
 		this.idGenerator = idGenerator;
 		this.environment = environment;
-		this.runTracker = new AgentRunTracker(ClaudeStreamMapper.AGENT, config.getMaxConcurrentRuns());
+		this.runTracker = runTracker;
 		this.scheduler = Executors.newSingleThreadScheduledExecutor(runnable -> {
 			Thread thread = new Thread(runnable, "common-llm-claude-code-timer");
 			thread.setDaemon(true);

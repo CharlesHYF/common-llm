@@ -8,6 +8,7 @@ import com.openai.models.chat.completions.ChatCompletionCreateParams;
 import com.openai.models.responses.ResponseCreateParams;
 import io.github.charleshyf.commonllm.config.ProviderConfig;
 import io.github.charleshyf.commonllm.core.CommonLlmException;
+import io.github.charleshyf.commonllm.core.ErrorCategory;
 import io.github.charleshyf.commonllm.core.ModelClient;
 import io.github.charleshyf.commonllm.core.ModelEventEmitter;
 import io.github.charleshyf.commonllm.core.ModelFeature;
@@ -29,7 +30,7 @@ import java.util.Map;
 /**
  * 基于官方 OpenAI Java SDK 的模型客户端，支持 Responses 与 Chat Completions
  * 创建日期：2026-11-16
- * 修改日期：2026-11-30
+ * 修改日期：2026-12-17
  */
 public final class OpenAiModelClient implements ModelClient {
 
@@ -38,6 +39,7 @@ public final class OpenAiModelClient implements ModelClient {
 	private final IdGenerator idGenerator;
 	private final OpenAIClient client;
 	private final boolean isChatCompletions;
+	private volatile boolean isClosed;
 
 	public OpenAiModelClient(ProviderConfig config, IdGenerator idGenerator) {
 		this.config = config;
@@ -58,6 +60,10 @@ public final class OpenAiModelClient implements ModelClient {
 	@Override
 	public ModelResponse generate(ModelRequest request) {
 		String provider = config.getInstanceName();
+		if (isClosed) {
+			throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "客户端已关闭", provider);
+		}
+
 		String model = ModelRequestValidator.validateAndResolveModel(request, config.getDefaultModel(), provider);
 		ModelRequestValidator.validateCacheControlUnsupported(request, provider);
 		String traceId = ModelRequestValidator.resolveTraceId(request, idGenerator.newTraceId());
@@ -90,6 +96,10 @@ public final class OpenAiModelClient implements ModelClient {
 		String traceId = ModelRequestValidator.resolveTraceId(request, idGenerator.newTraceId());
 
 		try {
+			if (isClosed) {
+				throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "客户端已关闭", provider);
+			}
+
 			String model = ModelRequestValidator.validateAndResolveModel(request, config.getDefaultModel(), provider);
 			ModelRequestValidator.validateCacheControlUnsupported(request, provider);
 			Map<String, Object> extraBody = ProviderOptionsMerger.merge(config.getNativeOptions(), request.getProviderOptions(), isChatCompletions ? OpenAiChatApi.resolveMappedFields(request) : OpenAiResponsesApi.resolveMappedFields(request), provider);
@@ -137,6 +147,7 @@ public final class OpenAiModelClient implements ModelClient {
 
 	@Override
 	public void close() {
+		isClosed = true;
 		client.close();
 	}
 
