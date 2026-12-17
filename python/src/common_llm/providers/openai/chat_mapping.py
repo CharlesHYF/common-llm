@@ -2,10 +2,11 @@
 """
 统一请求与 OpenAI Chat Completions 参数、响应之间的映射
 创建日期：2026-11-16
-修改日期：2026-11-30
+修改日期：2026-12-17
 """
 from typing import Any
 
+from common_llm.core.errors import ErrorCategory, build_error
 from common_llm.core.model_support import (
     ModelCallContext,
     build_model_response,
@@ -27,6 +28,7 @@ from common_llm.core.types import (
     ToolCallPart,
     ToolResultPart,
     Usage,
+    is_blank_tool_field,
 )
 from common_llm.providers.openai.responses_mapping import build_file_data, build_image_url, validate_base64_filename
 
@@ -255,9 +257,10 @@ def map_chat_completion(
     把 ChatCompletion 映射为 ModelResponse，只取第一个 choice
     """
     choices = completion.get("choices") or []
-    choice: dict[str, Any] = {}
-    if choices:
-        choice = choices[0]
+    if not choices:
+        raise build_error(ErrorCategory.PROVIDER_ERROR, "Chat Completions 响应没有 choices", provider=provider, request_id=request_id)
+
+    choice = choices[0]
 
     message = read_mapping(choice, "message")
     content_parts: list[ResponseContentPart] = []
@@ -268,9 +271,16 @@ def map_chat_completion(
     if message.get("content"):
         content_parts.append(TextPart(text=str(message["content"])))
 
+    assigned_ids: set[str] = set()
     for tool_call in message.get("tool_calls") or []:
         function = read_mapping(tool_call, "function")
-        content_parts.append(ToolCallPart(id=str(tool_call.get("id")), name=str(function.get("name")), arguments=function.get("arguments") or ""))
+        call_id = tool_call.get("id")
+        name = function.get("name")
+        if not isinstance(call_id, str) or is_blank_tool_field(call_id) or not isinstance(name, str) or is_blank_tool_field(name) or call_id in assigned_ids:
+            raise build_error(ErrorCategory.PROVIDER_ERROR, "工具调用标识重复或标识、名称为空", provider=provider, request_id=request_id)
+
+        assigned_ids.add(call_id)
+        content_parts.append(ToolCallPart(id=call_id, name=name, arguments=function.get("arguments") or ""))
 
     finish_reason = choice.get("finish_reason")
     raw_response: dict[str, Any] | None = None

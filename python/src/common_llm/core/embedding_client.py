@@ -2,7 +2,7 @@
 """
 EmbeddingClient 抽象接口与 OpenAI、Gemini embedding 共用的校验、参数合并、错误处理与日志流程
 创建日期：2026-11-30
-修改日期：2026-11-30
+修改日期：2026-12-17
 """
 import asyncio
 import time
@@ -200,6 +200,9 @@ class BaseEmbeddingClient(EmbeddingClient):
             duration_ms = (time.monotonic() - started_at) * 1000
             log_model_call(provider=self.name, model=context.model, duration_ms=duration_ms, trace_id=context.trace_id, category=category, usage=usage)
 
-    async def close(self) -> None:
+    def begin_close(self) -> None:
         self._is_closed = True
+
+    async def close(self) -> None:
+        self.begin_close()
         await self._idle_event.wait()

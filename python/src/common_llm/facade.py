@@ -2,11 +2,10 @@
 """
 CommonLlm 门面：按配置装配模型客户端与 Agent 客户端，并按请求路由
 创建日期：2026-11-16
-修改日期：2026-11-30
+修改日期：2026-12-17
 """
 import asyncio
-import contextlib
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Awaitable, Mapping
 from typing import Any
 
 from common_llm.agents.claude_code.client import ClaudeCodeAgentClient
@@ -61,7 +60,14 @@ class CommonLlm:
         self._resolver = resolver
         self._run_id_factory = run_id_factory
         self._trace_id_factory = trace_id_factory
+        self._is_closed = False
         self._config = config
+        self._retired_providers: set[ImageClient | ModelClient | EmbeddingClient] = set()
+        self._retired_agents: set[AgentClient] = set()
+        self._close_lock = asyncio.Lock()
+        self._released_clients: set[AgentClient | ModelClient | ImageClient | EmbeddingClient] = set()
+        self._retry_agents: set[AgentClient] = set()
+        self._retire_errors: list[Exception] = []
         self._retire_tasks: set[asyncio.Task[None]] = set()
         self._models, self._images, self._embeddings, self._agents = self.build_clients(config)
         apply_log_level(config.common.log_level)
@@ -284,6 +290,9 @@ class CommonLlm:
         """
         重新加载全部配置来源，失败时保留旧配置并抛出 CONFIG_INVALID；成功后重建客户端，旧客户端在请求结束后关闭
         """
+        if self._is_closed:
+            raise build_error(ErrorCategory.CONFIG_INVALID, "客户端已关闭")
+
         try:
             new_config = self._resolver.resolve()
         except CommonLlmError as error:
@@ -301,6 +310,15 @@ class CommonLlm:
         self._embeddings = new_embeddings
         self._agents = new_agents
         apply_log_level(new_config.common.log_level)
+        for agent in old_agents.values():
+            if isinstance(agent, BaseAgentClient):
+                agent.retire()
+
+            self._retired_agents.add(agent)
+
+        self._retired_providers.update(old_images.values())
+        self._retired_providers.update(old_models.values())
+        self._retired_providers.update(old_embeddings.values())
         retire_task = asyncio.create_task(self.retire_clients(old_models, old_images, old_embeddings, old_agents))
         self._retire_tasks.add(retire_task)
         retire_task.add_done_callback(self._retire_tasks.discard)
@@ -319,33 +337,107 @@ class CommonLlm:
             if isinstance(agent_client, BaseAgentClient):
                 await agent_client.wait_until_idle()
 
-            await agent_client.close()
+            if agent_client in self._retired_agents:
+                await self._close_agent(agent_client, self._retire_errors)
 
         for image_client in images.values():
-            await image_client.close()
+            await self._close_when_idle(image_client)
 
         for embedding_client in embeddings.values():
-            await embedding_client.close()
+            await self._close_when_idle(embedding_client)
 
         for model_client in models.values():
-            await model_client.close()
+            await self._close_when_idle(model_client)
+
+    async def _close_agent(self, agent: AgentClient, errors: list[Exception]) -> None:
+        self._retired_agents.discard(agent)
+        self._retry_agents.discard(agent)
+        is_released = False
+        try:
+            is_released = await self._collect_close_error(agent.close(), errors)
+        finally:
+            if not is_released:
+                self._retry_agents.add(agent)
+
+    async def _close_when_idle(self, client: ModelClient | ImageClient | EmbeddingClient) -> None:
+        if isinstance(client, (BaseImageClient, BaseModelClient)):
+            await client.wait_until_idle()
+
+        if client in self._retired_providers:
+            if await self._collect_close_error(client.close(), self._retire_errors):
+                self._retired_providers.discard(client)
+
+    @staticmethod
+    async def _collect_close_error(operation: Awaitable[None], errors: list[Exception]) -> bool:
+        try:
+            await operation
+        except Exception as error:
+            errors.append(error)
+            return False
+
+        return True
 
     async def close(self) -> None:
         """
         释放全部 SDK 客户端、子进程与连接
         """
-        for task in list(self._retire_tasks):
-            with contextlib.suppress(Exception):
-                await task
+        async with self._close_lock:
+            await self._close_clients()
 
+    async def _close_current(self, client: AgentClient | ModelClient | ImageClient | EmbeddingClient, errors: list[Exception]) -> None:
+        if client not in self._released_clients and await self._collect_close_error(client.close(), errors):
+            self._released_clients.add(client)
+
+    async def _close_clients(self) -> None:
+        self._is_closed = True
+        # 等待任一客户端清理前，先停止全部客户端接收任务。
+        clients = (
+            *self._agents.values(),
+            *self._retired_agents,
+            *self._models.values(),
+            *self._images.values(),
+            *self._embeddings.values(),
+            *self._retired_providers,
+        )
+        for client in clients:
+            if isinstance(client, (BaseAgentClient, BaseImageClient, BaseModelClient, BaseEmbeddingClient)):
+                client.begin_close()
+
+        errors: list[Exception] = []
+        # 只移除当前正在关闭的客户端，取消后仍可重试剩余客户端。
+        for agent_client in self._retired_agents | self._retry_agents:
+            if agent_client in self._retired_agents or agent_client in self._retry_agents:
+                await self._close_agent(agent_client, errors)
+
+        # 终止未读完的旧流，等待原清理任务按图片、向量、模型的顺序释放共享连接。
+        for client in tuple(self._retired_providers):
+            if isinstance(client, (BaseImageClient, BaseModelClient)):
+                await self._collect_close_error(client.close_streams(), errors)
+
+        for task in list(self._retire_tasks):
+            await self._collect_close_error(asyncio.shield(task), errors)
+
+        errors.extend(self._retire_errors)
+        self._retire_errors.clear()
         for agent_client in self._agents.values():
-            await agent_client.close()
+            await self._close_current(agent_client, errors)
+
+        # 旧客户端关闭失败时保留引用，后续调用 close 时可以重新清理。
+        for previous in tuple(self._retired_providers):
+            if await self._collect_close_error(previous.close(), errors):
+                self._retired_providers.discard(previous)
 
         for image_client in self._images.values():
-            await image_client.close()
+            await self._close_current(image_client, errors)
 
         for embedding_client in self._embeddings.values():
-            await embedding_client.close()
+            await self._close_current(embedding_client, errors)
 
         for model_client in self._models.values():
-            await model_client.close()
+            await self._close_current(model_client, errors)
+
+        if len(errors) == 1:
+            raise errors[0]
+
+        if errors:
+            raise ExceptionGroup("关闭客户端失败", errors)

@@ -2,7 +2,7 @@
 """
 基于 claude-agent-sdk 的 Claude Code Agent 适配器
 创建日期：2026-11-16
-修改日期：2026-11-30
+修改日期：2026-12-17
 """
 import asyncio
 import dataclasses
@@ -389,7 +389,18 @@ class ClaudeCodeAgentClient(BaseAgentClient):
             raise self.map_sdk_error(error, stderr_tail) from error
         finally:
             run.interrupt_callback = None
-            await client.disconnect()
+            # 等待 SDK 回收子进程，避免关闭请求中断清理。
+            cleanup = asyncio.create_task(client.disconnect())
+            was_cancelled = False
+            while not cleanup.done():
+                try:
+                    await asyncio.shield(cleanup)
+                except asyncio.CancelledError:
+                    was_cancelled = True
+
+            cleanup.result()
+            if was_cancelled:
+                raise asyncio.CancelledError
 
     def map_sdk_error(self, error: ClaudeSDKError, stderr_tail: StderrTail) -> CommonLlmError:
         """

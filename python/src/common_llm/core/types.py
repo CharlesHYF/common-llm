@@ -2,11 +2,12 @@
 """
 模型调用与 Agent 调用的请求、响应、事件与能力契约类型
 创建日期：2026-11-16
-修改日期：2026-11-30
+修改日期：2026-12-17
 """
 import base64 as base64_module
 import mimetypes
 import os
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -90,6 +91,13 @@ class FilePart(ContractModel):
     file_id: str | None = None
     filename: str | None = None
     cache_control: CacheControl | None = Field(default=None, exclude_if=is_unset_value)
+
+
+def is_blank_tool_field(value: str) -> bool:
+    """
+    判断工具调用字段是否为空，统一按 Unicode 空白字符和字节顺序标记判断
+    """
+    return re.fullmatch(r"[\t-\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*", value) is not None
 
 
 class ToolCallPart(ContractModel):

@@ -2,14 +2,14 @@
 """
 ModelClient 抽象接口与各 Provider 共用的调用流程
 创建日期：2026-11-16
-修改日期：2026-11-30
+修改日期：2026-12-17
 """
 import asyncio
 import time
 from abc import ABC, abstractmethod
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from contextlib import aclosing
-from typing import Any
+from typing import Any, Generic, TypeVar
 
 from common_llm.core.errors import CommonLlmError, ErrorCategory, build_error, build_error_info
 from common_llm.core.ids import IdFactory, resolve_trace_id
@@ -25,6 +25,70 @@ from common_llm.core.model_support import (
 from common_llm.core.settings import ProviderSettings
 from common_llm.core.types import FEATURE_PROMPT_CACHING, ModelEvent, ModelRequest, ModelResponse, ProviderCapability
 from common_llm.observability.logging import log_model_call
+
+StreamEvent = TypeVar("StreamEvent")
+
+
+class StreamRegistry(Generic[StreamEvent]):
+    """
+    跟踪流及当前读取操作，关闭时无需等待调用方继续迭代。
+    """
+
+    def __init__(self) -> None:
+        self._readers: dict[AsyncGenerator[StreamEvent, None], asyncio.Future[StreamEvent] | None] = {}
+
+    async def iterate(self, source: AsyncGenerator[StreamEvent, None], build_cancelled: Callable[[StreamEvent | None], StreamEvent | None]) -> AsyncGenerator[StreamEvent, None]:
+        """
+        读取流事件，客户端关闭时按最后一个已发出的事件判断是否补发取消事件，保证流有终止事件
+        """
+        self._readers[source] = None
+        last_event: StreamEvent | None = None
+        try:
+            while True:
+                if source not in self._readers:
+                    cancelled_event = build_cancelled(last_event)
+                    if cancelled_event is not None:
+                        yield cancelled_event
+
+                    return
+
+                reader = asyncio.ensure_future(anext(source))
+                self._readers[source] = reader
+                try:
+                    event = await reader
+                except StopAsyncIteration:
+                    return
+                except asyncio.CancelledError:
+                    if source in self._readers:
+                        raise
+
+                    continue
+
+                if source not in self._readers:
+                    continue
+
+                self._readers[source] = None
+                last_event = event
+                yield event
+        finally:
+            if source in self._readers:
+                del self._readers[source]
+                await source.aclose()
+
+    async def close(self) -> None:
+        readers = self._readers
+        self._readers = {}
+        pending = []
+        for reader in readers.values():
+            if reader is not None:
+                reader.cancel()
+                pending.append(reader)
+
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+
+        for source in readers:
+            await source.aclose()
 
 
 class ModelClient(ABC):
@@ -93,6 +157,7 @@ class BaseModelClient(ModelClient):
         self._idle_event = asyncio.Event()
         self._idle_event.set()
         self._is_closed = False
+        self._streams = StreamRegistry[ModelEvent]()
 
     @property
     def name(self) -> str:
@@ -183,10 +248,20 @@ class BaseModelClient(ModelClient):
             duration_ms = (time.monotonic() - started_at) * 1000
             log_model_call(provider=self.name, model=context.model, duration_ms=duration_ms, trace_id=context.trace_id, category=category, usage=usage)
 
-    async def stream(self, request: ModelRequest) -> AsyncIterator[ModelEvent]:
-        started_at = time.monotonic()
+    def stream(self, request: ModelRequest) -> AsyncGenerator[ModelEvent, None]:
         trace_id = resolve_trace_id(request.trace_id, self._trace_id_factory)
         sequencer = ModelEventSequencer(self.name, trace_id)
+
+        def build_cancelled(last_event: ModelEvent | None) -> ModelEvent | None:
+            if sequencer.is_terminated:
+                return None
+
+            return sequencer.error(build_error_info(ErrorCategory.CANCELLED, "客户端已关闭，流被取消", provider=self.name))
+
+        return self._streams.iterate(self._stream(request, trace_id, sequencer), build_cancelled)
+
+    async def _stream(self, request: ModelRequest, trace_id: str, sequencer: ModelEventSequencer) -> AsyncGenerator[ModelEvent, None]:
+        started_at = time.monotonic()
         try:
             context = self.build_context(request.model_copy(update={"trace_id": trace_id}))
         except CommonLlmError as error:
@@ -220,8 +295,18 @@ class BaseModelClient(ModelClient):
             duration_ms = (time.monotonic() - started_at) * 1000
             log_model_call(provider=self.name, model=context.model, duration_ms=duration_ms, trace_id=trace_id, category=category, usage=None)
 
-    async def close(self) -> None:
+    async def wait_until_idle(self) -> None:
+        await self._idle_event.wait()
+
+    def begin_close(self) -> None:
         self._is_closed = True
+
+    async def close_streams(self) -> None:
+        await self._streams.close()
+
+    async def close(self) -> None:
+        self.begin_close()
+        await self.close_streams()
         await self._idle_event.wait()
         await self.close_native_client()
 

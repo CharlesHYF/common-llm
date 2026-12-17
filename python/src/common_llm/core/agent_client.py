@@ -2,7 +2,7 @@
 """
 AgentClient 抽象接口与 Claude Code、Codex 共用的 run 生命周期管理
 创建日期：2026-11-16
-修改日期：2026-11-16
+修改日期：2026-12-17
 """
 import asyncio
 import contextlib
@@ -196,6 +196,7 @@ class BaseAgentClient(AgentClient):
         self._active_runs: dict[str, AgentRunState] = {}
         self._producer_tasks: set[asyncio.Task[None]] = set()
         self._is_closed = False
+        self._is_closing = False
 
     @property
     def name(self) -> AgentName:
@@ -313,9 +314,21 @@ class BaseAgentClient(AgentClient):
             approval_handler=approval_handler,
             timeout_seconds=timeout_seconds,
         )
+        if self._is_closed:
+            yield factory.failed(build_error_info(ErrorCategory.CONFIG_INVALID, f"{self.agent_name} 客户端已关闭", provider=self.agent_name))
+            return
+
+        def finish_producer(task: asyncio.Task[None]) -> None:
+            self._producer_tasks.discard(task)
+            # 任务在首次调度前被取消时不会进入协程的 finally。
+            if task.cancelled() and not run.is_terminated:
+                run.emit(factory.cancelled())
+
+            channel.close()
+
         producer = asyncio.create_task(self._produce(run))
         self._producer_tasks.add(producer)
-        producer.add_done_callback(self._producer_tasks.discard)
+        producer.add_done_callback(finish_producer)
         try:
             while True:
                 event = await channel.get()
@@ -331,13 +344,15 @@ class BaseAgentClient(AgentClient):
                 await producer
 
     async def _produce(self, run: AgentRunState) -> None:
+        # 关闭期间等待其他任务中断时，尚未调度的任务不得启动 CLI。
+        if self._is_closing:
+            run.emit(run.factory.cancelled())
+            return
+
         started_at = time.monotonic()
         is_acquired = False
         try:
             try:
-                if self._is_closed:
-                    raise build_error(ErrorCategory.CONFIG_INVALID, f"{self.agent_name} 客户端已关闭", provider=self.agent_name)
-
                 self.validate_request(run.request)
                 run.working_directory = resolve_working_directory(run.request.working_directory, self.settings.working_directory, self.agent_name)
                 self._limiter.acquire(run.run_id)
@@ -367,7 +382,6 @@ class BaseAgentClient(AgentClient):
                 category=run.terminal_category,
                 usage=usage_fields,
             )
-            run.channel.close()
 
     async def _execute_with_timeout(self, run: AgentRunState) -> None:
         try:
@@ -394,11 +408,37 @@ class BaseAgentClient(AgentClient):
 
         return True
 
-    async def close(self) -> None:
+    def retire(self) -> None:
+        """
+        配置刷新后拒绝新任务，保留正在运行的任务。
+        """
         self._is_closed = True
+
+    def begin_close(self) -> None:
+        self.retire()
+        self._is_closing = True
+
+    async def close(self) -> None:
+        self.begin_close()
         pending = list(self._producer_tasks)
+        interrupts: list[Awaitable[bool]] = []
+        for run in list(self._active_runs.values()):
+            if run.is_terminated:
+                continue
+
+            run.emit(run.factory.cancelled())
+            if run.interrupt_callback is not None and not run.is_interrupt_requested:
+                interrupts.append(self.interrupt(run.run_id))
+
+        if interrupts:
+            # SDK 无法及时响应中断时仍须取消任务并等待其清理子进程。
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout(self.settings.kill_grace_seconds):
+                    await asyncio.gather(*interrupts, return_exceptions=True)
+
         for task in pending:
-            task.cancel()
+            if not task.done():
+                task.cancel()
 
         for task in pending:
             with contextlib.suppress(asyncio.CancelledError):

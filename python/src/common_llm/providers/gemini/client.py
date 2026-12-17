@@ -2,12 +2,14 @@
 """
 基于官方 google-genai SDK 的 Gemini generateContent 适配器
 创建日期：2026-11-16
-修改日期：2026-11-30
+修改日期：2026-12-17
 """
 import base64
 import json
+import re
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any
 
 from google import genai
@@ -48,6 +50,7 @@ from common_llm.core.types import (
     ToolResultPart,
     Usage,
 )
+from common_llm.providers.gemini.response import GeminiHttpClient, GeminiProtocolError, validate_numbers
 
 CONTENT_FILTER_REASONS = ("SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "IMAGE_SAFETY")
 # 顶层请求体中由统一请求字段负责的键，extra_body 按深度合并，两种大小写都要检查
@@ -112,6 +115,18 @@ def map_gemini_usage(usage: types.GenerateContentResponseUsageMetadata | None) -
     )
 
 
+def read_block_reason(response: types.GenerateContentResponse) -> str | None:
+    feedback = response.prompt_feedback
+    if not feedback or not feedback.block_reason:
+        return None
+
+    reason = str(feedback.block_reason.value)
+    if not reason.strip() or reason in ("BLOCK_REASON_UNSPECIFIED", "BLOCKED_REASON_UNSPECIFIED"):
+        return None
+
+    return reason
+
+
 def read_finish_reason(candidate: types.Candidate) -> str | None:
     """
     读取 finishReason 的字符串值
@@ -119,7 +134,11 @@ def read_finish_reason(candidate: types.Candidate) -> str | None:
     if candidate.finish_reason is None:
         return None
 
-    return str(candidate.finish_reason.value)
+    reason = str(candidate.finish_reason.value)
+    if not reason.strip() or reason == "FINISH_REASON_UNSPECIFIED":
+        return None
+
+    return reason
 
 
 @dataclass
@@ -152,7 +171,37 @@ def decode_thought_signature(signature: str | None) -> bytes | None:
     return base64.b64decode(signature)
 
 
-def collect_response_parts(response: types.GenerateContentResponse, tool_count: int) -> tuple[list[GeminiFragment], str | None]:
+def encode_arguments(value: Any) -> str:
+    """
+    按 Unicode 码点排列键，与其他语言统一小数和指数表示
+    """
+    if isinstance(value, dict):
+        fields = []
+        for key in sorted(value):
+            fields.append(encode_arguments(key) + ":" + encode_arguments(value[key]))
+
+        return "{" + ",".join(fields) + "}"
+
+    if isinstance(value, list):
+        children = []
+        for child in value:
+            children.append(encode_arguments(child))
+
+        return "[" + ",".join(children) + "]"
+
+    if isinstance(value, float):
+        if value.is_integer():
+            return str(int(value))
+
+        if abs(value) >= 1e-6:
+            return format(Decimal(str(value)), "f")
+
+        return str(value).replace("e-0", "e-")
+
+    return compact_json(value).replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+
+
+def collect_response_parts(response: types.GenerateContentResponse, used_ids: set[str]) -> tuple[list[GeminiFragment], str | None]:
     """
     提取首个候选的思考、文本与函数调用，带签名的非 thought 片段先产生只含签名的 reasoning 片段，缺少 id 的函数调用按出现顺序生成 id
     """
@@ -165,7 +214,6 @@ def collect_response_parts(response: types.GenerateContentResponse, tool_count: 
     if candidate.content is not None and candidate.content.parts is not None:
         parts = candidate.content.parts
 
-    next_tool_count = tool_count
     for part in parts:
         signature = encode_thought_signature(part.thought_signature)
         has_signature = signature is not None
@@ -184,9 +232,18 @@ def collect_response_parts(response: types.GenerateContentResponse, tool_count: 
             fragments.append(GeminiFragment(TextPart(text=part.text), has_signature))
         elif part.function_call is not None:
             function_call = part.function_call
-            call_id = function_call.id or f"gemini_call_{next_tool_count}"
-            next_tool_count += 1
-            tool_part = ToolCallPart(id=call_id, name=function_call.name or "", arguments=compact_json(function_call.args or {}))
+            ordinal = len(used_ids)
+            call_id = function_call.id or ""
+            while not call_id or call_id in used_ids:
+                call_id = f"gemini_call_{ordinal}"
+                ordinal += 1
+
+            used_ids.add(call_id)
+            tool_part = ToolCallPart(
+                id=call_id,
+                name=function_call.name or "",
+                arguments=encode_arguments(function_call.args or {}),
+            )
             fragments.append(GeminiFragment(tool_part, has_signature))
 
     return fragments, read_finish_reason(candidate)
@@ -261,19 +318,6 @@ def build_file_part(part: FilePart, provider: str) -> types.Part:
     return types.Part(file_data=types.FileData(file_uri=file_uri, mime_type=part.mime_type))
 
 
-def find_tool_names(messages: list[Message]) -> dict[str, str]:
-    """
-    记录工具调用 id 与函数名的对应关系，用于组装 functionResponse
-    """
-    tool_names: dict[str, str] = {}
-    for message in messages:
-        for part in message.content:
-            if isinstance(part, ToolCallPart):
-                tool_names[part.id] = part.name
-
-    return tool_names
-
-
 def build_thinking_config(reasoning: Reasoning | None) -> types.ThinkingConfig | None:
     """
     组装 thinkingConfig，none 映射为 thinkingBudget 0，其余档位映射为大写 thinkingLevel，未设置任何思考参数时返回 None
@@ -304,7 +348,17 @@ def build_thinking_config(reasoning: Reasoning | None) -> types.ThinkingConfig |
     return thinking_config
 
 
-def build_message_parts(message: Message, tool_names: dict[str, str], provider: str) -> list[types.Part]:
+def resolve_vendor_call_id(part: ToolCallPart) -> str | None:
+    """
+    本地生成的 gemini_call_<序号> 回传时为空，其余标识原样回传
+    """
+    if re.fullmatch(r"gemini_call_[0-9]+", part.id):
+        return None
+
+    return part.id or None
+
+
+def build_message_parts(message: Message, calls: dict[str, ToolCallPart], provider: str) -> list[types.Part]:
     """
     转换单条消息的内容片段，只含签名的 reasoning 片段把签名挂到其后的文本或函数调用片段上
     """
@@ -328,13 +382,26 @@ def build_message_parts(message: Message, tool_names: dict[str, str], provider: 
         elif isinstance(part, FilePart):
             parts.append(build_file_part(part, provider))
         elif isinstance(part, ToolCallPart):
-            arguments = json.loads(part.arguments) if part.arguments else {}
-            function_call = types.FunctionCall(id=part.id, name=part.name, args=arguments)
+            calls[part.id] = part
+            try:
+                arguments = json.loads(part.arguments) if part.arguments.strip() else {}
+                validate_numbers(arguments)
+            except ValueError as error:
+                raise build_error(ErrorCategory.CONFIG_INVALID, "工具参数格式错误或整数超出安全范围", provider=provider) from error
+
+            if not isinstance(arguments, dict):
+                raise build_error(ErrorCategory.CONFIG_INVALID, "工具参数必须是 JSON 对象", provider=provider)
+
+            function_call = types.FunctionCall(id=resolve_vendor_call_id(part), name=part.name, args=arguments)
             parts.append(types.Part(function_call=function_call, thought_signature=pending_signature))
             pending_signature = None
         elif isinstance(part, ToolResultPart):
+            call = calls.pop(part.tool_call_id, None)
+            if call is None:
+                raise build_error(ErrorCategory.CONFIG_INVALID, "Gemini 工具结果缺少对应的工具调用", provider=provider)
+
             result_key = "error" if part.is_error else "output"
-            function_response = types.FunctionResponse(id=part.tool_call_id, name=tool_names.get(part.tool_call_id, ""), response={result_key: part.content})
+            function_response = types.FunctionResponse(id=resolve_vendor_call_id(call), name=call.name, response={result_key: part.content})
             parts.append(types.Part(function_response=function_response))
 
     if pending_signature is not None:
@@ -347,7 +414,7 @@ def build_gemini_contents(messages: list[Message], provider: str) -> tuple[types
     """
     每个非空 system text 片段映射为 systemInstruction 的一个 part，assistant 映射为 model 角色，tool 结果映射为 functionResponse
     """
-    tool_names = find_tool_names(messages)
+    calls: dict[str, ToolCallPart] = {}
     system_parts: list[types.Part] = []
     contents: list[types.Content] = []
     for message in messages:
@@ -359,7 +426,7 @@ def build_gemini_contents(messages: list[Message], provider: str) -> tuple[types
             continue
 
         role = "model" if message.role == "assistant" else "user"
-        contents.append(types.Content(role=role, parts=build_message_parts(message, tool_names, provider)))
+        contents.append(types.Content(role=role, parts=build_message_parts(message, calls, provider)))
 
     if not system_parts:
         return None, contents
@@ -389,7 +456,10 @@ class GeminiModelClient(BaseModelClient):
     def __init__(self, settings: ProviderSettings, trace_id_factory: IdFactory | None = None) -> None:
         super().__init__(settings, trace_id_factory)
         # attempts 含首次请求，因此为 max_retries + 1；SDK 不支持单独的连接超时，connect_timeout_seconds 被忽略
+        # 与 SDK 默认客户端一致跟随重定向
+        self._http_client = GeminiHttpClient(follow_redirects=True)
         http_options = types.HttpOptions(
+            httpx_async_client=self._http_client,
             base_url=settings.base_url,
             timeout=int(settings.timeout_seconds * 1000),
             retry_options=types.HttpRetryOptions(attempts=settings.max_retries + 1),
@@ -400,7 +470,10 @@ class GeminiModelClient(BaseModelClient):
         return self._client
 
     async def close_native_client(self) -> None:
-        await self._client.aio.aclose()
+        try:
+            await self._client.aio.aclose()
+        finally:
+            await self._http_client.aclose()
 
     def merge_options(self, request: ModelRequest) -> dict[str, Any]:
         merged = super().merge_options(request)
@@ -478,7 +551,8 @@ class GeminiModelClient(BaseModelClient):
     async def invoke_generate(self, context: ModelCallContext) -> ModelResponse:
         system_instruction, contents = build_gemini_contents(context.request.messages, self.name)
         response = await self._client.aio.models.generate_content(model=context.model, contents=contents, config=self.build_config(context, system_instruction))
-        fragments, finish_reason = collect_response_parts(response, 0)
+        fragments, finish_reason = collect_response_parts(response, set())
+        block_reason = read_block_reason(response)
         content_parts = extract_content_parts(fragments)
         raw_response: dict[str, Any] | None = None
         if context.request.include_raw_response is True:
@@ -489,8 +563,8 @@ class GeminiModelClient(BaseModelClient):
             model=response.model_version,
             response_id=response.response_id,
             content_parts=content_parts,
-            finish_reason=map_gemini_finish(finish_reason, has_tool_call_part(content_parts)),
-            vendor_finish_reason=finish_reason,
+            finish_reason="content_filter" if block_reason and not finish_reason else map_gemini_finish(finish_reason, has_tool_call_part(content_parts)),
+            vendor_finish_reason=finish_reason or block_reason,
             usage=map_gemini_usage(response.usage_metadata),
             trace_id=context.trace_id,
             request_id=None,
@@ -504,8 +578,10 @@ class GeminiModelClient(BaseModelClient):
         model: str | None = None
         response_id: str | None = None
         accumulated: list[GeminiFragment] = []
+        used_ids: set[str] = set()
         tool_count = 0
         finish_reason: str | None = None
+        block_reason: str | None = None
         usage_metadata: types.GenerateContentResponseUsageMetadata | None = None
         try:
             async for chunk in chunks:
@@ -515,7 +591,7 @@ class GeminiModelClient(BaseModelClient):
                     response_id = chunk.response_id
                     yield sequencer.started(model, response_id)
 
-                fragments, chunk_finish = collect_response_parts(chunk, tool_count)
+                fragments, chunk_finish = collect_response_parts(chunk, used_ids)
                 for fragment in fragments:
                     part = fragment.part
                     if isinstance(part, ReasoningPart):
@@ -539,15 +615,20 @@ class GeminiModelClient(BaseModelClient):
 
                     append_stream_fragment(accumulated, fragment)
 
-                if chunk_finish:
-                    finish_reason = chunk_finish
+                finish_reason = chunk_finish or finish_reason
+                block_reason = read_block_reason(chunk) or block_reason
 
                 if chunk.usage_metadata is not None:
                     usage_metadata = chunk.usage_metadata
+        except genai_errors.UnknownApiResponseError as error:
+            raise build_error(ErrorCategory.PROVIDER_ERROR, "Gemini 流返回了无效分片", provider=self.name, retriable=True) from error
         finally:
             close_stream = getattr(chunks, "aclose", None)
             if close_stream is not None:
                 await close_stream()
+
+        if not finish_reason and not block_reason:
+            raise build_error(ErrorCategory.PROVIDER_ERROR, "Gemini 流缺少结束原因", provider=self.name, retriable=True)
 
         final_parts = extract_content_parts(accumulated)
         usage = map_gemini_usage(usage_metadata)
@@ -559,8 +640,8 @@ class GeminiModelClient(BaseModelClient):
             model=model,
             response_id=response_id,
             content_parts=final_parts,
-            finish_reason=map_gemini_finish(finish_reason, tool_count > 0),
-            vendor_finish_reason=finish_reason,
+            finish_reason="content_filter" if block_reason and not finish_reason else map_gemini_finish(finish_reason, tool_count > 0),
+            vendor_finish_reason=finish_reason or block_reason,
             usage=usage,
             trace_id=context.trace_id,
             request_id=None,
@@ -569,6 +650,9 @@ class GeminiModelClient(BaseModelClient):
         yield sequencer.completed(response)
 
     def map_exception(self, error: Exception) -> CommonLlmError:
+        if isinstance(error, GeminiProtocolError):
+            return build_error(ErrorCategory.PROVIDER_ERROR, str(error), provider=self.name)
+
         if isinstance(error, genai_errors.APIError):
             details_text = json.dumps(error.details, ensure_ascii=False, default=str)
             is_auth_failure = error.code == 400 and "API_KEY_INVALID" in details_text

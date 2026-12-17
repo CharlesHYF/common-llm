@@ -2,7 +2,7 @@
 """
 模型适配层共用的请求校验、原生参数合并、响应组装与流式事件编号工具
 创建日期：2026-11-16
-修改日期：2026-11-30
+修改日期：2026-12-17
 """
 import json
 from collections.abc import Iterable, Mapping
@@ -32,6 +32,7 @@ from common_llm.core.types import (
     ToolCallPart,
     ToolResultPart,
     Usage,
+    is_blank_tool_field,
 )
 
 
@@ -86,12 +87,21 @@ def validate_model_request(request: ModelRequest, provider: str) -> None:
             raise build_error(ErrorCategory.CONFIG_INVALID, "responseFormat.type 为 json_schema 时必须提供 name 与 schema", provider=provider)
 
     validate_reasoning(request.reasoning, provider)
+    pending: set[str] = set()
     for message in request.messages:
         if not message.content:
             raise build_error(ErrorCategory.CONFIG_INVALID, "每条消息的 content 至少包含 1 个片段", provider=provider)
 
         for part in message.content:
-            if isinstance(part, ImagePart):
+            if isinstance(part, ToolCallPart):
+                # 未收到结果的工具调用标识重复时无法关联结果
+                if is_blank_tool_field(part.id) or is_blank_tool_field(part.name) or part.id in pending:
+                    raise build_error(ErrorCategory.CONFIG_INVALID, "工具调用标识或名称为空，或标识重复", provider=provider)
+
+                pending.add(part.id)
+            elif isinstance(part, ToolResultPart):
+                pending.discard(part.tool_call_id)
+            elif isinstance(part, ImagePart):
                 validate_image_part(part, provider)
             elif isinstance(part, FilePart):
                 validate_file_part(part, message.role, provider)

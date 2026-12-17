@@ -2,7 +2,7 @@
 """
 基于官方 openai SDK 的 OpenAI 适配器，支持 Responses 与 Chat Completions 两种协议
 创建日期：2026-11-16
-修改日期：2026-11-30
+修改日期：2026-12-17
 """
 from collections.abc import AsyncGenerator
 from typing import Any
@@ -35,6 +35,7 @@ from common_llm.core.types import (
     ResponseContentPart,
     TextPart,
     ToolCallPart,
+    is_blank_tool_field,
 )
 from common_llm.providers.openai.chat_mapping import (
     CHAT_MAPPED_KEYS,
@@ -78,6 +79,87 @@ def read_stream_request_id(stream: Any) -> str | None:
         return value
 
     return None
+
+
+def validate_chat_counts(fields: Any, *names: str) -> None:
+    if fields is None:
+        return
+
+    if not isinstance(fields, dict):
+        raise openai.OpenAIError("模型用量必须为对象")
+
+    for name in names:
+        value = fields.get(name)
+        if value is not None and (type(value) not in (int, float) or not 0 <= value <= 9007199254740991 or int(value) != value):
+            raise openai.OpenAIError("模型用量必须为非负整数")
+
+
+def validate_chat_header(payload: Any) -> None:
+    if not isinstance(payload, dict):
+        raise openai.OpenAIError("模型响应必须为对象")
+
+    for key in ("id", "model"):
+        if payload.get(key) is not None and not isinstance(payload[key], str):
+            raise openai.OpenAIError("响应标识或模型类型无效")
+
+    choices = payload.get("choices")
+    if choices is not None and (not isinstance(choices, list) or None in choices):
+        raise openai.OpenAIError("模型候选列表无效")
+
+    usage = payload.get("usage")
+    validate_chat_counts(usage, "prompt_tokens", "completion_tokens", "total_tokens")
+    if usage is not None:
+        validate_chat_counts(usage.get("prompt_tokens_details"), "cached_tokens")
+        validate_chat_counts(usage.get("completion_tokens_details"), "reasoning_tokens")
+
+
+def validate_chat_choice(choice: Any) -> None:
+    if not isinstance(choice, dict):
+        raise openai.OpenAIError("模型候选必须为对象")
+
+    index = choice.get("index")
+    if index is not None and (type(index) not in (int, float) or not 0 <= index <= 2147483647 or int(index) != index):
+        raise openai.OpenAIError("候选序号无效")
+
+    if choice.get("finish_reason") is not None and not isinstance(choice["finish_reason"], str):
+        raise openai.OpenAIError("结束原因类型无效")
+
+    for key in ("message", "delta"):
+        message = choice.get(key)
+        if message is None:
+            continue
+
+        if not isinstance(message, dict):
+            raise openai.OpenAIError("候选内容必须为对象")
+
+        for field in ("content", "reasoning_content"):
+            if message.get(field) is not None and not isinstance(message[field], str):
+                raise openai.OpenAIError("候选文本类型无效")
+
+
+def validate_chat_tools(message: Any, is_delta: bool) -> None:
+    if not isinstance(message, dict) or message.get("tool_calls") is None:
+        return
+
+    tools = message["tool_calls"]
+    if not isinstance(tools, list):
+        raise openai.OpenAIError("工具调用列表无效")
+
+    for tool in tools:
+        if not isinstance(tool, dict):
+            raise openai.OpenAIError("工具调用必须为对象")
+
+        index = tool.get("index")
+        if is_delta and index is not None and (type(index) not in (int, float) or not 0 <= index <= 2147483647 or int(index) != index):
+            raise openai.OpenAIError("工具调用序号无效")
+
+        function = tool.get("function")
+        if function is not None and not isinstance(function, dict):
+            raise openai.OpenAIError("工具调用函数无效")
+
+        for value in (tool.get("id"), (function or {}).get("name"), (function or {}).get("arguments")):
+            if value is not None and not isinstance(value, str):
+                raise openai.OpenAIError("工具调用标识、名称或参数类型无效")
 
 
 class OpenAiBaseClient(BaseModelClient):
@@ -236,36 +318,64 @@ class OpenAiChatClient(OpenAiBaseClient):
     features = (FEATURE_STREAMING, FEATURE_TOOL_CALLS, FEATURE_STRUCTURED_OUTPUT, FEATURE_VISION, FEATURE_REASONING, FEATURE_FILE_INPUT)
 
     async def invoke_generate(self, context: ModelCallContext) -> ModelResponse:
-        create_completion: Any = self._client.chat.completions.create
-        completion = await create_completion(**build_chat_params(context, self.name, False))
+        create_completion: Any = self._client.chat.completions.with_raw_response.create
+        raw = await create_completion(**build_chat_params(context, self.name, False))
+        payload = raw.http_response.json()
+        validate_chat_header(payload)
+        choices = payload.get("choices")
+        if not isinstance(choices, list) or not choices:
+            raise openai.OpenAIError("模型响应缺少候选")
+
+        validate_chat_choice(choices[0])
+        validate_chat_tools(choices[0].get("message"), False)
+
+        completion = raw.parse()
         include_raw = context.request.include_raw_response is True
         return map_chat_completion(self.name, dump_sdk_object(completion), context.trace_id, read_request_id(completion), include_raw)
 
     async def invoke_stream(self, context: ModelCallContext, sequencer: ModelEventSequencer) -> AsyncGenerator[ModelEvent, None]:
-        create_completion: Any = self._client.chat.completions.create
-        stream = await create_completion(**build_chat_params(context, self.name, True))
+        create_completion: Any = self._client.chat.completions.with_raw_response.create
+        raw = await create_completion(**build_chat_params(context, self.name, True))
+        # 保留原始 JSON 类型，在发出开始事件后校验增量，避免 SDK 把布尔索引转换为整数。
+        stream = raw.parse(to=openai.AsyncStream[object])
         request_id = read_stream_request_id(stream)
         model: str | None = None
         response_id: str | None = None
         is_started = False
         text_parts: list[str] = []
         reasoning_texts: list[str] = []
+        assigned_ids: set[str] = set()
         tool_calls: dict[int, dict[str, str]] = {}
+        tool_ordinals: dict[int, int] = {}
         finish_reason: str | None = None
         raw_usage: dict[str, Any] | None = None
         try:
             async for raw_chunk in stream:
                 chunk = dump_sdk_object(raw_chunk)
+                validate_chat_header(chunk)
                 if not is_started:
                     is_started = True
                     model = chunk.get("model")
                     response_id = chunk.get("id")
                     yield sequencer.started(model, response_id)
 
-                if chunk.get("usage"):
+                if chunk.get("usage") is not None:
                     raw_usage = chunk["usage"]
 
-                for choice in chunk.get("choices") or []:
+                choices = chunk.get("choices") or []
+                indexes: set[int] = set()
+                for choice in choices:
+                    validate_chat_choice(choice)
+                    index = choice.get("index") or 0
+                    if index in indexes:
+                        raise openai.OpenAIError("模型候选序号重复")
+
+                    indexes.add(index)
+
+                for choice in choices:
+                    if choice.get("index") not in (None, 0):
+                        continue
+
                     delta = read_mapping(choice, "delta")
                     reasoning_content = delta.get("reasoning_content")
                     if reasoning_content:
@@ -281,22 +391,54 @@ class OpenAiChatClient(OpenAiBaseClient):
                         if text_event is not None:
                             yield text_event
 
+                    validate_chat_tools(delta, True)
                     for tool_delta in delta.get("tool_calls") or []:
                         tool_index = int(tool_delta.get("index") or 0)
                         function = read_mapping(tool_delta, "function")
                         arguments_delta = function.get("arguments") or ""
                         if tool_index not in tool_calls:
-                            tool_calls[tool_index] = {"id": str(tool_delta.get("id")), "name": str(function.get("name")), "arguments": ""}
+                            tool_ordinals[tool_index] = len(tool_calls)
+                            tool_calls[tool_index] = {
+                                "id": "",
+                                "name": "",
+                                "arguments": "",
+                            }
 
-                        tool_calls[tool_index]["arguments"] += arguments_delta
-                        delta_event = sequencer.tool_delta(tool_index, tool_delta.get("id"), function.get("name"), arguments_delta)
+                        call = tool_calls[tool_index]
+                        was_ready = bool(call["id"] and call["name"])
+                        call_id = tool_delta.get("id")
+                        name = function.get("name")
+                        if (call_id is not None and not isinstance(call_id, str)) or (name is not None and not isinstance(name, str)):
+                            raise build_error(ErrorCategory.PROVIDER_ERROR, "工具调用标识或名称类型无效", provider=self.name, request_id=request_id)
+
+                        if (call_id and call["id"] and call["id"] != call_id) or (name and call["name"] and call["name"] != name):
+                            raise build_error(ErrorCategory.PROVIDER_ERROR, "同一工具调用的标识或名称冲突", provider=self.name, request_id=request_id)
+
+                        call["id"] = call_id or call["id"]
+                        call["name"] = name or call["name"]
+                        call["arguments"] += arguments_delta
+                        if not call["id"] or not call["name"]:
+                            continue
+
+                        if was_ready:
+                            delta_event = sequencer.tool_delta(tool_ordinals[tool_index], None, None, arguments_delta)
+                        else:
+                            if is_blank_tool_field(call["id"]) or is_blank_tool_field(call["name"]) or call["id"] in assigned_ids:
+                                raise build_error(ErrorCategory.PROVIDER_ERROR, "工具调用标识重复或标识、名称为空", provider=self.name, request_id=request_id)
+
+                            assigned_ids.add(call["id"])
+                            delta_event = sequencer.tool_delta(tool_ordinals[tool_index], call["id"], call["name"], call["arguments"])
+
                         if delta_event is not None:
                             yield delta_event
 
-                    if choice.get("finish_reason"):
+                    if (choice.get("finish_reason") or "").strip():
                         finish_reason = choice["finish_reason"]
         finally:
             await stream.close()
+
+        if not finish_reason or not finish_reason.strip():
+            raise build_error(ErrorCategory.PROVIDER_ERROR, "Chat Completions 流缺少结束原因", provider=self.name, request_id=request_id, retriable=True)
 
         content_parts: list[ResponseContentPart] = []
         full_reasoning = "".join(reasoning_texts)
@@ -307,8 +449,10 @@ class OpenAiChatClient(OpenAiBaseClient):
         if full_text:
             content_parts.append(TextPart(text=full_text))
 
-        for tool_index in sorted(tool_calls.keys()):
-            tool_call = tool_calls[tool_index]
+        for tool_call in tool_calls.values():
+            if not tool_call["id"] or not tool_call["name"]:
+                raise build_error(ErrorCategory.PROVIDER_ERROR, "工具调用缺少标识或名称", provider=self.name, request_id=request_id, retriable=True)
+
             content_parts.append(ToolCallPart(id=tool_call["id"], name=tool_call["name"], arguments=tool_call["arguments"]))
 
         usage = map_chat_usage(raw_usage)

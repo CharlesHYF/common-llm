@@ -2,7 +2,7 @@
 """
 ImageClient 抽象接口与 OpenAI、Gemini 图片生成共用的校验、多张循环、流式事件与错误处理流程
 创建日期：2026-11-16
-修改日期：2026-11-16
+修改日期：2026-12-17
 """
 import asyncio
 import base64
@@ -10,14 +10,15 @@ import binascii
 import contextlib
 import time
 from abc import ABC, abstractmethod
+from collections import deque
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import aclosing
 from dataclasses import dataclass
 from typing import Any
 
-from common_llm.core.errors import CommonLlmError, ErrorCategory, ErrorInfo, build_error
+from common_llm.core.errors import CommonLlmError, ErrorCategory, ErrorInfo, build_error, build_error_info
 from common_llm.core.ids import IdFactory, resolve_trace_id
-from common_llm.core.model_client import BaseModelClient
+from common_llm.core.model_client import BaseModelClient, StreamRegistry
 from common_llm.core.model_support import merge_provider_options, sum_counts
 from common_llm.core.settings import ProviderSettings
 from common_llm.core.types import (
@@ -141,15 +142,6 @@ class StreamFinished:
 
     response: ImageResponse
     has_usage: bool
-
-
-@dataclass
-class StreamFailed:
-    """
-    库内循环中某次流式调用失败
-    """
-
-    error: CommonLlmError
 
 
 StreamItem = StreamStarted | StreamPartial | StreamImage | StreamFinished
@@ -297,6 +289,7 @@ class BaseImageClient(ImageClient):
         self._idle_event = asyncio.Event()
         self._idle_event.set()
         self._is_closed = False
+        self._streams = StreamRegistry[ImageEvent]()
 
     @property
     def name(self) -> str:
@@ -476,10 +469,20 @@ class BaseImageClient(ImageClient):
             duration_ms = (time.monotonic() - started_at) * 1000
             log_model_call(provider=self.name, model=context.model, duration_ms=duration_ms, trace_id=context.trace_id, category=category, usage=usage)
 
-    async def stream(self, request: ImageRequest) -> AsyncIterator[ImageEvent]:
-        started_at = time.monotonic()
+    def stream(self, request: ImageRequest) -> AsyncGenerator[ImageEvent, None]:
         trace_id = resolve_trace_id(request.trace_id, self._trace_id_factory)
         sequencer = ImageEventSequencer(self.name, trace_id)
+
+        def build_cancelled(last_event: ImageEvent | None) -> ImageEvent | None:
+            if last_event is not None and last_event.type in ("completed", "error"):
+                return None
+
+            return sequencer.error(build_error_info(ErrorCategory.CANCELLED, "客户端已关闭，流被取消", provider=self.name))
+
+        return self._streams.iterate(self._stream(request, trace_id, sequencer), build_cancelled)
+
+    async def _stream(self, request: ImageRequest, trace_id: str, sequencer: ImageEventSequencer) -> AsyncGenerator[ImageEvent, None]:
+        started_at = time.monotonic()
         try:
             context = self.build_context(request.model_copy(update={"trace_id": trace_id}), True)
         except CommonLlmError as error:
@@ -508,29 +511,45 @@ class BaseImageClient(ImageClient):
         """
         按 image_concurrency 并发执行流式调用，按调用顺序输出事件：后完成的调用等前面的图片发完再输出，只发一个 started
         """
-        semaphore = asyncio.Semaphore(self.settings.image_concurrency)
-        queues: list[asyncio.Queue[StreamItem | StreamFailed]] = []
+        pending_indexes = iter(range(context.call_count))
+        queues: list[deque[StreamItem]] = []
         tasks: list[asyncio.Task[None]] = []
-        failures: list[StreamFailed] = []
-        failure_event = asyncio.Event()
+        failure: CommonLlmError | None = None
+        available = asyncio.Event()
         for _ in range(context.call_count):
-            queues.append(asyncio.Queue())
+            queues.append(deque())
 
-        async def run_call(index: int) -> None:
+        async def run_calls() -> None:
+            nonlocal failure
             try:
-                async with semaphore:
+                for call_index in pending_indexes:
+                    if failure is not None:
+                        return
+
+                    has_finished = False
                     async with aclosing(self.invoke_stream(context)) as items:
                         async for item in items:
-                            await queues[index].put(item)
-            except CommonLlmError as error:
-                failures.append(StreamFailed(error=error))
-                failure_event.set()
-            except Exception as error:
-                failures.append(StreamFailed(error=self.map_exception(error)))
-                failure_event.set()
+                            queues[call_index].append(item)
+                            available.set()
+                            if isinstance(item, StreamFinished):
+                                has_finished = True
+                                break
 
-        for index in range(context.call_count):
-            tasks.append(asyncio.create_task(run_call(index)))
+                    if not has_finished:
+                        raise build_error(ErrorCategory.PROVIDER_ERROR, "图片流在收到完成事件之前结束", provider=self.name, retriable=True)
+            except Exception as error:
+                if failure is not None:
+                    return
+
+                # 消费者可能暂停迭代，首个失败的任务必须立即停止其他请求。
+                failure = error if isinstance(error, CommonLlmError) else self.map_exception(error)
+                available.set()
+                for task in tasks:
+                    if task is not asyncio.current_task():
+                        task.cancel()
+
+        for _ in range(min(context.call_count, self.settings.image_concurrency)):
+            tasks.append(asyncio.create_task(run_calls()))
 
         try:
             responses: list[ImageResponse] = []
@@ -540,10 +559,14 @@ class BaseImageClient(ImageClient):
             for index in range(context.call_count):
                 finished: StreamFinished | None = None
                 while finished is None:
-                    item = await self.next_stream_item(queues[index], tasks[index], failures, failure_event)
-                    if isinstance(item, StreamFailed):
-                        raise item.error
+                    while not queues[index] and failure is None:
+                        available.clear()
+                        await available.wait()
 
+                    if failure is not None:
+                        raise failure
+
+                    item = queues[index].popleft()
                     if isinstance(item, StreamFinished):
                         finished = item
                     elif isinstance(item, StreamStarted):
@@ -579,43 +602,18 @@ class BaseImageClient(ImageClient):
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
 
-    async def next_stream_item(
-        self,
-        queue: "asyncio.Queue[StreamItem | StreamFailed]",
-        task: "asyncio.Task[None]",
-        failures: list[StreamFailed],
-        failure_event: asyncio.Event,
-    ) -> StreamItem | StreamFailed:
-        """
-        读取某次调用的下一个条目；任一次调用失败时立即返回该错误，调用结束却没有完成事件时报 PROVIDER_ERROR
-        """
-        if failures:
-            return failures[0]
+    async def wait_until_idle(self) -> None:
+        await self._idle_event.wait()
 
-        if not queue.empty():
-            return queue.get_nowait()
+    def begin_close(self) -> None:
+        self._is_closed = True
 
-        if task.done():
-            return StreamFailed(error=build_error(ErrorCategory.PROVIDER_ERROR, "图片流在收到完成事件之前结束", provider=self.name, retriable=True))
-
-        getter = asyncio.ensure_future(queue.get())
-        failure_waiter = asyncio.ensure_future(failure_event.wait())
-        await asyncio.wait([getter, task, failure_waiter], return_when=asyncio.FIRST_COMPLETED)
-        failure_waiter.cancel()
-        if getter.done():
-            return getter.result()
-
-        getter.cancel()
-        if failures:
-            return failures[0]
-
-        if not queue.empty():
-            return queue.get_nowait()
-
-        return StreamFailed(error=build_error(ErrorCategory.PROVIDER_ERROR, "图片流在收到完成事件之前结束", provider=self.name, retriable=True))
+    async def close_streams(self) -> None:
+        await self._streams.close()
 
     async def close(self) -> None:
-        self._is_closed = True
+        self.begin_close()
+        await self.close_streams()
         await self._idle_event.wait()
 
 
