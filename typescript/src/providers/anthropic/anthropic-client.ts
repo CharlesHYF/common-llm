@@ -1,7 +1,7 @@
 /**
  * 基于官方 Anthropic SDK 的 Messages API 实现 ModelClient
  * 创建日期：2026-11-16
- * 修改日期：2026-11-30
+ * 修改日期：2026-12-17
  */
 
 import Anthropic from "@anthropic-ai/sdk";
@@ -63,6 +63,7 @@ const ANTHROPIC_FEATURES: readonly ProviderFeature[] = [
 
 export class AnthropicModelClient implements ModelClient {
 	readonly provider: string;
+	private isClosed = false;
 	private readonly client: Anthropic;
 	private readonly config: ProviderConfig;
 	private readonly logger: CommonLlmLogger;
@@ -136,7 +137,7 @@ export class AnthropicModelClient implements ModelClient {
 	}
 
 	async close(): Promise<void> {
-		return Promise.resolve();
+		this.isClosed = true;
 	}
 
 	private async *produceStream(request: ModelRequest, traceId: string, sequencer: ModelEventSequencer, signal: AbortSignal): AsyncGenerator<ModelEvent> {
@@ -152,6 +153,12 @@ export class AnthropicModelClient implements ModelClient {
 	}
 
 	private buildBody(request: ModelRequest): JsonRecord {
+		if (this.isClosed) {
+			throw createError("CONFIG_INVALID", "客户端已关闭", {
+				provider: this.provider,
+			});
+		}
+
 		validateModelRequest(request, this.provider);
 		assertRequestFeatures(request, ANTHROPIC_FEATURES, this.provider);
 

@@ -1,18 +1,19 @@
 /**
  * 在统一契约与 OpenAI Chat Completions 的请求、响应、流式分片之间转换
  * 创建日期：2026-11-16
- * 修改日期：2026-11-30
+ * 修改日期：2026-12-17
  */
 
 import { createError } from "../../core/errors.js";
 import {
+	isRecord,
 	readArray,
 	readNumber,
 	readRecord,
 	readString,
 	toPlainRecord,
 } from "../../core/json.js";
-import { buildModelResponse, hasReasoningSettings, resolveFileSource } from "../../core/model-support.js";
+import { buildModelResponse, hasReasoningSettings, isBlankToolField, resolveFileSource } from "../../core/model-support.js";
 import { buildImageUrl, validateBase64Filename } from "./responses-mapper.js";
 
 import type { ChatCompletionContentPart } from "openai/resources/chat/completions";
@@ -373,11 +374,104 @@ export function convertChatUsage(rawUsage: unknown): Usage {
 	};
 }
 
+function validateChatCounts(fields: unknown, provider: string, ...names: string[]): void {
+	if (fields == null) {
+		return;
+	}
+
+	if (!isRecord(fields)) {
+		throw createError("PROVIDER_ERROR", "模型用量必须为对象", {
+			provider,
+		});
+	}
+
+	for (const name of names) {
+		const value = fields[name];
+		if (value != null && (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0)) {
+			throw createError("PROVIDER_ERROR", "模型用量必须为非负整数", {
+				provider,
+			});
+		}
+	}
+}
+
+function validateChatHeader(payload: unknown, provider: string): void {
+	if (!isRecord(payload) || (payload.id != null && typeof payload.id !== "string") || (payload.model != null && typeof payload.model !== "string")) {
+		throw createError("PROVIDER_ERROR", "响应标识或模型类型无效", {
+			provider,
+		});
+	}
+
+	if (payload.choices != null && (!Array.isArray(payload.choices) || payload.choices.includes(null))) {
+		throw createError("PROVIDER_ERROR", "模型候选列表无效", {
+			provider,
+		});
+	}
+
+	validateChatCounts(payload.usage, provider, "prompt_tokens", "completion_tokens", "total_tokens");
+	if (isRecord(payload.usage)) {
+		validateChatCounts(payload.usage.prompt_tokens_details, provider, "cached_tokens");
+		validateChatCounts(payload.usage.completion_tokens_details, provider, "reasoning_tokens");
+	}
+}
+
+function validateChatChoice(choice: unknown, provider: string): void {
+	if (!isRecord(choice) || (choice.index != null && (typeof choice.index !== "number" || !Number.isInteger(choice.index) || choice.index < 0 || choice.index > 2147483647))
+		|| (choice.finish_reason != null && typeof choice.finish_reason !== "string")) {
+		throw createError("PROVIDER_ERROR", "候选序号或结束原因无效", {
+			provider,
+		});
+	}
+
+	for (const message of [choice.message, choice.delta]) {
+		if (message != null && (!isRecord(message) || (message.content != null && typeof message.content !== "string")
+			|| (message.reasoning_content != null && typeof message.reasoning_content !== "string"))) {
+			throw createError("PROVIDER_ERROR", "候选内容类型无效", {
+				provider,
+			});
+		}
+	}
+}
+
+function validateChatTools(message: JsonRecord, provider: string, requestId: string | null | undefined): void {
+	if (message.tool_calls == null) {
+		return;
+	}
+
+	if (Array.isArray(message.tool_calls)) {
+		for (const tool of message.tool_calls) {
+			if (!isRecord(tool) || (tool.function != null && (!isRecord(tool.function)
+				|| (tool.function.arguments != null && typeof tool.function.arguments !== "string")))) {
+				throw createError("PROVIDER_ERROR", "工具调用或参数类型无效", {
+					provider,
+					requestId: requestId ?? null,
+				});
+			}
+		}
+
+		return;
+	}
+
+	throw createError("PROVIDER_ERROR", "工具调用列表无效", {
+		provider,
+		requestId: requestId ?? null,
+	});
+}
+
 /**
  * 把 ChatCompletion 对象转换为 ModelResponse，只取第一个 choice
  */
 export function convertChatCompletion(completion: unknown, context: ResponseConversionContext): ModelResponse {
 	const choice = readArray(completion, "choices")[0];
+	if (!choice) {
+		throw createError("PROVIDER_ERROR", "Chat Completions 响应没有 choices", {
+			provider: context.provider,
+			requestId: context.requestId,
+		});
+	}
+
+	validateChatHeader(completion, context.provider);
+	validateChatChoice(choice, context.provider);
 	const message = readRecord(choice, "message");
 	const contentParts: ResponseContentPart[] = [];
 	const reasoningContent = readString(message, "reasoning_content");
@@ -401,12 +495,24 @@ export function convertChatCompletion(completion: unknown, context: ResponseConv
 		});
 	}
 
+	const assignedIds = new Set<string>();
+	validateChatTools(message, context.provider, context.requestId);
 	for (const toolCall of readArray(message, "tool_calls")) {
 		const toolFunction = readRecord(toolCall, "function");
+		const id = readString(toolCall, "id") ?? "";
+		const name = readString(toolFunction, "name") ?? "";
+		if (isBlankToolField(id) || isBlankToolField(name) || assignedIds.has(id)) {
+			throw createError("PROVIDER_ERROR", "工具调用标识重复或标识、名称为空", {
+				provider: context.provider,
+				requestId: context.requestId,
+			});
+		}
+
+		assignedIds.add(id);
 		contentParts.push({
 			type: "tool_call",
-			id: readString(toolCall, "id") ?? "",
-			name: readString(toolFunction, "name") ?? "",
+			id,
+			name,
 			arguments: readString(toolFunction, "arguments") ?? "",
 		});
 	}
@@ -448,21 +554,39 @@ export async function* convertChatStream(
 	const reasoningParts: string[] = [];
 	const toolCalls: Map<number, ToolCallAccumulator> = new Map();
 	const toolIndexes: Map<number, number> = new Map();
+	const assignedIds = new Set<string>();
 
 	for await (const chunk of chunks) {
+		validateChatHeader(chunk, context.provider);
 		if (!sequencer.hasStarted) {
 			model = readString(chunk, "model");
 			responseId = readString(chunk, "id");
 			yield sequencer.started(model, responseId);
 		}
 
-		const rawUsage = readRecord(chunk, "usage");
-
-		if (Object.keys(rawUsage).length > 0) {
-			usage = convertChatUsage(rawUsage);
+		if (isRecord(chunk) && isRecord(chunk.usage)) {
+			usage = convertChatUsage(chunk.usage);
 		}
 
-		for (const choice of readArray(chunk, "choices")) {
+		const choices = readArray(chunk, "choices");
+		const indexes = new Set<number>();
+		for (const choice of choices) {
+			validateChatChoice(choice, context.provider);
+			const index = readNumber(choice, "index") ?? 0;
+			if (indexes.has(index)) {
+				throw createError("PROVIDER_ERROR", "模型候选序号重复", {
+					provider: context.provider,
+				});
+			}
+
+			indexes.add(index);
+		}
+
+		for (const choice of choices) {
+			if ((readNumber(choice, "index") ?? 0) !== 0) {
+				continue;
+			}
+
 			const delta = readRecord(choice, "delta");
 			const reasoningContent = readString(delta, "reasoning_content");
 			const content = readString(delta, "content");
@@ -477,9 +601,18 @@ export async function* convertChatStream(
 				yield sequencer.textDelta(content);
 			}
 
+			validateChatTools(delta, context.provider, context.requestId);
 			for (const toolDelta of readArray(delta, "tool_calls")) {
-				const vendorIndex = readNumber(toolDelta, "index") ?? 0;
 				const toolFunction = readRecord(toolDelta, "function");
+				const vendorIndex = isRecord(toolDelta) ? toolDelta.index ?? 0 : null;
+				if (!isRecord(toolDelta) || typeof vendorIndex !== "number" || !Number.isInteger(vendorIndex) || vendorIndex < 0 || vendorIndex > 2147483647
+					|| (toolDelta.id != null && typeof toolDelta.id !== "string") || (toolFunction.name != null && typeof toolFunction.name !== "string")) {
+					throw createError("PROVIDER_ERROR", "工具调用序号、标识或名称无效", {
+						provider: context.provider,
+						requestId: context.requestId,
+					});
+				}
+
 				const argumentsDelta = readString(toolFunction, "arguments") ?? "";
 				const callId = readString(toolDelta, "id");
 				const name = readString(toolFunction, "name");
@@ -489,33 +622,57 @@ export async function* convertChatStream(
 					toolIndex = toolIndexes.size;
 					toolIndexes.set(vendorIndex, toolIndex);
 					toolCalls.set(toolIndex, {
-						id: callId ?? "",
-						name: name ?? "",
+						id: "",
+						name: "",
 						arguments: "",
 					});
 				}
 
-				const accumulator = toolCalls.get(toolIndex);
-
-				if (accumulator) {
-					accumulator.arguments += argumentsDelta;
+				const accumulator = toolCalls.get(toolIndex)!;
+				const wasReady = Boolean(accumulator.id && accumulator.name);
+				if ((callId && accumulator.id && accumulator.id !== callId) || (name && accumulator.name && accumulator.name !== name)) {
+					throw createError("PROVIDER_ERROR", "同一工具调用的标识或名称冲突", {
+						provider: context.provider,
+						requestId: context.requestId,
+					});
 				}
 
-				if (callId !== null || name !== null || argumentsDelta !== "") {
-					yield sequencer.toolCallDelta(toolIndex, callId, name, argumentsDelta);
+				accumulator.id ||= callId || "";
+				accumulator.name ||= name || "";
+				accumulator.arguments += argumentsDelta;
+				if (!accumulator.id || !accumulator.name) {
+					continue;
+				}
+
+				if (!wasReady) {
+					if (isBlankToolField(accumulator.id) || isBlankToolField(accumulator.name) || assignedIds.has(accumulator.id)) {
+						throw createError("PROVIDER_ERROR", "工具调用标识重复或标识、名称为空", {
+							provider: context.provider,
+							requestId: context.requestId,
+						});
+					}
+
+					assignedIds.add(accumulator.id);
+					yield sequencer.toolCallDelta(toolIndex, accumulator.id, accumulator.name, accumulator.arguments);
+				} else if (argumentsDelta) {
+					yield sequencer.toolCallDelta(toolIndex, null, null, argumentsDelta);
 				}
 			}
 
 			const choiceFinishReason = readString(choice, "finish_reason");
 
-			if (choiceFinishReason) {
+			if (choiceFinishReason?.trim()) {
 				finishReason = choiceFinishReason;
 			}
 		}
 	}
 
-	if (!sequencer.hasStarted) {
-		return;
+	if (!finishReason?.trim()) {
+		throw createError("PROVIDER_ERROR", "Chat Completions 流缺少结束原因", {
+			provider: context.provider,
+			requestId: context.requestId,
+			retriable: true,
+		});
 	}
 
 	const contentParts: ResponseContentPart[] = [];
@@ -546,8 +703,12 @@ export async function* convertChatStream(
 	for (const toolIndex of sortedIndexes) {
 		const accumulator = toolCalls.get(toolIndex);
 
-		if (!accumulator) {
-			continue;
+		if (!accumulator?.id || !accumulator.name) {
+			throw createError("PROVIDER_ERROR", "工具调用缺少标识或名称", {
+				provider: context.provider,
+				requestId: context.requestId,
+				retriable: true,
+			});
 		}
 
 		contentParts.push({

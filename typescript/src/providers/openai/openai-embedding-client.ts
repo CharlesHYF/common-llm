@@ -1,7 +1,7 @@
 /**
  * 基于 OpenAI SDK 的 embeddings.create 实现文本向量化
  * 创建日期：2026-11-30
- * 修改日期：2026-11-30
+ * 修改日期：2026-12-17
  */
 
 import { hasFeature } from "../../core/capabilities.js";
@@ -47,6 +47,7 @@ const OPENAI_EMBEDDING_MAPPED_KEYS: ReadonlySet<string> = new Set([
 
 export class OpenAiEmbeddingClient implements EmbeddingClient {
 	readonly provider: string;
+	private isClosed = false;
 	private readonly config: ProviderConfig;
 	private readonly logger: CommonLlmLogger;
 	private readonly idGenerator: IdGenerator;
@@ -104,13 +105,19 @@ export class OpenAiEmbeddingClient implements EmbeddingClient {
 	}
 
 	async close(): Promise<void> {
-		return Promise.resolve();
+		this.isClosed = true;
 	}
 
 	/**
 	 * 按公共校验、providerOptions 冲突、taskType 的顺序校验后组装请求体，显式发送 float 编码避免 SDK 默认改为 base64
 	 */
 	private buildBody(request: EmbeddingRequest): EmbeddingCreateParams {
+		if (this.isClosed) {
+			throw createError("CONFIG_INVALID", "客户端已关闭", {
+				provider: this.provider,
+			});
+		}
+
 		validateEmbeddingRequest(request, this.provider);
 		const model = resolveEmbeddingModel(request, this.config.default_embedding_model, this.provider);
 		const extraBody = mergeProviderOptions({}, request.providerOptions, OPENAI_EMBEDDING_MAPPED_KEYS, this.provider);

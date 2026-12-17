@@ -1,11 +1,12 @@
 /**
  * 在统一契约与 Gemini generateContent 的请求、响应、流式分片之间转换
  * 创建日期：2026-11-16
- * 修改日期：2026-11-30
+ * 修改日期：2026-12-17
  */
 
+import { validateNumbers } from "./gemini-response.js";
+import { createError } from "../../core/errors.js";
 import {
-	compactJson,
 	isRecord,
 	readArray,
 	readNumber,
@@ -66,6 +67,7 @@ export const GEMINI_MAPPED_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 const GEMINI_GENERATED_CALL_ID_PREFIX = "gemini_call_";
+const GENERATED_CALL_ID = /^gemini_call_[0-9]+$/;
 
 const GEMINI_CONTENT_FILTER_REASONS: ReadonlySet<string> = new Set([
 	"SAFETY",
@@ -218,7 +220,7 @@ function buildSystemParts(messages: readonly Message[]): Part[] {
 
 function buildGeminiContents(messages: readonly Message[], provider: string): JsonRecord[] {
 	const contents: JsonRecord[] = [];
-	const toolNames: Map<string, string> = new Map();
+	const calls: Map<string, ToolCallPart> = new Map();
 
 	for (const message of messages) {
 		if (message.role === "system") {
@@ -255,7 +257,7 @@ function buildGeminiContents(messages: readonly Message[], provider: string): Js
 			}
 
 			if (part.type === "tool_call") {
-				toolNames.set(part.id, part.name);
+				calls.set(part.id, part);
 				parts.push(attachThoughtSignature({
 					functionCall: buildFunctionCall(part, provider),
 				}, pendingSignature));
@@ -263,10 +265,18 @@ function buildGeminiContents(messages: readonly Message[], provider: string): Js
 				continue;
 			}
 
+			const call = calls.get(part.toolCallId);
+			if (call === undefined) {
+				throw createError("CONFIG_INVALID", "Gemini 工具结果缺少对应的工具调用", {
+					provider,
+				});
+			}
+
+			calls.delete(part.toolCallId);
 			parts.push({
 				functionResponse: {
-					id: part.toolCallId,
-					name: toolNames.get(part.toolCallId) ?? part.toolCallId,
+					id: resolveVendorCallId(call),
+					name: call.name,
 					response: part.isError === true
 						? {
 							error: part.content,
@@ -333,14 +343,32 @@ function attachThoughtSignature(part: JsonRecord, signature: string | null): Jso
 	return part;
 }
 
+/**
+ * 本地生成的 gemini_call_<序号> 回传时为空，其余标识原样回传
+ */
+function resolveVendorCallId(part: ToolCallPart): string | undefined {
+	return GENERATED_CALL_ID.test(part.id) ? undefined : part.id || undefined;
+}
+
 function buildFunctionCall(part: ToolCallPart, provider: string): JsonRecord {
+	const args = parseToolArguments(part.arguments, provider);
+	try {
+		validateNumbers(args);
+	} catch (error) {
+		throw createError("CONFIG_INVALID", "工具参数整数超出安全范围", {
+			provider,
+			cause: error,
+		});
+	}
+
 	const functionCall: JsonRecord = {
 		name: part.name,
-		args: parseToolArguments(part.arguments, provider),
+		args,
 	};
 
-	if (!part.id.startsWith(GEMINI_GENERATED_CALL_ID_PREFIX)) {
-		functionCall.id = part.id;
+	const vendorId = resolveVendorCallId(part);
+	if (vendorId) {
+		functionCall.id = vendorId;
 	}
 
 	return functionCall;
@@ -439,8 +467,18 @@ function readCandidateParts(response: unknown): CandidateParts {
 
 	return {
 		vendorParts,
-		finishReason: readString(candidate, "finishReason"),
+		finishReason: readReason(candidate, "finishReason", "FINISH_REASON_UNSPECIFIED"),
 	};
+}
+
+function readReason(source: unknown, field: string, unspecified: string): string | null {
+	const value = readString(source, field);
+	return value?.trim() && value !== unspecified ? value : null;
+}
+
+function readBlockReason(response: unknown): string | null {
+	const reason = readReason(readRecord(response, "promptFeedback"), "blockReason", "BLOCK_REASON_UNSPECIFIED");
+	return reason === "BLOCKED_REASON_UNSPECIFIED" ? null : reason;
 }
 
 function readThoughtSignature(part: JsonRecord): string | null {
@@ -453,10 +491,31 @@ function readThoughtSignature(part: JsonRecord): string | null {
 	return signature;
 }
 
+function encodeArguments(value: unknown): string {
+	const entries: string[] = [];
+	if (isRecord(value)) {
+		for (const key of Object.keys(value).sort((left, right) => Buffer.compare(Buffer.from(left), Buffer.from(right)))) {
+			entries.push(encodeArguments(key) + ":" + encodeArguments(value[key]));
+		}
+
+		return "{" + entries.join(",") + "}";
+	}
+
+	if (Array.isArray(value)) {
+		for (const child of value) {
+			entries.push(encodeArguments(child));
+		}
+
+		return "[" + entries.join(",") + "]";
+	}
+
+	return JSON.stringify(value).replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029");
+}
+
 /**
  * 把单个厂商片段转为标准 part：thought 片段转为 reasoning part，非 thought 片段上的签名转为紧挨在它之前的 reasoning part
  */
-function convertGeminiPart(part: JsonRecord, toolCount: number): ResponseContentPart[] {
+function convertGeminiPart(part: JsonRecord, usedIds: Set<string>): ResponseContentPart[] {
 	const signature = readThoughtSignature(part);
 
 	if (part.thought === true) {
@@ -486,11 +545,19 @@ function convertGeminiPart(part: JsonRecord, toolCount: number): ResponseContent
 
 	if (isRecord(part.functionCall)) {
 		const functionCall = part.functionCall;
+		let ordinal = usedIds.size;
+		let id = readString(functionCall, "id") || "";
+		while (!id || usedIds.has(id)) {
+			id = GEMINI_GENERATED_CALL_ID_PREFIX + ordinal;
+			ordinal += 1;
+		}
+
+		usedIds.add(id);
 		contentParts.push({
 			type: "tool_call",
-			id: readString(functionCall, "id") ?? `${GEMINI_GENERATED_CALL_ID_PREFIX}${toolCount}`,
+			id,
 			name: readString(functionCall, "name") ?? "",
-			arguments: compactJson(readRecord(functionCall, "args")),
+			arguments: encodeArguments(readRecord(functionCall, "args")),
 		});
 	}
 
@@ -505,18 +572,6 @@ function buildGeminiReasoningPart(text: string | null, signature: string | null)
 		signature,
 		redacted: false,
 	};
-}
-
-function countToolCallParts(parts: readonly ResponseContentPart[]): number {
-	let toolCount = 0;
-
-	for (const part of parts) {
-		if (part.type === "tool_call") {
-			toolCount += 1;
-		}
-	}
-
-	return toolCount;
 }
 
 function hasToolCallPart(parts: readonly ResponseContentPart[]): boolean {
@@ -545,11 +600,13 @@ function canMergeGeminiPart(part: JsonRecord, finalParts: readonly ResponseConte
  */
 export function convertGeminiResponse(response: unknown, context: GeminiConversionContext): ModelResponse {
 	const candidateParts = readCandidateParts(response);
+	const blockReason = readBlockReason(response);
+	const usedIds = new Set<string>();
 	const contentParts: ResponseContentPart[] = [];
 	let rawResponse: JsonRecord | null = null;
 
 	for (const vendorPart of candidateParts.vendorParts) {
-		const converted = convertGeminiPart(vendorPart, countToolCallParts(contentParts));
+		const converted = convertGeminiPart(vendorPart, usedIds);
 
 		for (const part of converted) {
 			contentParts.push(part);
@@ -565,8 +622,8 @@ export function convertGeminiResponse(response: unknown, context: GeminiConversi
 		model: readString(response, "modelVersion"),
 		id: readString(response, "responseId"),
 		contentParts,
-		finishReason: convertGeminiFinishReason(candidateParts.finishReason, hasToolCallPart(contentParts)),
-		vendorFinishReason: candidateParts.finishReason,
+		finishReason: blockReason && !candidateParts.finishReason ? "content_filter" : convertGeminiFinishReason(candidateParts.finishReason, hasToolCallPart(contentParts)),
+		vendorFinishReason: candidateParts.finishReason ?? blockReason,
 		usage: convertGeminiUsage(readRecord(response, "usageMetadata")),
 		traceId: context.traceId,
 		requestId: null,
@@ -585,8 +642,10 @@ export async function* convertGeminiStream(
 	let model: string | null = null;
 	let responseId: string | null = null;
 	let finishReason: string | null = null;
+	let blockReason: string | null = null;
 	let rawUsage: JsonRecord | null = null;
 	const finalParts: ResponseContentPart[] = [];
+	const usedIds = new Set<string>();
 	let isLastSigned = false;
 
 	for await (const chunk of chunks) {
@@ -599,12 +658,16 @@ export async function* convertGeminiStream(
 		const candidateParts = readCandidateParts(chunk);
 
 		for (const vendorPart of candidateParts.vendorParts) {
+			if ((vendorPart.thought === true || vendorPart.text === "") && !vendorPart.text && readThoughtSignature(vendorPart) === null) {
+				continue;
+			}
+
 			const lastPart = finalParts[finalParts.length - 1];
 
 			if (canMergeGeminiPart(vendorPart, finalParts, isLastSigned) && lastPart !== undefined && lastPart.type !== "tool_call") {
 				lastPart.text = (lastPart.text ?? "") + String(vendorPart.text ?? "");
 			} else {
-				const converted = convertGeminiPart(vendorPart, countToolCallParts(finalParts));
+				const converted = convertGeminiPart(vendorPart, usedIds);
 
 				for (const part of converted) {
 					finalParts.push(part);
@@ -627,7 +690,7 @@ export async function* convertGeminiStream(
 				const toolPart = finalParts[finalParts.length - 1];
 
 				if (toolPart !== undefined && toolPart.type === "tool_call") {
-					yield sequencer.toolCallDelta(countToolCallParts(finalParts) - 1, toolPart.id, toolPart.name, toolPart.arguments);
+					yield sequencer.toolCallDelta(usedIds.size - 1, toolPart.id, toolPart.name, toolPart.arguments);
 				}
 
 				continue;
@@ -638,19 +701,19 @@ export async function* convertGeminiStream(
 			}
 		}
 
-		if (candidateParts.finishReason) {
-			finishReason = candidateParts.finishReason;
-		}
+		finishReason = candidateParts.finishReason ?? finishReason;
+		blockReason = readBlockReason(chunk) ?? blockReason;
 
-		const chunkUsage = readRecord(chunk, "usageMetadata");
-
-		if (Object.keys(chunkUsage).length > 0) {
-			rawUsage = chunkUsage;
+		if (isRecord(chunk) && isRecord(chunk.usageMetadata)) {
+			rawUsage = chunk.usageMetadata;
 		}
 	}
 
-	if (!sequencer.hasStarted) {
-		return;
+	if (!finishReason && !blockReason) {
+		throw createError("PROVIDER_ERROR", "Gemini 流缺少结束原因", {
+			provider: context.provider,
+			retriable: true,
+		});
 	}
 
 	const usage = convertGeminiUsage(rawUsage);
@@ -664,8 +727,8 @@ export async function* convertGeminiStream(
 		model,
 		id: responseId,
 		contentParts: finalParts,
-		finishReason: convertGeminiFinishReason(finishReason, hasToolCallPart(finalParts)),
-		vendorFinishReason: finishReason,
+		finishReason: blockReason && !finishReason ? "content_filter" : convertGeminiFinishReason(finishReason, hasToolCallPart(finalParts)),
+		vendorFinishReason: finishReason ?? blockReason,
 		usage,
 		traceId: context.traceId,
 		requestId: null,

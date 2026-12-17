@@ -1,11 +1,12 @@
 /**
  * 基于官方 Google GenAI SDK 的 generateContent 实现 ModelClient
  * 创建日期：2026-11-16
- * 修改日期：2026-11-30
+ * 修改日期：2026-12-17
  */
 
 import { GoogleGenAI } from "@google/genai";
 
+import { createError } from "../../core/errors.js";
 import { hasFeature } from "../../core/capabilities.js";
 import {
 	assertRequestFeatures,
@@ -17,6 +18,7 @@ import {
 	validateModelRequest,
 } from "../../core/model-support.js";
 import { convertGeminiError } from "./gemini-errors.js";
+import { fetchGemini } from "./gemini-response.js";
 import {
 	buildGeminiRequest,
 	convertGeminiResponse,
@@ -57,6 +59,7 @@ const GEMINI_FEATURES: readonly ProviderFeature[] = [
 
 export class GeminiModelClient implements ModelClient {
 	readonly provider: string;
+	private isClosed = false;
 	private readonly client: GoogleGenAI;
 	private readonly config: ProviderConfig;
 	private readonly logger: CommonLlmLogger;
@@ -72,6 +75,7 @@ export class GeminiModelClient implements ModelClient {
 			vertexai: false,
 			httpOptions: {
 				baseUrl: this.config.base_url,
+				fetch: fetchGemini,
 				timeout: Math.round(this.config.timeout_seconds * 1000),
 				// Gemini 的 retryOptions.attempts 含首次请求，因此等于 max_retries + 1
 				retryOptions: {
@@ -131,18 +135,36 @@ export class GeminiModelClient implements ModelClient {
 	}
 
 	async close(): Promise<void> {
-		return Promise.resolve();
+		this.isClosed = true;
 	}
 
 	private async *produceStream(request: ModelRequest, traceId: string, sequencer: ModelEventSequencer, signal: AbortSignal): AsyncGenerator<ModelEvent> {
-		const chunks = await this.client.models.generateContentStream(this.buildParameters(request, signal));
-		yield* convertGeminiStream(chunks, sequencer, this.buildContext(traceId, request));
+		const parameters = this.buildParameters(request, signal);
+		try {
+			const chunks = await this.client.models.generateContentStream(parameters);
+			yield* convertGeminiStream(chunks, sequencer, this.buildContext(traceId, request));
+		} catch (error) {
+			if (error instanceof SyntaxError) {
+				throw createError("PROVIDER_ERROR", "Gemini 流返回了无效分片", {
+					provider: this.provider,
+					retriable: true,
+				});
+			}
+
+			throw error;
+		}
 	}
 
 	/**
 	 * providerOptions 经 httpOptions.extraBody 合并进请求体，超时按请求级覆盖
 	 */
 	private buildParameters(request: ModelRequest, signal: AbortSignal): GenerateContentParameters {
+		if (this.isClosed) {
+			throw createError("CONFIG_INVALID", "客户端已关闭", {
+				provider: this.provider,
+			});
+		}
+
 		validateModelRequest(request, this.provider);
 		assertRequestFeatures(request, GEMINI_FEATURES, this.provider);
 		const model = resolveModelName(request, this.config.default_model, this.provider);

@@ -1,7 +1,7 @@
 /**
  * CommonLlm Facade：按配置装配 Provider 与 Agent 客户端并路由调用
  * 创建日期：2026-11-16
- * 修改日期：2026-11-30
+ * 修改日期：2026-12-17
  */
 
 import { ClaudeCodeAgentClient } from "./agents/claude-code/claude-code-client.js";
@@ -30,6 +30,7 @@ import type {
 	ImageEvent,
 	ImageRequest,
 	ImageResponse,
+	ModelErrorEvent,
 	ModelEvent,
 	ModelRequest,
 	ModelResponse,
@@ -59,10 +60,12 @@ interface ClientGeneration {
 	agents: Map<AgentName, AgentClient>;
 	activeCalls: number;
 	isRetired: boolean;
+	isClosed: boolean;
 }
 
 export class CommonLlm {
 	private generation: ClientGeneration;
+	private readonly retiredGenerations = new Set<ClientGeneration>();
 
 	private constructor(
 		private readonly resolver: ConfigResolver,
@@ -106,7 +109,15 @@ export class CommonLlm {
 
 	async *stream(request: ModelRequest, options?: CallOptions): AsyncGenerator<ModelEvent> {
 		const generation = this.generation;
-		const client = this.findModel(generation, request.provider);
+		let client: ModelClient;
+
+		try {
+			client = this.findModel(generation, request.provider);
+		} catch (error) {
+			yield this.buildPreflightError(request, error);
+			return;
+		}
+
 		generation.activeCalls += 1;
 
 		try {
@@ -130,7 +141,15 @@ export class CommonLlm {
 
 	async *streamImage(request: ImageRequest, options?: CallOptions): AsyncGenerator<ImageEvent> {
 		const generation = this.generation;
-		const client = this.findImage(generation, request.provider);
+		let client: ImageClient;
+
+		try {
+			client = this.findImage(generation, request.provider);
+		} catch (error) {
+			yield this.buildPreflightError(request, error);
+			return;
+		}
+
 		generation.activeCalls += 1;
 
 		try {
@@ -230,8 +249,13 @@ export class CommonLlm {
 		}
 
 		const previous = this.generation;
+		if (previous.isClosed) {
+			throw createError("CONFIG_INVALID", "客户端已关闭");
+		}
+
 		this.generation = this.buildGeneration(config);
 		previous.isRetired = true;
+		this.retiredGenerations.add(previous);
 
 		if (previous.activeCalls === 0) {
 			await this.closeGeneration(previous);
@@ -240,7 +264,13 @@ export class CommonLlm {
 
 	async close(): Promise<void> {
 		this.generation.isRetired = true;
-		await this.closeGeneration(this.generation);
+		const closing = [this.closeGeneration(this.generation)];
+
+		for (const generation of this.retiredGenerations) {
+			closing.push(this.closeGeneration(generation));
+		}
+
+		await Promise.all(closing);
 	}
 
 	private buildGeneration(config: CommonLlmConfig): ClientGeneration {
@@ -280,9 +310,32 @@ export class CommonLlm {
 			}
 		}
 
+		const generation: ClientGeneration = {
+			config,
+			models,
+			images,
+			embeddings,
+			agents,
+			activeCalls: 0,
+			isRetired: false,
+			isClosed: false,
+		};
+
+		const acquireRun = (provider: AgentName): (() => void) => {
+			if (generation.isRetired) {
+				throw createError("CONFIG_INVALID", "客户端已关闭", {
+					provider,
+				});
+			}
+
+			generation.activeCalls += 1;
+			return () => this.finishCall(generation);
+		};
+
 		if (config.agents.claude_code.enabled) {
 			agents.set("claude_code", new ClaudeCodeAgentClient({
 				config: config.agents.claude_code,
+				acquireRun: () => acquireRun("claude_code"),
 				logger,
 				idGenerator,
 				environment: this.options.environment,
@@ -292,20 +345,27 @@ export class CommonLlm {
 		if (config.agents.codex.enabled) {
 			agents.set("codex", new CodexAgentClient({
 				config: config.agents.codex,
+				acquireRun: () => acquireRun("codex"),
 				logger,
 				idGenerator,
 				environment: this.options.environment,
 			}));
 		}
 
+		return generation;
+	}
+
+	private buildPreflightError(request: ModelRequest | ImageRequest, error: unknown): ModelErrorEvent {
+		if (!isCommonLlmError(error)) {
+			throw error;
+		}
+
 		return {
-			config,
-			models,
-			images,
-			embeddings,
-			agents,
-			activeCalls: 0,
-			isRetired: false,
+			type: "error",
+			provider: request.provider,
+			traceId: request.traceId ?? (this.options.idGenerator ?? UUID_ID_GENERATOR).createTraceId(),
+			sequence: 0,
+			error: error.info,
 		};
 	}
 
@@ -372,6 +432,12 @@ export class CommonLlm {
 	}
 
 	private async closeGeneration(generation: ClientGeneration): Promise<void> {
+		if (generation.isClosed) {
+			return;
+		}
+
+		generation.isClosed = true;
+		this.retiredGenerations.delete(generation);
 		const closing: Promise<void>[] = [];
 
 		for (const client of generation.models.values()) {

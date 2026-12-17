@@ -1,7 +1,7 @@
 /**
  * 基于 OpenAI SDK 实现图片生成，按配置 image_api 选择 Images API 或 Responses image_generation 工具
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-12-17
  */
 
 import { hasFeature } from "../../core/capabilities.js";
@@ -88,6 +88,7 @@ const IMAGES_API_MAX_N = 10;
 
 export class OpenAiImageClient implements ImageClient {
 	readonly provider: string;
+	private isClosed = false;
 	private readonly config: ProviderConfig;
 	private readonly logger: CommonLlmLogger;
 	private readonly idGenerator: IdGenerator;
@@ -175,13 +176,19 @@ export class OpenAiImageClient implements ImageClient {
 	}
 
 	async close(): Promise<void> {
-		return Promise.resolve();
+		this.isClosed = true;
 	}
 
 	/**
 	 * 校验请求并确定模型、额外参数与调用次数；Images API 原生支持 n，Responses 路径库内循环
 	 */
 	private prepareCall(request: ImageRequest, isStream: boolean): PreparedImageCall {
+		if (this.isClosed) {
+			throw createError("CONFIG_INVALID", "客户端已关闭", {
+				provider: this.provider,
+			});
+		}
+
 		validateImageRequest(request, this.provider);
 		const isResponsesPath = this.config.image_api === "responses";
 		const pathName = isResponsesPath ? "OpenAI Responses 图片路径" : "OpenAI Images API";

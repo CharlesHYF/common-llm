@@ -1,7 +1,7 @@
 /**
  * 定义 ModelClient 与 AgentClient 的公共接口
  * 创建日期：2026-11-16
- * 修改日期：2026-11-30
+ * 修改日期：2026-12-17
  */
 
 import type { AgentConfig, ProviderConfig } from "../config/types.js";
@@ -34,6 +34,7 @@ export interface ProviderClientOptions {
 }
 
 export interface AgentClientOptions {
+	acquireRun?: () => () => void;
 	config: AgentConfig;
 	logger: CommonLlmLogger;
 	idGenerator: IdGenerator;

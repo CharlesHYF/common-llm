@@ -1,7 +1,7 @@
 /**
  * 提供各模型 Provider 共用的请求校验、响应组装与流式事件编排
  * 创建日期：2026-11-16
- * 修改日期：2026-11-30
+ * 修改日期：2026-12-17
  */
 
 import { createError, isCommonLlmError } from "./errors.js";
@@ -97,8 +97,28 @@ export function validateModelRequest(request: ModelRequest, provider: string): v
 		});
 	}
 
+	const pending = new Set<string>();
 	for (const message of request.messages) {
 		validateMessage(message, provider);
+		for (const part of message.content) {
+			if (part.type === "tool_result") {
+				pending.delete(part.toolCallId);
+				continue;
+			}
+
+			if (part.type !== "tool_call") {
+				continue;
+			}
+
+			// 未收到结果的工具调用标识重复时无法关联结果
+			if (typeof part.id !== "string" || isBlankToolField(part.id) || typeof part.name !== "string" || isBlankToolField(part.name) || pending.has(part.id)) {
+				throw createError("CONFIG_INVALID", "工具调用标识或名称为空，或标识重复", {
+					provider,
+				});
+			}
+
+			pending.add(part.id);
+		}
 	}
 
 	if (request.tools) {
@@ -699,6 +719,7 @@ export async function* runModelStream(run: ModelStreamRun): AsyncGenerator<Model
 		if (!hasTerminal) {
 			const error = createError("PROVIDER_ERROR", "厂商流在完成事件之前结束", {
 				provider: run.provider,
+				retriable: true,
 			});
 			const errorEvent = sequencer.error(error.info);
 			hasTerminal = true;
@@ -857,4 +878,11 @@ function logModelCall(run: ModelStreamRun, startedAt: number, event: ModelComple
 		traceId: run.traceId,
 		category: event.error.category,
 	});
+}
+
+/**
+ * 判断工具调用字段是否为空，统一按 Unicode 空白字符和字节顺序标记判断
+ */
+export function isBlankToolField(value: string): boolean {
+	return /^[\p{White_Space}\uFEFF]*$/u.test(value);
 }

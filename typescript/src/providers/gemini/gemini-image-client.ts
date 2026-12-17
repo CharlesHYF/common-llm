@@ -1,7 +1,7 @@
 /**
  * 基于 Google GenAI SDK 的 generateContent 原生出图实现图片生成
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-12-17
  */
 
 import { hasFeature } from "../../core/capabilities.js";
@@ -55,6 +55,7 @@ const GEMINI_IMAGE_FEATURES: readonly ProviderFeature[] = [
 
 export class GeminiImageClient implements ImageClient {
 	readonly provider: string;
+	private isClosed = false;
 	private readonly config: ProviderConfig;
 	private readonly logger: CommonLlmLogger;
 	private readonly idGenerator: IdGenerator;
@@ -148,13 +149,19 @@ export class GeminiImageClient implements ImageClient {
 	}
 
 	async close(): Promise<void> {
-		return Promise.resolve();
+		this.isClosed = true;
 	}
 
 	/**
 	 * Gemini 不支持蒙版、部分图片与 OpenAI 专属参数，n 大于 1 时库内循环
 	 */
 	private prepareCall(request: ImageRequest, isStream: boolean): PreparedImageCall {
+		if (this.isClosed) {
+			throw createError("CONFIG_INVALID", "客户端已关闭", {
+				provider: this.provider,
+			});
+		}
+
 		validateImageRequest(request, this.provider);
 		assertUnsupportedImageFields(request, [
 			"mask",

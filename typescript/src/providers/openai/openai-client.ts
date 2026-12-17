@@ -1,11 +1,12 @@
 /**
  * 基于官方 OpenAI SDK 实现 Responses 与 Chat Completions 两种协议的 ModelClient
  * 创建日期：2026-11-16
- * 修改日期：2026-11-30
+ * 修改日期：2026-12-17
  */
 
 import OpenAI from "openai";
 
+import { createError } from "../../core/errors.js";
 import { hasFeature } from "../../core/capabilities.js";
 import {
 	assertRequestFeatures,
@@ -82,6 +83,7 @@ const CHAT_FEATURES: readonly ProviderFeature[] = [
 
 export class OpenAiModelClient implements ModelClient {
 	readonly provider: string;
+	private isClosed = false;
 	private readonly client: OpenAI;
 	private readonly config: ProviderConfig;
 	private readonly logger: CommonLlmLogger;
@@ -168,7 +170,7 @@ export class OpenAiModelClient implements ModelClient {
 	}
 
 	async close(): Promise<void> {
-		return Promise.resolve();
+		this.isClosed = true;
 	}
 
 	private async *produceStream(request: ModelRequest, traceId: string, sequencer: ModelEventSequencer, signal: AbortSignal): AsyncGenerator<ModelEvent> {
@@ -203,6 +205,12 @@ export class OpenAiModelClient implements ModelClient {
 		model: string;
 		extraBody: JsonRecord;
 	} {
+		if (this.isClosed) {
+			throw createError("CONFIG_INVALID", "客户端已关闭", {
+				provider: this.provider,
+			});
+		}
+
 		validateModelRequest(request, this.provider);
 		assertRequestFeatures(request, this.features, this.provider);
 		const mappedKeys = this.selectMappedKeys(request);

@@ -1,9 +1,10 @@
 /**
  * 基于 Google GenAI SDK 的 embedContent 实现文本向量化
  * 创建日期：2026-11-30
- * 修改日期：2026-11-30
+ * 修改日期：2026-12-17
  */
 
+import { createError } from "../../core/errors.js";
 import { hasFeature } from "../../core/capabilities.js";
 import {
 	buildEmbeddingMismatchError,
@@ -46,6 +47,7 @@ const GEMINI_EMBEDDING_MAPPED_KEYS: ReadonlySet<string> = new Set([
 
 export class GeminiEmbeddingClient implements EmbeddingClient {
 	readonly provider: string;
+	private isClosed = false;
 	private readonly config: ProviderConfig;
 	private readonly logger: CommonLlmLogger;
 	private readonly idGenerator: IdGenerator;
@@ -101,13 +103,19 @@ export class GeminiEmbeddingClient implements EmbeddingClient {
 	}
 
 	async close(): Promise<void> {
-		return Promise.resolve();
+		this.isClosed = true;
 	}
 
 	/**
 	 * 每条 input 构造一个只含 text 片段的 Content，不传字符串列表，避免 SDK 对 gemini-embedding-2 合并相邻文本
 	 */
 	private buildParameters(request: EmbeddingRequest, signal: AbortSignal): EmbedContentParameters {
+		if (this.isClosed) {
+			throw createError("CONFIG_INVALID", "客户端已关闭", {
+				provider: this.provider,
+			});
+		}
+
 		validateEmbeddingRequest(request, this.provider);
 		const model = resolveEmbeddingModel(request, this.config.default_embedding_model, this.provider);
 		const extraBody = mergeProviderOptions({}, request.providerOptions, GEMINI_EMBEDDING_MAPPED_KEYS, this.provider);

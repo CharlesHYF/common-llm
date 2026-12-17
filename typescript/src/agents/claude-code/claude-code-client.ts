@@ -1,7 +1,7 @@
 /**
  * 基于官方 Claude Agent SDK 的 query() 实现 Claude Code AgentClient
  * 创建日期：2026-11-16
- * 修改日期：2026-11-30
+ * 修改日期：2026-12-17
  */
 
 import {
@@ -136,11 +136,14 @@ export class ClaudeCodeAgentClient implements AgentClient {
 	private readonly logger: CommonLlmLogger;
 	private readonly idGenerator: IdGenerator;
 	private readonly environment: NodeJS.ProcessEnv;
+	private readonly acquireRun: AgentClientOptions["acquireRun"];
+	private isClosed = false;
 	private readonly limiter: ConcurrencyLimiter;
 	private readonly runs: Map<string, ClaudeRunState> = new Map();
 	private runtimePromise: Promise<ClaudeCodeRuntime> | null = null;
 
 	constructor(options: AgentClientOptions) {
+		this.acquireRun = options.acquireRun;
 		this.config = options.config;
 		this.logger = options.logger;
 		this.idGenerator = options.idGenerator;
@@ -197,6 +200,7 @@ export class ClaudeCodeAgentClient implements AgentClient {
 	}
 
 	async close(): Promise<void> {
+		this.isClosed = true;
 		const cancellations: Promise<void>[] = [];
 
 		for (const state of this.runs.values()) {
@@ -245,11 +249,20 @@ export class ClaudeCodeAgentClient implements AgentClient {
 	 */
 	private async *executeRun(request: AgentRequest, options: AgentRunOptions, state: ClaudeRunState): AsyncGenerator<AgentEvent> {
 		let prepared: PreparedRun;
+		let releaseRun: (() => void) | undefined;
 
 		try {
+			releaseRun = this.acquireRun?.();
 			prepared = await this.prepareRun(request, options, state);
+			if (this.isClosed) {
+				throw createError("CONFIG_INVALID", "客户端已关闭", {
+					provider: AGENT_NAME,
+				});
+			}
+
 			this.limiter.acquire();
 		} catch (error) {
+			releaseRun?.();
 			yield state.factory.failed(this.toErrorInfo(error));
 			return;
 		}
@@ -260,7 +273,7 @@ export class ClaudeCodeAgentClient implements AgentClient {
 			state.isTimedOut = true;
 			this.abortRun(state);
 		}, prepared.timeoutSeconds * 1000);
-		const pumpPromise = this.pumpMessages(request, prepared, state);
+		const pumpPromise = this.pumpMessages(request, prepared, state).finally(releaseRun);
 
 		try {
 			for await (const event of state.channel.drain()) {

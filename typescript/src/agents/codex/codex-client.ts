@@ -1,7 +1,7 @@
 /**
  * 基于官方 Codex TypeScript SDK 实现 Codex AgentClient，SDK 无审批回调因此固定 approvalPolicy=never
  * 创建日期：2026-11-16
- * 修改日期：2026-11-30
+ * 修改日期：2026-12-17
  */
 
 import {
@@ -163,11 +163,14 @@ export class CodexAgentClient implements AgentClient {
 	private readonly logger: CommonLlmLogger;
 	private readonly idGenerator: IdGenerator;
 	private readonly environment: NodeJS.ProcessEnv;
+	private readonly acquireRun: AgentClientOptions["acquireRun"];
+	private isClosed = false;
 	private readonly limiter: ConcurrencyLimiter;
 	private readonly runs: Map<string, CodexRunState> = new Map();
 	private runtimePromise: Promise<CodexRuntime> | null = null;
 
 	constructor(options: AgentClientOptions) {
+		this.acquireRun = options.acquireRun;
 		this.config = options.config;
 		this.logger = options.logger;
 		this.idGenerator = options.idGenerator;
@@ -222,6 +225,7 @@ export class CodexAgentClient implements AgentClient {
 	}
 
 	async close(): Promise<void> {
+		this.isClosed = true;
 		for (const state of this.runs.values()) {
 			this.cancelRun(state);
 		}
@@ -274,11 +278,20 @@ export class CodexAgentClient implements AgentClient {
 
 	private async *executeRun(request: AgentRequest, options: AgentRunOptions, state: CodexRunState): AsyncGenerator<AgentEvent> {
 		let prepared: PreparedRun;
+		let releaseRun: (() => void) | undefined;
 
 		try {
+			releaseRun = this.acquireRun?.();
 			prepared = await this.prepareRun(request, options);
+			if (this.isClosed) {
+				throw createError("CONFIG_INVALID", "客户端已关闭", {
+					provider: AGENT_NAME,
+				});
+			}
+
 			this.limiter.acquire();
 		} catch (error) {
+			releaseRun?.();
 			yield state.factory.failed(this.toErrorInfo(error));
 			return;
 		}
@@ -289,7 +302,7 @@ export class CodexAgentClient implements AgentClient {
 			state.isTimedOut = true;
 			state.abortController.abort();
 		}, prepared.timeoutSeconds * 1000);
-		const pumpPromise = this.pumpEvents(request, prepared, state);
+		const pumpPromise = this.pumpEvents(request, prepared, state).finally(releaseRun);
 
 		try {
 			for await (const event of state.channel.drain()) {
