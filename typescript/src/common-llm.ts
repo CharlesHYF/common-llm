@@ -8,6 +8,7 @@ import { listClaudeModels } from "./agents/claude-code/claude-code-catalog.js";
 import { ClaudeCodeAgentClient } from "./agents/claude-code/claude-code-client.js";
 import { CodexAgentClient } from "./agents/codex/codex-client.js";
 import { ConfigResolver } from "./config/resolver.js";
+import { listApiModels, listCodexModels, resolveEfforts } from "./core/discovery.js";
 import { createError, isCommonLlmError } from "./core/errors.js";
 import { createLeveledLogger, SILENT_LOGGER } from "./observability/logger.js";
 import { UUID_ID_GENERATOR } from "./observability/ids.js";
@@ -207,18 +208,63 @@ export class CommonLlm {
 			throw createError("CONFIG_INVALID", "客户端已关闭或目录作用域无效", { provider });
 		}
 
-		if (sourceType !== "cli" || provider !== "claude_code") {
-			throw createError("SDK_UNSUPPORTED_FEATURE", "当前来源不支持模型目录查询", { provider });
-		}
-
-		this.agent(provider);
 		generation.activeCalls += 1;
 
 		try {
-			return await listClaudeModels(generation.config.agents.claude_code, this.options.environment ?? process.env, scope);
+			let result: ModelCatalog;
+
+			if (sourceType === "api") {
+				this.model(provider);
+				result = await listApiModels(provider, generation.config.providers[provider], scope);
+			} else if (sourceType === "cli" && (provider === "claude_code" || provider === "codex")) {
+				this.agent(provider);
+				const query = provider === "codex" ? listCodexModels : listClaudeModels;
+				result = await query(generation.config.agents[provider], this.options.environment ?? process.env, scope);
+			} else {
+				throw createError("SDK_UNSUPPORTED_FEATURE", "当前来源不支持模型目录查询", { provider });
+			}
+
+			if (this.generation !== generation || generation.isRetired) {
+				throw createError("CONFIG_INVALID", "模型查询期间配置已失效", { provider });
+			}
+
+			return resolveEfforts(result);
 		} finally {
 			this.finishCall(generation);
 		}
+	}
+
+	async listModelsAll(scope: ModelCatalog["scope"] = "isolated"): Promise<ModelCatalog[]> {
+		const generation = this.generation;
+		const results: ModelCatalog[] = [];
+
+		for (const [sourceType, clients] of [["api", generation.models], ["cli", generation.agents]] as const) {
+			for (const provider of clients.keys()) {
+				try {
+					results.push(await this.listModels(sourceType, provider, scope));
+				} catch (error) {
+					results.push({
+						provider,
+						scope,
+						sourceType,
+						source: "unavailable",
+						status: "unavailable",
+						models: [],
+						currentModel: null,
+						currentEffort: null,
+						ultracode: null,
+						nextCursor: null,
+						warnings: [isCommonLlmError(error) ? error.info.category : "PROVIDER_ERROR"],
+					});
+				}
+			}
+		}
+
+		if (generation !== this.generation || generation.isRetired) {
+			throw createError("CONFIG_INVALID", "模型查询期间配置已失效");
+		}
+
+		return results;
 	}
 
 	listProviders(): ProviderCapability[] {

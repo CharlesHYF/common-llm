@@ -1,0 +1,433 @@
+/**
+ * 读取 API 与 Codex 模型分页并保留每个型号的能力声明
+ * 创建日期：2026-12-31
+ * 修改日期：2026-12-31
+ */
+
+import { spawn } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+
+import { classifyHttpStatus, createError, isCommonLlmError } from "./errors.js";
+import { isRecord, readString } from "./json.js";
+import { resolveExecutable } from "./process.js";
+
+import type { AgentConfig, ProviderConfig } from "../config/types.js";
+import type { ModelCatalog, ModelInfo } from "./catalog.js";
+import type { JsonRecord } from "./json.js";
+
+const ENDPOINTS = {
+	openai: "https://api.openai.com/v1",
+	anthropic: "https://api.anthropic.com/v1",
+	gemini: "https://generativelanguage.googleapis.com/v1beta",
+};
+const MAX_BYTES = 4 * 1024 * 1024;
+const MAX_PAGES = 64;
+
+function text(row: unknown, key: string): string | null {
+	return readString(row, key)?.trim() || null;
+}
+
+function limit(value: unknown): number | null {
+	return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+
+export function readModel(row: JsonRecord, kind: string): ModelInfo | null {
+	let id = text(row, "id");
+	const methods: string[] = [];
+
+	if (kind === "gemini") {
+		id = text(row, "name")?.replace(/^models\//, "") ?? null;
+
+		if (Array.isArray(row.supportedGenerationMethods)) {
+			for (const method of row.supportedGenerationMethods) {
+				if (typeof method === "string") {
+					methods.push(method);
+				}
+			}
+		}
+	}
+
+	if (kind === "codex") {
+		id = text(row, "model") ?? id;
+	}
+
+	if (!id) {
+		return null;
+	}
+
+	const serviceTiers: string[] = [];
+	let supportsFastMode: boolean | null = null;
+
+	if (Array.isArray(row.serviceTiers)) {
+		for (const tier of row.serviceTiers) {
+			const value = typeof tier === "string" ? tier : text(tier, "id");
+
+			if (value && !serviceTiers.includes(value)) {
+				serviceTiers.push(value);
+			}
+		}
+
+		supportsFastMode = serviceTiers.includes("fast") || serviceTiers.includes("priority");
+	}
+
+	const effortDescriptions: Record<string, string> = Object.create(null);
+	let declaredEfforts: string[] | null = null;
+
+	if (Array.isArray(row.supportedReasoningEfforts)) {
+		declaredEfforts = [];
+
+		for (const level of row.supportedReasoningEfforts) {
+			const value = typeof level === "string" ? level.trim() : text(level, "reasoningEffort");
+
+			if (!value) {
+				declaredEfforts = null;
+				break;
+			}
+
+			if (!declaredEfforts.includes(value)) {
+				declaredEfforts.push(value);
+			}
+
+			const description = text(level, "description");
+
+			if (description) {
+				effortDescriptions[value] = description;
+			}
+		}
+	}
+
+	return {
+		id,
+		displayName: text(row, "displayName") ?? text(row, "display_name") ?? id,
+		description: text(row, "description"),
+		aliases: [],
+		isDefault: row.isDefault === true,
+		declaredEfforts,
+		supportsFastMode,
+		supportsAutoMode: null,
+		defaultEffort: text(row, "defaultReasoningEffort"),
+		effortDescriptions,
+		methods,
+		serviceTiers,
+		maxInputTokens: limit(row.inputTokenLimit) ?? limit(row.max_input_tokens),
+		maxOutputTokens: limit(row.outputTokenLimit) ?? limit(row.max_tokens),
+	};
+}
+
+export function resolveEfforts(catalog: ModelCatalog): ModelCatalog {
+	const allowed = new Set(["low", "medium", "high", "xhigh", "max"]);
+
+	if (catalog.sourceType === "api") {
+		allowed.delete("xhigh");
+		allowed.delete("max");
+		allowed.add("minimal");
+		allowed.add("none");
+	} else if (catalog.provider === "codex") {
+		for (const value of ["minimal", "none", "ultra", "persistent"]) {
+			allowed.add(value);
+		}
+	}
+
+	catalog.warnings ??= [];
+	catalog.nextCursor ??= null;
+
+	for (const model of catalog.models) {
+		model.defaultEffort ??= null;
+		model.methods ??= [];
+		model.serviceTiers ??= [];
+		model.effortDescriptions ??= {};
+		model.maxInputTokens ??= null;
+		model.maxOutputTokens ??= null;
+		model.selectableEfforts = null;
+
+		if (model.declaredEfforts !== null) {
+			model.selectableEfforts = [];
+
+			for (const value of model.declaredEfforts) {
+				if (allowed.has(value)) {
+					model.selectableEfforts.push(value);
+				}
+			}
+		}
+	}
+
+	return catalog;
+}
+
+type ReadPage = (cursor: string | null) => Promise<JsonRecord>;
+
+async function readPages(provider: string, kind: string, scope: ModelCatalog["scope"], currentModel: string | null, read: ReadPage): Promise<ModelCatalog> {
+	const seen = new Set<string>();
+	const models = new Map<string, ModelInfo>();
+	const warnings = new Set<string>();
+	let cursor: string | null = null;
+	const isCodex = kind === "codex";
+
+	while (true) {
+		let page: JsonRecord;
+		let rows: unknown;
+
+		try {
+			page = await read(cursor);
+			rows = kind === "gemini" ? page.models : page.data;
+
+			if (!Array.isArray(rows)) {
+				throw createError(isCodex ? "CLI_PROTOCOL_ERROR" : "PROVIDER_ERROR", "无效的模型目录响应", { provider });
+			}
+		} catch (error) {
+			if (!cursor) {
+				if (isCommonLlmError(error)) {
+					throw error;
+				}
+
+				throw createError("PROVIDER_ERROR", "模型目录请求失败", { provider });
+			}
+
+			warnings.add("page_failed");
+			break;
+		}
+
+		for (const row of rows) {
+			if (isRecord(row) && row.hidden === true) {
+				continue;
+			}
+
+			const model = isRecord(row) ? readModel(row, kind) : null;
+
+			if (!model) {
+				warnings.add("invalid_model");
+				continue;
+			}
+
+			const methods = model.methods;
+
+			if (methods?.length && !methods.includes("generateContent") && !methods.includes("streamGenerateContent")) {
+				continue;
+			}
+
+			if (!models.has(model.id)) {
+				models.set(model.id, model);
+			}
+		}
+
+		const field = kind === "gemini" ? "nextPageToken" : "nextCursor";
+		const token = kind === "gemini" || isCodex;
+		const more = token ? Boolean(page[field]) : page.has_more === true;
+		cursor = null;
+
+		if (!more) {
+			break;
+		}
+
+		const next = text(page, token ? field : "last_id");
+
+		if (!next) {
+			warnings.add("missing_cursor");
+		} else if (seen.has(next)) {
+			warnings.add("repeated_cursor");
+		} else if (seen.size >= MAX_PAGES - 1) {
+			warnings.add("page_limit");
+		} else {
+			seen.add(next);
+			cursor = next;
+			continue;
+		}
+
+		break;
+	}
+
+	return {
+		provider,
+		sourceType: isCodex ? "cli" : "api",
+		source: isCodex ? "model/list" : "models",
+		scope,
+		status: warnings.size ? "partial" : "complete",
+		models: [...models.values()],
+		currentModel,
+		currentEffort: null,
+		ultracode: null,
+		nextCursor: cursor,
+		warnings: [...warnings],
+	};
+}
+
+export async function listApiModels(provider: string, config: ProviderConfig, scope: ModelCatalog["scope"]): Promise<ModelCatalog> {
+	const kind = config.type;
+	let base = (config.base_url || ENDPOINTS[kind]).replace(/\/+$/, "");
+	const key = config.api_key ?? "";
+	const headers = new Headers();
+	let param = "after";
+
+	if (kind !== "openai" && !/\/v1(beta)?$/.test(base)) {
+		base += kind === "gemini" ? "/v1beta" : "/v1";
+	}
+
+	if (kind === "anthropic") {
+		headers.set("x-api-key", key);
+		headers.set("anthropic-version", "2023-06-01");
+		param = "after_id";
+	} else if (kind === "gemini") {
+		headers.set("x-goog-api-key", key);
+		param = "pageToken";
+	} else {
+		headers.set("Authorization", "Bearer " + key);
+	}
+
+	const signal = AbortSignal.timeout(Math.max(1, Math.round(config.timeout_seconds * 1000)));
+
+	return readPages(provider, kind, scope, config.default_model ?? null, async (cursor) => {
+		const url = new URL(base + "/models");
+
+		if (cursor) {
+			url.searchParams.set(param, cursor);
+		}
+
+		const response = await fetch(url, {
+			headers,
+			signal,
+			redirect: "manual",
+		});
+
+		if (response.status !== 200 || !response.body) {
+			await response.body?.cancel();
+			const classification = classifyHttpStatus(response.status, false, false);
+			throw createError(classification.category, "模型目录请求失败", {
+				provider,
+				statusCode: response.status,
+				retriable: classification.retriable,
+			});
+		}
+
+		const chunks: Uint8Array[] = [];
+		let total = 0;
+
+		for await (const chunk of response.body) {
+			total += chunk.length;
+
+			if (total > MAX_BYTES) {
+				throw createError("PROVIDER_ERROR", "模型目录超过上限", { provider });
+			}
+
+			chunks.push(chunk);
+		}
+
+		return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+	});
+}
+
+type Rpc = (method: string, params: JsonRecord) => Promise<JsonRecord>;
+
+export async function withCodexProbe<T>(config: AgentConfig, environment: NodeJS.ProcessEnv, scope: string, query: (call: Rpc) => Promise<T>): Promise<T> {
+	const provider = "codex";
+	const executable = await resolveExecutable(config.executable_path, environment.PATH, provider);
+	const directory = await mkdtemp(join(tmpdir(), "common-llm-"));
+	const env: NodeJS.ProcessEnv = {
+		PATH: environment.PATH,
+		HOME: directory,
+		CODEX_HOME: directory,
+	};
+
+	if (scope === "current_account") {
+		env.HOME = environment.HOME;
+		env.USER = environment.USER;
+		env.CODEX_HOME = config.home_directory || environment.CODEX_HOME;
+	}
+
+	const child = spawn(executable, ["app-server", "--listen", "stdio://"], {
+		cwd: directory,
+		env,
+		windowsHide: true,
+		detached: process.platform !== "win32",
+		stdio: ["pipe", "pipe", "ignore"],
+	});
+	const stop = () => {
+		try {
+			if (child.pid && process.platform !== "win32") {
+				process.kill(-child.pid, "SIGKILL");
+			} else {
+				child.kill("SIGKILL");
+			}
+		} catch {
+			// 进程可能已经退出
+		}
+	};
+	const exit = new Promise<void>((resolve) => child.once("close", () => resolve()));
+	let isTimeout = false;
+	const timer = setTimeout(() => {
+		isTimeout = true;
+		stop();
+	}, Math.min(15, config.timeout_seconds) * 1000);
+	const lines = createInterface({ input: child.stdout });
+	const iterator = lines[Symbol.asyncIterator]();
+	let id = 0;
+	let total = 0;
+	child.on("error", () => lines.close());
+	child.stdin.on("error", stop);
+	child.stdout.on("data", (chunk: Buffer) => {
+		total += chunk.length;
+
+		if (total > config.max_output_bytes) {
+			stop();
+		}
+	});
+	const call: Rpc = async (method, params) => {
+		id += 1;
+		child.stdin.write(JSON.stringify({ method, id, params }) + "\n");
+
+		while (true) {
+			const line = await iterator.next();
+
+			if (line.done || Buffer.byteLength(line.value) > config.max_line_bytes || total > config.max_output_bytes) {
+				throw createError(isTimeout ? "TIMEOUT" : "CLI_PROTOCOL_ERROR", "Codex 控制请求失败", { provider });
+			}
+
+			const reply: unknown = JSON.parse(line.value);
+
+			if (!isRecord(reply) || reply.id !== id || reply.method) {
+				continue;
+			}
+
+			if (reply.error || !isRecord(reply.result)) {
+				throw createError("CLI_PROTOCOL_ERROR", "Codex 控制请求失败", { provider });
+			}
+
+			return reply.result;
+		}
+	};
+
+	try {
+		await call("initialize", {
+			clientInfo: { name: "common_llm", version: "1.0.0" },
+			capabilities: { experimentalApi: true },
+		});
+		child.stdin.write('{"method":"initialized"}\n');
+		return await query(call);
+	} catch (error) {
+		if (isCommonLlmError(error)) {
+			throw error;
+		}
+
+		throw createError("CLI_PROTOCOL_ERROR", "Codex 控制请求失败", { provider });
+	} finally {
+		clearTimeout(timer);
+		lines.close();
+		stop();
+		await exit;
+		await rm(directory, { recursive: true, force: true });
+	}
+}
+
+export function listCodexModels(config: AgentConfig, environment: NodeJS.ProcessEnv, scope: ModelCatalog["scope"]): Promise<ModelCatalog> {
+	return withCodexProbe(config, environment, scope, (call) => readPages("codex", "codex", scope, null, (cursor) => {
+		const params: JsonRecord = { includeHidden: false };
+
+		if (cursor) {
+			params.cursor = cursor;
+		}
+
+		return call("model/list", params);
+	}));
+}

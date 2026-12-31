@@ -13,6 +13,13 @@ export interface ModelInfo {
 	declaredEfforts: string[] | null;
 	supportsFastMode: boolean | null;
 	supportsAutoMode: boolean | null;
+	defaultEffort?: string | null;
+	selectableEfforts?: string[] | null;
+	effortDescriptions?: Record<string, string>;
+	methods?: string[];
+	serviceTiers?: string[];
+	maxInputTokens?: number | null;
+	maxOutputTokens?: number | null;
 }
 
 export interface ModelCatalog {
@@ -20,7 +27,9 @@ export interface ModelCatalog {
 	sourceType: string;
 	source: string;
 	scope: "isolated" | "current_account";
-	status: "complete" | "partial";
+	status: "complete" | "partial" | "unavailable";
+	nextCursor?: string | null;
+	warnings?: string[];
 	models: ModelInfo[];
 	currentModel: string | null;
 	currentEffort: string | null;

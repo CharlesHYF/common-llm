@@ -9,6 +9,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { readModel } from "../../core/discovery.js";
 import { createError } from "../../core/errors.js";
 import { isRecord, readString } from "../../core/json.js";
 import { resolveExecutable } from "../../core/process.js";
@@ -99,6 +100,10 @@ function readReplies(output: string, limit: number): Map<string, JsonRecord> {
 		const reply = event.response;
 		const id = readString(reply, "request_id");
 
+		if (id === "list_models" && reply.subtype === "error" && /unknown|unsupported|not supported/i.test(String(reply.error))) {
+			replies.set("legacy", {});
+		}
+
 		if (id && REQUESTS.includes(id) && reply.subtype === "success" && isRecord(reply.response)) {
 			replies.set(id, reply.response);
 		}
@@ -185,7 +190,7 @@ function parseCatalog(replies: Map<string, JsonRecord>, scope: ModelCatalog["sco
 	};
 }
 
-function queryCatalog(executable: string, config: AgentConfig, env: NodeJS.ProcessEnv, directory: string): Promise<string> {
+function queryCatalog(executable: string, config: AgentConfig, env: NodeJS.ProcessEnv, directory: string, help = false): Promise<string> {
 	let input = "";
 
 	for (const name of REQUESTS) {
@@ -199,7 +204,7 @@ function queryCatalog(executable: string, config: AgentConfig, env: NodeJS.Proce
 	}
 
 	return new Promise((resolve, reject) => {
-		const child = execFile(executable, ARGS, {
+		const child = execFile(executable, help ? ["-p", "--help"] : ARGS, {
 			cwd: directory,
 			env,
 			timeout: Math.max(1, Math.round(Math.min(15, config.timeout_seconds) * 1000)),
@@ -224,7 +229,7 @@ function queryCatalog(executable: string, config: AgentConfig, env: NodeJS.Proce
 		child.stdin?.on("error", () => {
 			reject(createError("CLI_PROCESS_FAILED", "无法发送 Claude Code 目录请求", { provider: PROVIDER }));
 		});
-		child.stdin?.end(input);
+		child.stdin?.end(help ? "" : input);
 	});
 }
 
@@ -247,7 +252,61 @@ export async function listClaudeModels(config: AgentConfig, environment: NodeJS.
 		}
 
 		const output = await queryCatalog(executable, config, env, directory);
-		return parseCatalog(readReplies(output, config.max_line_bytes), scope);
+		const replies = readReplies(output, config.max_line_bytes);
+
+		if (replies.has("legacy") && !replies.has("list_models")) {
+			const configured = text(replies.get("get_settings")?.applied, "model");
+			const model = readModel({ id: configured }, PROVIDER);
+
+			if (model && configured !== "default") {
+				return {
+					provider: PROVIDER,
+					sourceType: "cli",
+					source: "get_settings",
+					scope,
+					status: "partial",
+					models: [model],
+					warnings: ["configured_only"],
+					currentModel: model.id,
+					currentEffort: null,
+					ultracode: null,
+				};
+			}
+
+			const help = await queryCatalog(executable, config, env, directory, true);
+			const models = new Map<string, ModelInfo>();
+
+			for (const line of help.split("\n")) {
+				if (!/^\s*--model\s/.test(line)) {
+					continue;
+				}
+
+				for (const match of line.matchAll(/['"]([a-zA-Z0-9_.:-]+)['"]/g)) {
+					const model = readModel({ id: match[1] }, PROVIDER);
+
+					if (model) {
+						models.set(model.id, model);
+					}
+				}
+			}
+
+			if (models.size > 0) {
+				return {
+					provider: PROVIDER,
+					sourceType: "cli",
+					source: "help",
+					status: "partial",
+					scope,
+					models: [...models.values()],
+					warnings: ["examples_only"],
+					currentEffort: null,
+					currentModel: null,
+					ultracode: null,
+				};
+			}
+		}
+
+		return parseCatalog(replies, scope);
 	} finally {
 		await rm(directory, {
 			recursive: true,
