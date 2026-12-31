@@ -12,6 +12,7 @@ import { isRecord, readNumber, readRecord, readString } from "./json.js";
 type State = "blocked" | "warning" | "available" | "unknown";
 
 export interface QuotaWindow {
+	limitId: string | null;
 	name: string;
 	minutes: number;
 	scope: string;
@@ -26,6 +27,7 @@ export interface Availability {
 }
 
 export interface QuotaSnapshot {
+	unlimited: boolean | null;
 	provider: string;
 	sourceType: string;
 	status: "unknown" | "known" | "unavailable";
@@ -45,6 +47,7 @@ export function emptyQuota(provider: string, sourceType: string, error: string |
 		status: error ? "unavailable" : "unknown",
 		observedAt: Math.floor(Date.now() / 1000),
 		windows: [],
+		unlimited: null,
 		balance: null,
 		balanceUnit: null,
 		overageStatus: null,
@@ -60,7 +63,11 @@ export function getAvailability(snapshot: QuotaSnapshot, model = ""): Availabili
 	};
 
 	for (const window of snapshot.windows) {
-		if (window.scope !== "account" && !model.toLowerCase().split(/[.-]/).includes(window.scope)) {
+		if (window.scope.startsWith("model:")) {
+			if (window.scope.slice(6) !== model) {
+				continue;
+			}
+		} else if (window.scope !== "account" && !model.toLowerCase().split(/[.-]/).includes(window.scope)) {
 			continue;
 		}
 
@@ -110,7 +117,7 @@ function readClaude(snapshot: QuotaSnapshot, payload: Record<string, unknown>): 
 	const name = readString(info, "rateLimitType");
 
 	if (name) {
-		rows[name] = info;
+		rows[name] = { ...readRecord(rows, name), ...info };
 	}
 
 	const states = new Map<string, State>([
@@ -134,6 +141,7 @@ function readClaude(snapshot: QuotaSnapshot, payload: Record<string, unknown>): 
 		const usage = readNumber(row, "utilization");
 		const index = snapshot.windows.findIndex((window) => window.name === key);
 		snapshot.windows[index === -1 ? snapshot.windows.length : index] = {
+			limitId: null,
 			name: key,
 			minutes: key === "five_hour" ? 300 : 10080,
 			scope: key.startsWith("seven_day_") ? key.slice(10) : "account",
@@ -145,12 +153,26 @@ function readClaude(snapshot: QuotaSnapshot, payload: Record<string, unknown>): 
 }
 
 function readCodex(snapshot: QuotaSnapshot, limits: Record<string, unknown>): void {
-	snapshot.windows = [];
-	const balance = readString(readRecord(limits, "credits"), "balance");
+	const limitId = readString(limits, "limitId") || "codex";
+	const slug = readString(limits, "normalModelSlug");
+	let scope = limitId === "codex" ? "account" : "model:" + limitId;
+	if (slug) {
+		scope = "model:" + slug;
+	}
 
-	if (balance !== null) {
-		snapshot.balance = balance;
-		snapshot.balanceUnit = "credits";
+	const remaining: QuotaWindow[] = [];
+	for (const window of snapshot.windows) {
+		if (window.limitId !== limitId) {
+			remaining.push(window);
+		}
+	}
+
+	snapshot.windows = remaining;
+	if (Object.hasOwn(limits, "credits")) {
+		const credits = readRecord(limits, "credits");
+		snapshot.unlimited = typeof credits?.unlimited === "boolean" ? credits.unlimited : null;
+		snapshot.balance = snapshot.unlimited ? null : readString(credits, "balance");
+		snapshot.balanceUnit = snapshot.balance === null ? null : "credits";
 	}
 
 	for (const key of ["primary", "secondary"]) {
@@ -169,7 +191,8 @@ function readCodex(snapshot: QuotaSnapshot, limits: Record<string, unknown>): vo
 		snapshot.windows.push({
 			name: names[minutes] ?? key,
 			minutes,
-			scope: "account",
+			scope,
+			limitId,
 			status: usedPercent >= 100 ? "blocked" : "available",
 			usedPercent,
 			resetAt: readReset(row),
@@ -206,7 +229,8 @@ export class QuotaWatch {
 			readCodex(candidate, values.rateLimits);
 		}
 
-		if (candidate.windows.length || candidate.balance !== null || candidate.overageStatus !== null) {
+		candidate.status = "unknown";
+		if (candidate.unlimited !== null || candidate.windows.length || candidate.balance !== null || candidate.overageStatus !== null) {
 			candidate.status = "known";
 		}
 
@@ -216,9 +240,9 @@ export class QuotaWatch {
 		if (!isDeepStrictEqual(candidate, this.current)) {
 			events.push("quota_updated");
 
-			if (current.status === "warning") {
+			if (current.status === "warning" && this.availability.status !== current.status) {
 				events.push("quota_warning");
-			} else if (current.status === "blocked") {
+			} else if (current.status === "blocked" && this.availability.status !== current.status) {
 				events.push("quota_exhausted");
 			}
 
