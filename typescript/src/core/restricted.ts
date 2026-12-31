@@ -32,20 +32,22 @@ type Packet = Record<string, unknown>;
 const disabled = ["shell_tool", "unified_exec", "goals", "multi_agent", "multi_agent_v2", "view_image", "apps", "plugins", "tool_suggest", "apply_patch_freeform", "js_repl", "web_search_request", "request_rule", "memories"];
 const maxImage = 10 * 1024 * 1024;
 
-const authCodes = new Set(["invalid_api_key", "authentication_error", "authentication_failed", "unauthorized", "authenticationFailed"]);
+const authCodes = new Set(["invalid_api_key", "authentication_error", "authentication_failed", "cloud_credential_error", "unauthorized", "authenticationFailed"]);
 const billingCodes = new Set(["insufficient_balance", "credit_balance_exhausted", "billing_error"]);
 const quotaCodes = new Set(["insufficient_quota", "organization_spend_limit_exceeded", "organization_usage_limit_exceeded", "project_spend_limit_exceeded", "api_key_spend_limit_exceeded"]);
 const usageCodes = new Set(["usageLimitExceeded", "usage_limit_reached"]);
 const rateCodes = new Set(["rate_limit_exceeded", "rate_limit_error", "rateLimitExceeded", "rate_limit"]);
-const accountCodes = new Set([...authCodes, ...billingCodes, ...quotaCodes, ...usageCodes]);
+const permissionCodes = new Set(["oauth_org_not_allowed", "account_on_hold", "verification_required"]);
+const otherClaudeCodes = new Set(["overloaded", "invalid_request", "server_error", "max_output_tokens"]);
+const specificCodes = new Set([...authCodes, ...billingCodes, ...quotaCodes, ...usageCodes, ...permissionCodes, "model_not_found"]);
 
 function readClaudeStatus(packet: Packet): number | null {
 	const status = packet.api_error_status;
 	return typeof status === "number" && Number.isInteger(status) && status >= 400 && status <= 599 ? status : null;
 }
 
-function parseClaudeError(code: string, message: string): string {
-	if (accountCodes.has(code)) {
+function parseClaudeError(code: string, message: string, previous: string): string {
+	if (specificCodes.has(code)) {
 		return code;
 	}
 
@@ -58,11 +60,16 @@ function parseClaudeError(code: string, message: string): string {
 		return "insufficient_balance";
 	}
 
-	if (text.includes("hit your limit") || text.includes("hit your usage limit") || text.includes("usage limit reached")) {
+	if (specificCodes.has(previous)) {
+		return previous;
+	}
+
+	if (text.includes("hit your limit") || text.includes("hit your usage limit") || text.includes("hit your session limit")
+		|| text.includes("hit your weekly limit") || text.includes("usage limit reached")) {
 		return "usage_limit_reached";
 	}
 
-	return rateCodes.has(code) ? code : "";
+	return rateCodes.has(code) || otherClaudeCodes.has(code) ? code : previous;
 }
 
 function denied(): never {
@@ -427,7 +434,7 @@ export async function* executeRestricted(request: AgentRequest, config: AgentCon
 		let status: number | null = null;
 		if (isClaude) {
 			status = readClaudeStatus(packet) ?? claudeStatus;
-			code = parseClaudeError(code, message) || claudeError;
+			code = parseClaudeError(code, message, claudeError);
 		}
 
 		let category: ErrorCategory = "PROVIDER_ERROR";
@@ -436,12 +443,18 @@ export async function* executeRestricted(request: AgentRequest, config: AgentCon
 		if (authCodes.has(code) || code === "401" || status === 401 || isLoginError(message)) {
 			category = "AUTH_FAILED";
 			description = "CLI 登录失效或 API 密钥无效";
-		} else if (billingCodes.has(code)) {
+		} else if (billingCodes.has(code) || status === 402) {
 			category = "QUOTA_EXCEEDED";
 			description = "CLI 账户余额不足或账单受限";
 		} else if (quotaCodes.has(code)) {
 			category = "QUOTA_EXCEEDED";
 			description = "CLI 账户额度或预算耗尽";
+		} else if (permissionCodes.has(code) || status === 403) {
+			category = "PERMISSION_DENIED";
+			description = "CLI 账户无权执行本次请求";
+		} else if (code === "model_not_found" || status === 404) {
+			category = "MODEL_UNAVAILABLE";
+			description = "CLI 请求的模型不可用";
 		} else if (availability.status === "blocked" || usageCodes.has(code)) {
 			category = "QUOTA_EXCEEDED";
 			description = "CLI 使用额度已达上限";
@@ -453,7 +466,7 @@ export async function* executeRestricted(request: AgentRequest, config: AgentCon
 
 		const info = createError(category, description, {
 			provider: request.agent,
-			vendorCode: accountCodes.has(code) || rateCodes.has(code) ? code : null,
+			vendorCode: specificCodes.has(code) || rateCodes.has(code) || otherClaudeCodes.has(code) ? code : null,
 			statusCode: status,
 			retriable: false,
 		}).info;
@@ -634,8 +647,9 @@ export async function* executeRestricted(request: AgentRequest, config: AgentCon
 					}
 
 					if (packet.type === "assistant") {
-						claudeError = parseClaudeError(readString(packet, "error") ?? "", "");
-						claudeStatus = readClaudeStatus(packet);
+						// 同一回复的多个内容块可能只有一块携带失败原因。
+						claudeError = parseClaudeError(readString(packet, "error") ?? "", "", claudeError);
+						claudeStatus = readClaudeStatus(packet) ?? claudeStatus;
 						continue;
 					}
 
