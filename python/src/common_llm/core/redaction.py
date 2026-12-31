@@ -2,7 +2,7 @@
 """
 密钥与令牌的脱敏工具，用于日志、异常消息与配置输出
 创建日期：2026-11-16
-修改日期：2026-11-16
+修改日期：2026-12-31
 """
 import re
 import threading
@@ -14,6 +14,7 @@ MASK_TEXT = "***"
 MIN_SECRET_LENGTH = 6
 SECRET_FIELD_NAMES = ("api_key", "apiKey", "token", "access_token", "password", "secret")
 SECRET_PATTERNS = (
+    re.compile(r"(?i)(?:signature|encrypted_content|reasoning_content|access_token|api_key|password)[\"']?\s*[:=]\s*(?:\"[^\"\\]*(?:\\.[^\"\\]*)*\"|[^\s,}]+)"),
     re.compile(r"sk-[A-Za-z0-9_\-*]{6,}"),
     re.compile(r"AIza[0-9A-Za-z_\-]{20,}"),
     re.compile(r"(?i)bearer\s+[A-Za-z0-9._\-]+"),

@@ -4,9 +4,13 @@
 创建日期：2026-11-16
 修改日期：2026-12-31
 """
+import time
 from enum import StrEnum
 
+from pydantic import Field
+
 from common_llm.core.contract import ContractModel
+from common_llm.core.recovery import Recovery, get_recovery, retry_after
 from common_llm.core.redaction import redact_text
 
 # cause 字段保留的最大字符数，避免把超长底层消息写进错误对象
@@ -59,6 +63,11 @@ class ErrorInfo(ContractModel):
     vendor_code: str | None = None
     status_code: int | None = None
     cause: str | None = None
+    available_at: int | None = Field(default=None, exclude_if=lambda value: value is None)
+    limit: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    def get_recovery(self, has_output: bool = False) -> Recovery:
+        return get_recovery(self, has_output)
 
 
 class CommonLlmError(Exception):
@@ -116,8 +125,8 @@ def build_error_info(
         message=redact_text(message) or "",
         provider=provider,
         retriable=resolved_retriable,
-        request_id=request_id,
-        vendor_code=vendor_code,
+        request_id=redact_text(request_id),
+        vendor_code=redact_text(vendor_code),
         status_code=status_code,
         cause=describe_cause(cause),
     )
@@ -133,6 +142,7 @@ def build_error(
     vendor_code: str | None = None,
     status_code: int | None = None,
     cause: BaseException | None = None,
+    retry_header: str | None = None,
 ) -> CommonLlmError:
     """
     组装 CommonLlmError，参数含义同 build_error_info
@@ -147,6 +157,10 @@ def build_error(
         status_code=status_code,
         cause=cause,
     )
+    delay = retry_after(retry_header)
+    if delay is not None and category == ErrorCategory.RATE_LIMITED:
+        info.available_at = int(time.time()) + delay
+
     return CommonLlmError(info)
 
 

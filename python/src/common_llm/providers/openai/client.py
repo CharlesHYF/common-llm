@@ -22,6 +22,7 @@ from common_llm.core.model_support import (
     read_error_body,
     read_mapping,
 )
+from common_llm.core.recovery import retry_after
 from common_llm.core.settings import ProviderSettings
 from common_llm.core.types import (
     FEATURE_FILE_INPUT,
@@ -198,6 +199,12 @@ async def _prevent_quota_retry(response: httpx2.Response) -> None:
     if response.status_code not in (402, 429):
         return
 
+    delay = retry_after(response.headers.get("retry-after"))
+    if delay is not None:
+        response.headers["retry-after"] = str(delay)
+        if delay > 60:
+            response.headers["x-should-retry"] = "false"
+
     await response.aread()
     try:
         body = read_error_body(response.json())
@@ -246,6 +253,7 @@ class OpenAiBaseClient(BaseModelClient):
                 request_id=error.request_id,
                 vendor_code=str(vendor_code) if vendor_code is not None else None,
                 status_code=error.status_code,
+                retry_header=error.response.headers.get("retry-after"),
                 cause=error,
             )
 

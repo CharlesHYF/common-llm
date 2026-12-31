@@ -22,6 +22,8 @@ from claude_agent_sdk import (
 
 from common_llm.core.agent_support import AgentEventFactory, truncate_by_code_points
 from common_llm.core.errors import ErrorCategory, ErrorInfo, build_error_info
+from common_llm.core.quota import QuotaWatch
+from common_llm.core.recovery import is_login_error
 from common_llm.core.types import AgentEvent, AgentUsage, ApprovalDecision
 
 AGENT_NAME = "claude_code"
@@ -101,9 +103,9 @@ def build_claude_usage(message: ResultMessage) -> AgentUsage:
     )
 
 
-def build_result_error(message: ResultMessage) -> ErrorInfo:
+def build_result_error(message: ResultMessage, watch: QuotaWatch, model: str) -> ErrorInfo:
     """
-    把失败的 result 消息转为 PROVIDER_ERROR
+    按登录状态和本次运行的额度证据判断失败原因
     """
     error_messages: list[str] = []
     for error_text in message.errors or []:
@@ -112,6 +114,21 @@ def build_result_error(message: ResultMessage) -> ErrorInfo:
     message_text = "; ".join(error_messages)
     if not message_text:
         message_text = f"Claude Code 执行失败：{message.subtype}"
+
+    if is_login_error(message_text) or is_login_error(message.result or ""):
+        return build_error_info(ErrorCategory.AUTH_FAILED, "Claude Code 登录已失效，请重新登录", provider=AGENT_NAME, vendor_code=message.subtype)
+
+    snapshot = watch.snapshot
+    availability = snapshot.get_availability(model)
+    if availability.status == "blocked":
+        info = build_error_info(ErrorCategory.QUOTA_EXCEEDED, "Claude Code 使用额度已达上限", provider=AGENT_NAME, vendor_code=message.subtype)
+        info.available_at = availability.available_at
+        for window in snapshot.windows:
+            if window.status == "blocked" and window.reset_at == info.available_at and (window.scope == "account" or window.scope in model.lower()):
+                info.limit = window.name
+                break
+
+        return info
 
     return build_error_info(ErrorCategory.PROVIDER_ERROR, message_text, provider=AGENT_NAME, retriable=False, vendor_code=message.subtype)
 
@@ -123,6 +140,8 @@ class ClaudeMessageMapper:
 
     def __init__(self, factory: AgentEventFactory, max_tool_output_chars: int) -> None:
         self.factory = factory
+        self._model = ""
+        self._quota = QuotaWatch(AGENT_NAME, lambda: True)
         self._messages: dict[str | None, str] = {}
         self.max_tool_output_chars = max_tool_output_chars
         self.tool_names: dict[str, str] = {}
@@ -171,6 +190,9 @@ class ClaudeMessageMapper:
             payload = {
                 "rate_limit_info": message.rate_limit_info.raw,
             }
+            if not self._quota.observe(payload, self._model):
+                return []
+
             return [self.factory.raw_vendor_event("rate_limit_event", payload)]
 
         return [self.factory.raw_vendor_event(type(message).__name__, {})]
@@ -183,6 +205,7 @@ class ClaudeMessageMapper:
                 self.factory.session_id = session_id
 
             model = data.get("model")
+            self._model = str(model or "")
             cwd = data.get("cwd")
             return [self.factory.started(model if isinstance(model, str) else None, str(cwd or ""))]
 
@@ -269,5 +292,5 @@ class ClaudeMessageMapper:
             events.append(self.factory.completed(result))
             return events
 
-        events.append(self.factory.failed(build_result_error(message)))
+        events.append(self.factory.failed(build_result_error(message, self._quota, self._model)))
         return events

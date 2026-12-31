@@ -596,6 +596,7 @@ class AnthropicModelClient(BaseModelClient):
                 request_id=error.request_id,
                 vendor_code=str(vendor_code) if vendor_code is not None else None,
                 status_code=error.status_code,
+                retry_header=error.response.headers.get("retry-after"),
                 cause=error,
             )
 

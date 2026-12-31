@@ -10,6 +10,7 @@ from typing import Any
 
 from common_llm.core.agent_support import AgentEventFactory, truncate_by_code_points
 from common_llm.core.errors import ErrorCategory, ErrorInfo, build_error_info
+from common_llm.core.recovery import is_login_error
 from common_llm.core.types import AgentEvent, AgentUsage, ApprovalDecision, FileChange, FileChangeKind
 
 AGENT_NAME = "codex"
@@ -147,6 +148,12 @@ def build_turn_error(turn_error: Any) -> ErrorInfo:
         message_text = str(turn_error.get("message") or message_text)
         if turn_error.get("codexErrorInfo") is not None:
             vendor_code = json.dumps(turn_error.get("codexErrorInfo"), ensure_ascii=False)
+
+    if is_login_error(message_text):
+        return build_error_info(ErrorCategory.AUTH_FAILED, "Codex 登录已失效，请重新登录", provider=AGENT_NAME, vendor_code=vendor_code)
+
+    if vendor_code and "usagelimitexceeded" in vendor_code.lower():
+        return build_error_info(ErrorCategory.QUOTA_EXCEEDED, "Codex 使用额度已达上限", provider=AGENT_NAME, vendor_code=vendor_code)
 
     return build_error_info(ErrorCategory.PROVIDER_ERROR, message_text, provider=AGENT_NAME, retriable=False, vendor_code=vendor_code)
 
