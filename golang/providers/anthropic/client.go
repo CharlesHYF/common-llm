@@ -466,6 +466,10 @@ func (c *Client) prepare(request *core.ModelRequest, traceID string) (*preparedR
 	}
 
 	extraOptions := core.MergeProviderOptions(configOptions, request.ProviderOptions)
+	if err := request.ModelInfo.ValidateNativeTier(extraOptions, c.config.Name); err != nil {
+		return nil, err
+	}
+
 	requestMappedKeys := slices.Clone(mappedKeys)
 
 	// 只有请求设置了 reasoning 时 thinking 才算已映射字段

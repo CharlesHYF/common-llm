@@ -424,6 +424,10 @@ func (c *Client) prepare(ctx context.Context, request *core.ModelRequest, traceI
 	}
 
 	extraOptions := core.MergeProviderOptions(c.config.NativeOptions, request.ProviderOptions)
+	if err := request.ModelInfo.ValidateNativeTier(extraOptions, c.config.Name); err != nil {
+		return nil, err
+	}
+
 	conflicts := core.FindConflictingKeys(extraOptions, mappedTopLevelKeys)
 	generationKeys := slices.Clone(mappedGenerationKeys)
 

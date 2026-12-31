@@ -239,6 +239,10 @@ func (c *Client) prepare(request *core.ModelRequest) (*preparedRequest, error) {
 	}
 
 	extraOptions := core.MergeProviderOptions(c.config.NativeOptions, request.ProviderOptions)
+	if err := request.ModelInfo.ValidateNativeTier(extraOptions, c.config.Name); err != nil {
+		return nil, err
+	}
+
 	tier, err := request.Reasoning.ResolveTier("openai", request.ModelInfo, c.config.Name)
 	if err != nil {
 		return nil, err

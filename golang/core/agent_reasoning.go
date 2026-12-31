@@ -14,6 +14,11 @@ func (request *AgentRequest) ValidateAgentReasoning(config map[string]any, origi
 	if err := request.ModelInfo.ValidateSelection(request.Agent, "cli", request.Model, request.Reasoning, origin); err != nil {
 		return err
 	}
+	options := MergeProviderOptions(config, request.NativeOptions)
+	if err := request.ModelInfo.ValidateNativeTier(options, request.Agent); err != nil {
+		return err
+	}
+
 	reasoning := request.Reasoning
 	if reasoning == nil {
 		return nil
@@ -51,7 +56,6 @@ func (request *AgentRequest) ValidateAgentReasoning(config map[string]any, origi
 		reserved = append(reserved, "summary", "model_reasoning_summary")
 	}
 
-	options := MergeProviderOptions(config, request.NativeOptions)
 	for _, values := range []any{options, options["turn"], options["config"], options["settings"]} {
 		if entries, ok := values.(map[string]any); ok && len(FindConflictingKeys(entries, reserved)) > 0 {
 			return NewError(CategoryConfigInvalid, "思考参数与原生选项冲突", request.Agent)

@@ -212,6 +212,30 @@ func (catalog *ModelCatalog) Matches(client any) bool {
 	return ok && catalog.origin != nil && catalog.origin == owner.ModelOrigin()
 }
 
+// ValidateNativeTier 校验配置和请求参数中的快速模式限制。
+func (model *ModelInfo) ValidateNativeTier(options map[string]any, provider string) error {
+	if model == nil {
+		return nil
+	}
+
+	for _, values := range []any{options, options["turn"], options["config"], options["settings"], options["extra_args"]} {
+		entries, ok := values.(map[string]any)
+		if !ok {
+			continue
+		}
+
+		for _, key := range []string{"service_tier", "serviceTier", "serviceTierForTurn", "fastMode", "fast_mode", "speed"} {
+			value, _ := entries[key].(string)
+			isTier := value == "fast" || value == "priority"
+			if (isTier || value == "true" || entries[key] == true) && ((model.SupportsFastMode != nil && !*model.SupportsFastMode) || (isTier && len(model.ServiceTiers) > 0 && !slices.Contains(model.ServiceTiers, value))) {
+				return NewError(CategoryConfigInvalid, "模型不支持原生快速参数", provider)
+			}
+		}
+	}
+
+	return nil
+}
+
 func (model *ModelInfo) ValidateSelection(provider, kind, name string, reasoning *Reasoning, origin *ModelOrigin) error {
 	if model == nil {
 		return nil
