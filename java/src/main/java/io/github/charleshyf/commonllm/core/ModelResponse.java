@@ -9,7 +9,7 @@ import java.util.Map;
 /**
  * 统一模型调用响应
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-12-31
  */
 public final class ModelResponse {
 
@@ -57,6 +57,26 @@ public final class ModelResponse {
 
 		this.text = textBuilder.toString();
 		this.toolCalls = Collections.unmodifiableList(collectedToolCalls);
+	}
+
+	public List<String> getReasoningParts(boolean includeContent) {
+		List<String> texts = new ArrayList<>();
+
+		for (ContentPart part : contentParts) {
+			if (includeContent && part.getType() == ContentPartType.REASONING && !part.isRedacted() && part.getText() != null && !part.getText().isEmpty()) {
+				texts.add(part.getText());
+			}
+		}
+
+		return List.copyOf(texts);
+	}
+
+	public Message continuation(String target) {
+		if (!provider.equals(target)) {
+			throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "工具续传必须使用原提供商实例", target);
+		}
+
+		return new Message(MessageRole.ASSISTANT, contentParts);
 	}
 
 	public String getProvider() {
