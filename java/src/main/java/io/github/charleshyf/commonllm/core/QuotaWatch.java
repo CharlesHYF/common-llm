@@ -59,14 +59,14 @@ public final class QuotaWatch {
 		if (!candidate.equals(current)) {
 			events.add("quota_updated");
 
-			if (next.status().equals("blocked")) {
+			if (next.status().equals("blocked") && !next.status().equals(availability.status())) {
 				events.add("quota_exhausted");
-			} else if (next.status().equals("warning")) {
+			} else if (next.status().equals("warning") && !next.status().equals(availability.status())) {
 				events.add("quota_warning");
 			}
 
 			current = new QuotaSnapshot(candidate.provider(), "cli", candidate.status(), Instant.now().getEpochSecond(),
-				candidate.windows(), candidate.balance(), candidate.balanceUnit(), candidate.overageStatus(), candidate.isUsingOverage(), null);
+				candidate.windows(), candidate.balance(), candidate.balanceUnit(), candidate.overageStatus(), candidate.isUsingOverage(), null, candidate.unlimited());
 		}
 
 		if (!next.equals(availability)) {
@@ -93,7 +93,16 @@ public final class QuotaWatch {
 		}
 
 		for (String name : List.of("five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet", "overage")) {
-			JsonNode row = name.equals(info.path("rateLimitType").asText()) ? info : info.path("unifiedWindows").path(name);
+			JsonNode row = info.path("unifiedWindows").path(name);
+			if (name.equals(info.path("rateLimitType").asText())) {
+				var merged = JsonSupport.mapper().createObjectNode();
+				if (row.isObject()) {
+					merged.setAll((com.fasterxml.jackson.databind.node.ObjectNode) row);
+				}
+
+				merged.setAll((com.fasterxml.jackson.databind.node.ObjectNode) info);
+				row = merged;
+			}
 
 			if (!row.isObject()) {
 				continue;
@@ -124,7 +133,26 @@ public final class QuotaWatch {
 		}
 
 		List<QuotaWindow> windows = new ArrayList<>();
-		String balance = limits.path("credits").path("balance").asText(current.balance());
+		String limitId = limits.path("limitId").asText("codex");
+		String scope = limitId.equals("codex") ? "account" : "model:" + limitId;
+		String slug = limits.path("normalModelSlug").asText("");
+		if (!slug.isEmpty()) {
+			scope = "model:" + slug;
+		}
+
+		for (QuotaWindow window : current.windows()) {
+			if (!limitId.equals(window.limitId())) {
+				windows.add(window);
+			}
+		}
+
+		Boolean unlimited = current.unlimited();
+		String balance = current.balance();
+		if (limits.has("credits")) {
+			JsonNode credits = limits.path("credits");
+			unlimited = credits.path("unlimited").isBoolean() ? credits.path("unlimited").booleanValue() : null;
+			balance = Boolean.TRUE.equals(unlimited) ? null : credits.path("balance").textValue();
+		}
 
 		for (String key : List.of("primary", "secondary")) {
 			JsonNode row = limits.path(key);
@@ -140,10 +168,10 @@ public final class QuotaWatch {
 				default -> key;
 			};
 			double used = row.path("usedPercent").asDouble();
-			windows.add(new QuotaWindow(name, minutes, "account", used >= 100 ? "blocked" : "available", used, reset(row)));
+			windows.add(new QuotaWindow(name, minutes, scope, used >= 100 ? "blocked" : "available", used, reset(row), limitId));
 		}
 
-		return new QuotaSnapshot(current.provider(), "cli", windows.isEmpty() && balance == null ? "unknown" : "known",
-			current.observedAt(), windows, balance, balance == null ? null : "credits", null, null, null);
+		return new QuotaSnapshot(current.provider(), "cli", windows.isEmpty() && balance == null && unlimited == null ? "unknown" : "known",
+			current.observedAt(), windows, balance, balance == null ? null : "credits", null, null, null, unlimited);
 	}
 }

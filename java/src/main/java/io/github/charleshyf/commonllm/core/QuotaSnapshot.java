@@ -11,9 +11,17 @@ import java.util.Locale;
  * 修改日期：2026-12-31
  */
 public record QuotaSnapshot(String provider, String sourceType, String status, long observedAt, List<QuotaWindow> windows,
-	String balance, String balanceUnit, String overageStatus, Boolean isUsingOverage, String error) {
+	String balance, String balanceUnit, String overageStatus, Boolean isUsingOverage, String error, Boolean unlimited) {
 
-	public record QuotaWindow(String name, int minutes, String scope, String status, Double usedPercent, Long resetAt) {
+	public QuotaSnapshot(String provider, String sourceType, String status, long observedAt, List<QuotaWindow> windows,
+		String balance, String balanceUnit, String overageStatus, Boolean isUsingOverage, String error) {
+		this(provider, sourceType, status, observedAt, windows, balance, balanceUnit, overageStatus, isUsingOverage, error, null);
+	}
+
+	public record QuotaWindow(String name, int minutes, String scope, String status, Double usedPercent, Long resetAt, String limitId) {
+		public QuotaWindow(String name, int minutes, String scope, String status, Double usedPercent, Long resetAt) {
+			this(name, minutes, scope, status, usedPercent, resetAt, null);
+		}
 	}
 
 	public record Availability(String status, Long availableAt) {
@@ -35,7 +43,11 @@ public record QuotaSnapshot(String provider, String sourceType, String status, l
 		List<String> families = Arrays.asList((model == null ? "" : model.toLowerCase(Locale.ROOT)).split("[.-]"));
 
 		for (QuotaWindow window : windows) {
-			if (!window.scope.equals("account") && !families.contains(window.scope)) {
+			if (window.scope.startsWith("model:")) {
+				if (!window.scope.substring(6).equals(model)) {
+					continue;
+				}
+			} else if (!window.scope.equals("account") && !families.contains(window.scope)) {
 				continue;
 			}
 
