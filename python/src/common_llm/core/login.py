@@ -41,9 +41,11 @@ def build_environment(home: Path) -> dict[str, str]:
 
 
 async def read_probe(program: str, environment: dict[str, str], *args: str) -> tuple[int, str]:
+    # Codex 在临时目录会向标准错误写入警告，版本号仅取标准输出。
+    stderr = asyncio.subprocess.DEVNULL if args == ("--version",) else asyncio.subprocess.STDOUT
     process = await asyncio.create_subprocess_exec(
         program, *args, env=environment, cwd=environment["HOME"], stdin=asyncio.subprocess.DEVNULL,
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, limit=65536,
+        stdout=asyncio.subprocess.PIPE, stderr=stderr, limit=65536,
     )
     try:
         assert process.stdout is not None
