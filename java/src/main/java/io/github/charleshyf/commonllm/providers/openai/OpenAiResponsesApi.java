@@ -489,6 +489,9 @@ final class OpenAiResponsesApi {
 		private final Map<String, StringBuilder> deltas = new HashMap<>();
 		private final Map<String, JsonNode> pending = new HashMap<>();
 		private final Map<String, String> snapshots = new HashMap<>();
+		private final Map<String, JsonNode> closed = new HashMap<>();
+		private final Map<String, Integer> positions = new HashMap<>();
+		private JsonNode terminal;
 		private final Map<String, Integer> toolIndexes = new HashMap<>();
 		private final Set<String> startedSummaries = new HashSet<>();
 		private HttpResponseFor<StreamResponse<ResponseStreamEvent>> rawResponse;
@@ -531,6 +534,19 @@ final class OpenAiResponsesApi {
 		private void handleEvent(JsonNode eventNode, ModelEventEmitter emitter) {
 			String eventType = JsonSupport.textOrNull(eventNode, "type");
 
+			if (eventNode.hasNonNull("output_index")) {
+				JsonNode item = eventNode.path("item");
+				String identity = item.path("id").asText(eventNode.path("item_id").asText(""));
+				if (!identity.isEmpty() && (item.isMissingNode() || "function_call".equals(item.path("type").asText()))) {
+					int position = eventNode.path("output_index").asInt(-1);
+					if (positions.getOrDefault(identity, position) != position) {
+						position = -1;
+					}
+
+					positions.put(identity, position);
+				}
+			}
+
 			if ("response.created".equals(eventType)) {
 				JsonNode responseNode = eventNode.get("response");
 				emitter.emitStarted(JsonSupport.textOrNull(responseNode, "model"), JsonSupport.textOrNull(responseNode, "id"));
@@ -556,7 +572,7 @@ final class OpenAiResponsesApi {
 			} else if ("response.function_call_arguments.delta".equals(eventType)) {
 				String identity = eventNode.path("item_id").asText("");
 				Integer toolIndex = toolIndexes.get(identity);
-				if (toolIndex == null || snapshots.containsKey(identity) || deltas.get(identity).append(eventNode.path("delta").asText("")).length() > 1048576) {
+				if (toolIndex == null || snapshots.containsKey(identity) || closed.containsKey(identity) || deltas.get(identity).append(eventNode.path("delta").asText("")).length() > 1048576) {
 					throw invalidArguments();
 				}
 
@@ -572,17 +588,25 @@ final class OpenAiResponsesApi {
 
 				String identity = row.path(isOutput ? "id" : "item_id").asText("");
 				String snapshot = row.path("arguments").asText("");
-				String previous = snapshots.put(identity, snapshot);
-				if (identity.isBlank() || snapshot.isEmpty() || previous != null && !previous.equals(snapshot)) {
+				if (identity.isBlank() || snapshot.isEmpty() || snapshot.length() > 1048576) {
+					throw invalidArguments();
+				}
+
+				if (isOutput) {
+					if (closed.size() >= 1024 || closed.putIfAbsent(identity, row) != null) {
+						throw invalidArguments();
+					}
+				} else if (snapshots.size() >= 1024 || snapshots.putIfAbsent(identity, snapshot) != null) {
 					throw invalidArguments();
 				}
 			} else if ("response.completed".equals(eventType) || "response.incomplete".equals(eventType)) {
 				JsonNode responseNode = eventNode.get("response");
+				terminal = responseNode;
 				if (!eventType.equals("response." + responseNode.path("status").asText())) {
 					throw invalidArguments();
 				}
 
-				if ("response.completed".equals(eventType) && (!pending.isEmpty() || !snapshots.isEmpty())) {
+				if ("response.completed".equals(eventType) && (!pending.isEmpty() || !snapshots.isEmpty() || !closed.isEmpty())) {
 					verifyCalls(responseNode);
 				}
 
@@ -594,7 +618,7 @@ final class OpenAiResponsesApi {
 				}
 
 				if (vendorEvents.hasNext()) {
-					throw CommonLlmException.of(ErrorCategory.PROVIDER_ERROR, "终态之后仍有响应事件", provider);
+					throw invalidTerminal("终态之后仍有响应事件");
 				}
 
 				emitter.emitCompleted(response);
@@ -612,23 +636,47 @@ final class OpenAiResponsesApi {
 		}
 
 		private CommonLlmException invalidArguments() {
-			return CommonLlmException.of(ErrorCategory.PROVIDER_ERROR, "工具参数增量与终态不一致", provider);
+			return invalidTerminal("工具参数增量与终态不一致");
+		}
+
+		private CommonLlmException invalidTerminal(String message) {
+			CommonLlmException failure = CommonLlmException.of(ErrorCategory.PROVIDER_ERROR, message, provider);
+			if (terminal != null) {
+				var execution = failure.getErrorInfo().getExecution();
+				execution.recordTerminal(JsonSupport.textOrNull(terminal, "status"), null);
+				execution.recordTier(JsonSupport.textOrNull(terminal, "service_tier"));
+				if (terminal.hasNonNull("usage")) {
+					execution.recordUsage(OpenAiSupport.mapResponsesUsage(terminal.get("usage")));
+				}
+			}
+
+			return failure;
 		}
 
 		private void verifyCalls(JsonNode response) {
+			Set<String> seen = new HashSet<>();
+			int position = -1;
 			for (JsonNode row : response.path("output")) {
+				position++;
 				if (!"function_call".equals(row.path("type").asText())) {
 					continue;
 				}
 
 				String identity = row.path("id").asText("");
+				JsonNode done = closed.remove(identity);
+				if (!seen.add(identity) || positions.getOrDefault(identity, position) != position ||
+					done != null && (!done.path("call_id").equals(row.path("call_id")) || !done.path("name").equals(row.path("name"))
+						|| done.hasNonNull("status") && !"completed".equals(done.path("status").asText()))) {
+					throw invalidArguments();
+				}
+
 				JsonNode added = pending.remove(identity);
 				if (added != null && (!added.path("call_id").equals(row.path("call_id")) || !added.path("name").equals(row.path("name")))) {
 					throw invalidArguments();
 				}
 
 				String actual = row.path("arguments").asText("");
-				for (String sample : new String[]{deltas.getOrDefault(identity, new StringBuilder()).toString(), snapshots.remove(identity)}) {
+				for (String sample : new String[]{deltas.getOrDefault(identity, new StringBuilder()).toString(), snapshots.remove(identity), JsonSupport.textOrNull(done, "arguments")}) {
 					if (sample == null || sample.isEmpty()) {
 						continue;
 					}
@@ -643,7 +691,7 @@ final class OpenAiResponsesApi {
 				}
 			}
 
-			if (!pending.isEmpty() || !snapshots.isEmpty()) {
+			if (!pending.isEmpty() || !snapshots.isEmpty() || !closed.isEmpty()) {
 				throw invalidArguments();
 			}
 		}
