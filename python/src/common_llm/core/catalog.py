@@ -93,6 +93,9 @@ class ModelInfo(ContractModel):
     selectable_efforts: list[str] | None = None
 
 
+    def is_fast_disabled(self) -> bool:
+        return self.supports_fast_mode is False or self.capabilities.get("fast") is False
+
     def validate_native_tier(self, options: dict[str, object], provider: str) -> None:
         for values in (options, options.get("turn"), options.get("config"), options.get("settings"), options.get("extra_args")):
             if not isinstance(values, dict):
@@ -101,7 +104,7 @@ class ModelInfo(ContractModel):
             for key in ("service_tier", "serviceTier", "serviceTierForTurn", "fastMode", "fast_mode", "speed"):
                 value = values.get(key)
                 if value in ("fast", "priority", True, "true") and (
-                    self.supports_fast_mode is False or (isinstance(value, str) and value != "true" and self.service_tiers and value not in self.service_tiers)
+                    self.is_fast_disabled() or (isinstance(value, str) and value != "true" and self.service_tiers and value not in self.service_tiers)
                 ):
                     raise build_error(ErrorCategory.CONFIG_INVALID, "模型不支持原生快速参数", provider=provider)
 

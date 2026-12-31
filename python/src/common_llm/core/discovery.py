@@ -189,9 +189,15 @@ def merge_declarations(model: ModelInfo, other: ModelInfo) -> None:
             model.service_tiers = other.service_tiers
             model.supports_fast_mode = other.supports_fast_mode
         else:
-            model.service_tiers = _intersect(model.service_tiers, other.service_tiers) or []
-            has_fast_tier = bool({"fast", "priority"}.intersection(model.service_tiers))
+            if not model.service_tiers and model.supports_fast_mode:
+                model.service_tiers = other.service_tiers
+            elif other.service_tiers or not other.supports_fast_mode:
+                model.service_tiers = _intersect(model.service_tiers, other.service_tiers) or []
+            has_fast_tier = not model.service_tiers and not other.service_tiers or bool({"fast", "priority"}.intersection(model.service_tiers))
             model.supports_fast_mode = model.supports_fast_mode and other.supports_fast_mode and has_fast_tier
+
+    if model.supports_fast_mode is False and "fast" in model.capabilities:
+        model.capabilities["fast"] = False
 
     model.max_input_tokens = _minimum(model.max_input_tokens, other.max_input_tokens)
     model.max_output_tokens = _minimum(model.max_output_tokens, other.max_output_tokens)
@@ -292,10 +298,15 @@ def _read_model(row: dict[str, Any], provider_type: str) -> ModelInfo | None:
 
         model.supports_fast_mode = "fast" in model.service_tiers or "priority" in model.service_tiers
 
-    for key in ("tools", "reasoning", "vision", "file_input"):
+    for key in ("tools", "reasoning", "vision", "file_input", "fast"):
         for value in (row.get("supports_" + key), capabilities.get(key) if isinstance(capabilities, dict) else None):
             if isinstance(value, bool):
                 model.capabilities[key] = value and model.capabilities.get(key, True)
+
+    for flag in (row.get("supportsFastMode"), row.get("supports_fast_mode"), model.capabilities.get("fast")):
+        if isinstance(flag, bool):
+            model.supports_fast_mode = flag and model.supports_fast_mode is not False
+            model.capabilities["fast"] = model.supports_fast_mode
 
     alternate = row.get("reasoning_efforts")
     if isinstance(alternate, list):
@@ -317,7 +328,7 @@ def _has_invalid_declaration(row: dict[str, Any]) -> bool:
     if not isinstance(flags, dict):
         return True
 
-    for key in ("tools", "reasoning", "vision", "file_input"):
+    for key in ("tools", "reasoning", "vision", "file_input", "fast"):
         if "supports_" + key in row and not isinstance(row["supports_" + key], bool):
             return True
 
