@@ -64,6 +64,7 @@ type managedAgent interface {
 
 // clientSet 一份配置对应的全部客户端
 type clientSet struct {
+	refreshes  sync.Map
 	config     *config.CommonLlmConfig
 	logger     *slog.Logger
 	models     map[string]core.ModelClient
@@ -409,7 +410,7 @@ func (c *CommonLlm) ListModels(ctx context.Context, sourceType, provider, scope 
 	if err != nil {
 		return nil, err
 	}
-	catalog.ResolveEfforts()
+	catalog.ResolveEfforts(api.Type)
 	return catalog, nil
 }
 

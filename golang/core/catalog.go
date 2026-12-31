@@ -43,18 +43,42 @@ type ModelCatalog struct {
 // GetModel 按具体版本或别名匹配，缺失时保留调用方的选择。
 func (catalog *ModelCatalog) GetModel(name string) *ModelInfo {
 	for index, model := range catalog.Models {
-		if model.ID == name || slices.Contains(model.Aliases, name) {
+		if model.ID == name || slices.Contains(model.Aliases, name) || (name == "default" && model.IsDefault) {
 			return &catalog.Models[index]
 		}
 	}
 	return nil
 }
 
+// GetModelCapabilities 按宿主允许的档位计算交集，保留厂商原始声明。
+func (catalog *ModelCatalog) GetModelCapabilities(name string, allowed []string) *ModelInfo {
+	model := catalog.GetModel(name)
+	if model == nil {
+		return nil
+	}
+	result := *model
+	if allowed != nil && model.SelectableEfforts != nil {
+		result.SelectableEfforts = []string{}
+		for _, level := range model.SelectableEfforts {
+			if slices.Contains(allowed, level) {
+				result.SelectableEfforts = append(result.SelectableEfforts, level)
+			}
+		}
+	}
+	return &result
+}
+
 // ResolveEfforts 保留未识别的厂商声明，只公开适配器可发送的档位。
-func (catalog *ModelCatalog) ResolveEfforts() {
+func (catalog *ModelCatalog) ResolveEfforts(protocols ...string) {
 	allowed := []string{"low", "medium", "high", "xhigh", "max"}
 	if catalog.SourceType == "api" {
-		allowed = []string{"none", "minimal", "low", "medium", "high"}
+		allowed = append(allowed, "none")
+		if len(protocols) == 0 || protocols[0] != "anthropic" {
+			allowed = append(allowed, "minimal")
+		}
+		if len(protocols) > 0 && protocols[0] == "gemini" {
+			allowed = []string{"none", "minimal", "low", "medium", "high"}
+		}
 	} else if catalog.Provider == AgentCodex {
 		allowed = append(allowed, "none", "minimal", "ultra", "persistent")
 	}
