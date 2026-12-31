@@ -182,6 +182,17 @@ public final class AnthropicModelClient implements ModelClient {
 			request.getModelInfo().validateNativeTier(extraBody, config.getInstanceName());
 		}
 
+		if (request.getReasoning() != null) {
+			String tier = request.getReasoning().resolveTier("anthropic", request.getModelInfo(), provider);
+			if (tier != null) {
+				if (extraBody.containsKey("speed")) {
+					throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "速度与原生选项冲突", provider);
+				}
+
+				extraBody.put("speed", tier);
+			}
+		}
+
 		return AnthropicMessagesApi.buildParams(request, model, maxTokens, extraBody, provider);
 	}
 

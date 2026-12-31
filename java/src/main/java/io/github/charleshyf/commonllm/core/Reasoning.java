@@ -47,6 +47,21 @@ public final class Reasoning {
 		if ("claude_code".equals(protocol) && fast != null) {
 			return null;
 		}
+
+		if ("anthropic".equals(protocol) || "gemini".equals(protocol)) {
+			String accelerated = "anthropic".equals(protocol) ? "fast" : "priority";
+			String selected = serviceTier;
+			if (fast != null) {
+				selected = fast ? accelerated : "standard";
+			}
+
+			if (!"standard".equals(selected) && (!accelerated.equals(selected) || (model != null && !model.serviceTiers().isEmpty() && !model.serviceTiers().contains(selected)))) {
+				throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "模型不支持请求的速度", provider);
+			}
+
+			return selected;
+		}
+
 		if (!"codex".equals(protocol) && !"openai".equals(protocol)) {
 			throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "当前协议不支持该服务等级", provider);
 		}

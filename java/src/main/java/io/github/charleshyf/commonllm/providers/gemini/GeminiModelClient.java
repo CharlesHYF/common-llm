@@ -445,6 +445,17 @@ public final class GeminiModelClient implements ModelClient {
 			request.getModelInfo().validateNativeTier(extraBody, config.getInstanceName());
 		}
 
+		if (request.getReasoning() != null) {
+			String tier = request.getReasoning().resolveTier("gemini", request.getModelInfo(), provider);
+			if (tier != null) {
+				if (extraBody.containsKey("serviceTier") || extraBody.containsKey("service_tier")) {
+					throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "速度与原生选项冲突", provider);
+				}
+
+				extraBody.put("serviceTier", tier);
+			}
+		}
+
 
 		if (!extraBody.isEmpty() || request.getTimeoutSeconds() != null) {
 			HttpOptions.Builder httpOptions = HttpOptions.builder();
