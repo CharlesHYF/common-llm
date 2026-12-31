@@ -87,11 +87,12 @@ public final class CatalogPages {
 		call.timeout().deadlineNanoTime(deadline);
 
 		try (Response response = call.execute()) {
-			byte[] body = response.body() == null ? new byte[0] : response.body().byteStream().readNBytes(MAX_BYTES + 1);
+			int maxBytes = options.maxResponseBytes() == null ? MAX_BYTES : options.maxResponseBytes();
+			byte[] body = response.body() == null ? new byte[0] : response.body().byteStream().readNBytes(maxBytes + 1);
 
 			if (response.code() != 200) {
 				JsonNode failure = JsonSupport.mapper().createObjectNode();
-				if (body.length <= MAX_BYTES) {
+				if (body.length <= maxBytes) {
 					try {
 						JsonNode payload = JsonSupport.mapper().readTree(body);
 						if (payload != null) {
@@ -108,7 +109,7 @@ public final class CatalogPages {
 				throw new CommonLlmException(HttpErrorClassifier.buildError(provider, response.code(), readIdentifier(code, config.getApiKey()), "模型目录请求失败", readIdentifier(requestId, config.getApiKey()), isQuota, false, null).withRetryAfter(response.headers("retry-after")));
 			}
 
-			if (body.length > MAX_BYTES) {
+			if (body.length > maxBytes) {
 				throw CommonLlmException.of(ErrorCategory.PROVIDER_ERROR, "模型目录超过上限", provider);
 			}
 
@@ -116,6 +117,39 @@ public final class CatalogPages {
 		} catch (IOException exception) {
 			throw CommonLlmException.of(ErrorCategory.PROVIDER_ERROR, "模型目录请求失败", provider);
 		}
+	}
+
+	private static boolean hasInvalidDeclaration(JsonNode row) {
+		JsonNode flags = row.path("capabilities");
+		if (!flags.isMissingNode() && !flags.isObject()) {
+			return true;
+		}
+
+		for (String key : List.of("tools", "reasoning")) {
+			if (row.has("supports_" + key) && !row.path("supports_" + key).isBoolean()) {
+				return true;
+			}
+
+			JsonNode entry = flags.path(key);
+			if (!entry.isMissingNode() && !entry.isBoolean() && !entry.path("supported").isBoolean()) {
+				return true;
+			}
+		}
+
+		if (row.has("reasoning_efforts")) {
+			JsonNode levels = row.path("reasoning_efforts");
+			if (!levels.isArray()) {
+				return true;
+			}
+
+			for (JsonNode level : levels) {
+				if (!level.isTextual() || level.asText().isBlank()) {
+					return true;
+				}
+			}
+		}
+
+		return false;
 	}
 
 	public static ModelCatalog read(String provider, String kind, String scope, String current, CatalogOptions options, Function<String, JsonNode> read) {
@@ -127,6 +161,7 @@ public final class CatalogPages {
 			seen.add(cursor);
 		}
 		List<String> warnings = new ArrayList<>();
+		int discardedRows = 0;
 		Map<String, ModelInfo> models = new LinkedHashMap<>();
 
 		for (int count = 1; ; count++) {
@@ -157,11 +192,12 @@ public final class CatalogPages {
 				ModelInfo model = model(row, kind);
 
 				if (model == null) {
-					if (!warnings.contains("invalid_model")) {
-						warnings.add("invalid_model");
-					}
-
+					discardedRows++;
 					continue;
+				}
+
+				if (!isCodex && hasInvalidDeclaration(row) && !warnings.contains("invalid_capabilities")) {
+					warnings.add("invalid_capabilities");
 				}
 
 				List<String> methods = model.methods();
@@ -203,7 +239,7 @@ public final class CatalogPages {
 		}
 
 		return new ModelCatalog(provider, isCodex ? "cli" : "api", isCodex ? "model/list" : "models", scope,
-			warnings.isEmpty() ? "complete" : "partial", new ArrayList<>(models.values()), current, null, null, cursor, warnings);
+			warnings.isEmpty() ? "complete" : "partial", new ArrayList<>(models.values()), current, null, null, cursor, warnings, null, null, discardedRows);
 	}
 
 	private static String readIdentifier(String value, String key) {

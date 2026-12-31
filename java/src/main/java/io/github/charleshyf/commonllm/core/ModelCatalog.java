@@ -21,14 +21,19 @@ public record ModelCatalog(
 	String nextCursor,
 	List<String> warnings,
 	@com.fasterxml.jackson.annotation.JsonIgnore ModelOrigin origin,
-	@com.fasterxml.jackson.annotation.JsonIgnore Long observedAt
+	@com.fasterxml.jackson.annotation.JsonIgnore Long observedAt,
+	@com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_DEFAULT) int discardedRows
 ) {
+	public ModelCatalog(String provider, String sourceType, String source, String scope, String status, List<ModelInfo> models, String currentModel, String currentEffort, Boolean ultracode, String nextCursor, List<String> warnings, ModelOrigin origin, Long observedAt) {
+		this(provider, sourceType, source, scope, status, models, currentModel, currentEffort, ultracode, nextCursor, warnings, origin, observedAt, 0);
+	}
+
 	public ModelCatalog(String provider, String sourceType, String source, String scope, String status, List<ModelInfo> models, String currentModel, String currentEffort, Boolean ultracode, String nextCursor, List<String> warnings) {
 		this(provider, sourceType, source, scope, status, models, currentModel, currentEffort, ultracode, nextCursor, warnings, null, null);
 	}
 
 	public ModelCatalog bind(Object client) {
-		return new ModelCatalog(provider, sourceType, source, scope, status, models, currentModel, currentEffort, ultracode, nextCursor, warnings, new ModelOrigin(client), java.time.Instant.now().getEpochSecond());
+		return new ModelCatalog(provider, sourceType, source, scope, status, models, currentModel, currentEffort, ultracode, nextCursor, warnings, new ModelOrigin(client), java.time.Instant.now().getEpochSecond(), discardedRows);
 	}
 
 	public ModelCatalog(String provider, String sourceType, String source, String scope, String status, List<ModelInfo> models, String currentModel, String currentEffort, Boolean ultracode) {
