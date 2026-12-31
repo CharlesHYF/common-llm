@@ -893,6 +893,11 @@ OpenAI Responses 和 Chat Completions 会在 SDK 重试前检查错误体。`ins
 
 重试交给各 SDK 的内置机制（`max_retries`），本库不再额外重试；流式请求收到首个事件后不重试。
 
+## 查询 Claude Code 模型
+启用 `agents.claude_code` 后可调用 `llm.listModels("cli", "claude_code", "current_account")`。省略最后一个参数时使用隔离配置。只有显式指定 `current_account` 才读取本机 CLI 用户配置。探测在临时工作目录执行，仅发送模型列表、当前设置和初始化控制请求，不发送聊天消息。查询超时上限为 15 秒。
+
+结果按具体版本去重，包含 displayName、aliases、isDefault、declaredEfforts。档位未声明时返回空值，明确不支持时返回空列表。档位表示 CLI 声明，调用时仍需核验权限与适配器支持。设置不全时返回 `partial`，没有可用的结构化目录时返回 `CLI_PROTOCOL_ERROR`。当前仅支持 `cli` 来源的 `claude_code`，其他来源返回 `SDK_UNSUPPORTED_FEATURE`。
+
 ## 依赖版本
 | 依赖 | 版本 |
 | --- | --- |

@@ -3,6 +3,7 @@ package io.github.charleshyf.commonllm;
 import com.google.genai.Client;
 import com.openai.client.OpenAIClient;
 import io.github.charleshyf.commonllm.agents.claudecode.ClaudeCodeAgentClient;
+import io.github.charleshyf.commonllm.agents.claudecode.ClaudeModelCatalog;
 import io.github.charleshyf.commonllm.agents.codex.CodexAgentClient;
 import io.github.charleshyf.commonllm.config.AgentConfig;
 import io.github.charleshyf.commonllm.config.CommonLlmConfig;
@@ -29,6 +30,7 @@ import io.github.charleshyf.commonllm.core.ImageClient;
 import io.github.charleshyf.commonllm.core.ImageRequest;
 import io.github.charleshyf.commonllm.core.ImageResponse;
 import io.github.charleshyf.commonllm.core.ImageStream;
+import io.github.charleshyf.commonllm.core.ModelCatalog;
 import io.github.charleshyf.commonllm.core.ModelClient;
 import io.github.charleshyf.commonllm.core.ModelRequest;
 import io.github.charleshyf.commonllm.core.ModelResponse;
@@ -58,7 +60,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 /**
  * common-llm 的统一入口：按配置装配模型与 Coding Agent 客户端
  * 创建日期：2026-11-16
- * 修改日期：2026-12-17
+ * 修改日期：2026-12-31
  */
 public final class CommonLlm implements AutoCloseable {
 
@@ -280,6 +282,32 @@ public final class CommonLlm implements AutoCloseable {
 		}
 
 		return capabilities;
+	}
+
+	public ModelCatalog listModels(String sourceType, String provider) {
+		return listModels(sourceType, provider, "isolated");
+	}
+
+	/**
+	 * 查询指定来源的模型，只有显式选择 current_account 才读取用户配置
+	 */
+	public ModelCatalog listModels(String sourceType, String provider, String scope) {
+		ClientGeneration generation = acquireGeneration();
+
+		try {
+			if (!"isolated".equals(scope) && !"current_account".equals(scope)) {
+				throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "模型目录作用域无效", provider);
+			}
+
+			if (!"cli".equals(sourceType) || !AgentConfig.AGENT_CLAUDE_CODE.equals(provider)) {
+				throw CommonLlmException.of(ErrorCategory.SDK_UNSUPPORTED_FEATURE, "当前来源不支持模型目录查询", provider);
+			}
+
+			generation.getAgentClient(provider);
+			return ClaudeModelCatalog.listModels(generation.config.getAgents().get(provider), options.getEnvironment(), scope);
+		} finally {
+			generation.release();
+		}
 	}
 
 	public CommonLlmConfig getConfig() {
