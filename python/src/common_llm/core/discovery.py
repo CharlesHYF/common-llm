@@ -452,8 +452,8 @@ async def list_api_models(settings: ProviderSettings, scope: str, options: Catal
                         category, retry = classify_http_status(status, is_quota_error(status, error_body) or (status == 402 and code == "billing_error"), False)
                         raise build_error(
                             category, "模型目录请求失败", provider=settings.name, status_code=status, retriable=retry,
-                            vendor_code=str(code) if code is not None else None, retry_header=response.headers.get("retry-after"),
-                            request_id=response.headers.get("x-request-id") or response.headers.get("request-id"),
+                            vendor_code=_read_identifier(code, key), retry_header=response.headers.get("retry-after"),
+                            request_id=_read_identifier(response.headers.get("x-request-id") or response.headers.get("request-id"), key),
                         )
 
                     page = json.loads(body)
@@ -494,3 +494,10 @@ def help_catalog(output: str, scope: str) -> ModelCatalog:
         raise build_error(ErrorCategory.CLI_PROTOCOL_ERROR, "Claude Code 未提供模型示例", provider="claude_code")
 
     return ModelCatalog(provider="claude_code", source_type="cli", source="help", scope=scope, status="partial", warnings=["examples_only"], models=models)
+
+
+def _read_identifier(value: object, key: str) -> str | None:
+    if value is None or not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", str(value)) or (key and key in str(value)):
+        return None
+
+    return str(value)
