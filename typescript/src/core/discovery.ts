@@ -27,6 +27,14 @@ const ENDPOINTS = {
 const MAX_BYTES = 4 * 1024 * 1024;
 const MAX_PAGES = 64;
 
+function readIdentifier(value: string | null | undefined, key: string): string | null {
+	if (!value || !/^[A-Za-z0-9._:-]{1,128}$/.test(value) || (key && value.includes(key))) {
+		return null;
+	}
+
+	return value;
+}
+
 function text(row: unknown, key: string): string | null {
 	return readString(row, key)?.trim() || null;
 }
@@ -478,9 +486,9 @@ export async function listApiModels(provider: string, config: ProviderConfig, sc
 		const classification = classifyHttpStatus(response.status, isQuota, false);
 		throw createError(classification.category, "模型目录请求失败", {
 			provider,
-			vendorCode,
+			vendorCode: readIdentifier(vendorCode, key),
 			statusCode: response.status,
-			requestId: response.headers.get("x-request-id") ?? response.headers.get("request-id"),
+			requestId: readIdentifier(response.headers.get("x-request-id") ?? response.headers.get("request-id"), key),
 			retryHeader: response.headers.get("retry-after"),
 			retriable: classification.retriable,
 		});
