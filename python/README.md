@@ -710,8 +710,22 @@ OpenAI Responses 和 Chat Completions 会在 SDK 重试前检查错误体。`ins
 3. `AgentRequest` 的 `execution_mode` 默认 `standard`。设置 `ephemeral` 后直接通过 CLI 协议运行单轮任务。`scope` 默认为 `isolated`，使用本机登录须显式选择 `current_account`。受限模式不接受恢复会话、工作目录、工具白名单或原生配置覆盖。Claude Code 禁用持久化和内置工具，Codex 请求临时只读线程并禁止联网。握手不满足限制时拒绝发送提示词。
 4. Codex 生图须单独选择 `ephemeral_image`，将 `output_directory` 指向宿主授权且存在的绝对目录。成功时从 `result.artifacts` 读取本轮 PNG 文件的路径、线程和任务标识。只接收单个不超过 10 MiB 的普通文件。宿主复核归属和访问权限后使用，并负责清理交付文件。
 
+### 图文和附件的限制
+同一条 user 消息可以按顺序放置多段文本、多张图片与文件。API 的 `ImagePart` 接受 URL 或带 MIME 类型的 Base64，文件来源按上表选择。库只构造请求，不主动下载或检查外部引用的内容。传输方式受协议限制，文件类型和上限还会受实际端点与模型约束。
+
+| 接口 | 图片 | 文件与大小 |
+|---|---|---|
+| OpenAI Responses 与 Chat Completions | [图片要求](https://developers.openai.com/api/docs/guides/images-vision)列出 PNG、JPEG、WebP、静态 GIF，整次图片请求至多 512 MB | [文件要求](https://developers.openai.com/api/docs/guides/file-inputs)规定单文件小于 50 MB，同一请求文件合计至多 50 MB。Chat 适配器只收 PDF |
+| Anthropic Messages | [直连视觉接口](https://platform.claude.com/docs/en/build-with-claude/vision)每张图片按 Base64 编码后至多 10 MB | [直连 PDF 接口](https://platform.claude.com/docs/en/build-with-claude/pdf-support)整次请求至多 128 MB。其他平台可能更低 |
+| Gemini | `inlineData` 或 `fileData.fileUri` | [文件输入说明](https://ai.google.dev/gemini-api/docs/file-input-methods)列出内嵌请求 100 MB、PDF 50 MB。具体模型和接入方式须单独核验 |
+| Codex `ephemeral` | 文本后按顺序传入一张或多张 PNG、JPEG，解码后合计至多 4 MiB | 禁止文件、路径或 URL。此限制由库在本地执行 |
+| Claude Code 受限模式、Codex `ephemeral_image` 及两家 `standard` 的统一附件字段 | 不接受 `AgentRequest.images` | 不提供通用文件传入。生图产物与输入能力分开 |
+
+API 表中 MB 数值来自厂商文档。本库不按这些数值统一截断或限制自定义端点。宿主应在交付前按实际接入端点核验文件大小、内容和授权。外部引用缺少可核实的大小时保留未知。目录响应的字节上限只约束目录查询。
+
 ### 单轮请求与模型目录
 - API 目录单页默认最多 4194304 字节。通过 `CatalogOptions` 的 `max_response_bytes` 指定 1 至 4194304，例如 2097152。仅丢弃无有效 ID 的记录时，`discarded_rows` 计数增加。分页未完成或能力声明含糊时检查 `partial` 和告警。重复型号明确否定优先，档位取交集，已知容量取小值。
+- API 请求绑定 `model_info` 时，所选模型的 `vision`、`file_input` 或 `tools` 明确为 false，会在发送对应的图片、文件或工具定义前返回 `SDK_UNSUPPORTED_FEATURE`。能力缺失时仍按协议校验，宿主自行决定是否放行。
 - 仅 Codex `ephemeral` 支持在 `AgentRequest` 传入 `tools` 与 `images`。`model_info` 需绑定所选模型，读图要求 `vision=true`。提示词在前，多张 `ImagePart` 按原顺序追加。只接受标准 Base64 的 PNG、JPEG，合计按解码后 4 MiB 限制。禁止引用外部 URL、文件或本地路径。`ephemeral_image` 专用于生图。
 - `ToolDefinition` 的名称必须唯一，参数定义须为对象类型。通过 [Codex App Server](https://developers.openai.com/codex/app-server/) 单轮 `outputSchema` 限制提案，成功时从 `result.tool_calls` 读取本地 ID、名称和 JSON 对象字符串。库检查名称和 JSON 完整性，宿主按工具定义校验参数值、确认权限并执行。提案不会注册为 CLI 内置工具。
 - 取消单次 API 流使用 `await stream.aclose()`，CLI 用 `await agent.interrupt(run_id)`。保留发起请求时的客户端引用。断流先核对派发证据和用量，OpenAI 与 Anthropic 的 `request_id` 在响应头可得时保留。Token 缺失记未知。关闭重试须将 `common.max_retries` 设为 0。
