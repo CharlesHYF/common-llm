@@ -3,6 +3,7 @@ package io.github.charleshyf.commonllm.agents.codex;
 import com.fasterxml.jackson.databind.JsonNode;
 import io.github.charleshyf.commonllm.core.AgentEvent;
 import io.github.charleshyf.commonllm.core.AgentEventEmitter;
+import io.github.charleshyf.commonllm.core.Recovery;
 import io.github.charleshyf.commonllm.core.AgentEventType;
 import io.github.charleshyf.commonllm.core.AgentResult;
 import io.github.charleshyf.commonllm.core.AgentStatus;
@@ -254,7 +255,15 @@ final class CodexEventMapper {
 	private static ErrorInfo buildTurnError(JsonNode turnError) {
 		String message = JsonSupport.textOrNull(turnError, "message");
 		JsonNode errorInfo = JsonSupport.fieldOrNull(turnError, "codexErrorInfo");
-		return ErrorInfo.builder(ErrorCategory.PROVIDER_ERROR, message == null ? "Codex turn 执行失败" : message)
+		ErrorCategory category = ErrorCategory.PROVIDER_ERROR;
+
+		if (Recovery.isLoginError(message)) {
+			category = ErrorCategory.AUTH_FAILED;
+		} else if (errorInfo != null && errorInfo.toString().toLowerCase(java.util.Locale.ROOT).contains("usagelimitexceeded")) {
+			category = ErrorCategory.QUOTA_EXCEEDED;
+		}
+
+		return ErrorInfo.builder(category, message == null ? "Codex turn 执行失败" : message)
 			.provider(AGENT)
 			.vendorCode(errorInfo == null ? null : JsonSupport.toJson(errorInfo))
 			.build();

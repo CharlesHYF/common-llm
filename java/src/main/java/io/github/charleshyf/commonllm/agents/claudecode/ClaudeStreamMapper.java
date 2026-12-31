@@ -4,6 +4,8 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import io.github.charleshyf.commonllm.core.AgentEvent;
 import io.github.charleshyf.commonllm.core.AgentEventEmitter;
+import io.github.charleshyf.commonllm.core.QuotaWatch;
+import io.github.charleshyf.commonllm.core.Recovery;
 import io.github.charleshyf.commonllm.core.AgentEventType;
 import io.github.charleshyf.commonllm.core.AgentResult;
 import io.github.charleshyf.commonllm.core.AgentStatus;
@@ -33,6 +35,8 @@ final class ClaudeStreamMapper {
 	// raw_vendor_event 中保留的非法行长度，避免把超长内容放进事件
 	private static final int INVALID_LINE_PREVIEW_CODE_POINTS = 1000;
 
+	private final QuotaWatch watch = new QuotaWatch(AGENT, () -> true);
+	private String model = "";
 	private final AgentEventEmitter emitter;
 	private final int maxToolOutputChars;
 	private final Map<String, String> toolNames = new HashMap<>();
@@ -64,6 +68,7 @@ final class ClaudeStreamMapper {
 		String subtype = JsonSupport.textOrNull(message, "subtype");
 
 		if ("system".equals(messageType) && "init".equals(subtype)) {
+			model = message.path("model").asText("");
 			emitter.setSessionId(JsonSupport.textOrNull(message, "session_id"));
 			emitter.emit(AgentEvent.builder(AgentEventType.STARTED).field("model", JsonSupport.textOrNull(message, "model")).field("workingDirectory", JsonSupport.textOrNull(message, "cwd")));
 		} else if ("system".equals(messageType) && "permission_denied".equals(subtype)) {
@@ -80,6 +85,10 @@ final class ClaudeStreamMapper {
 			mapAssistant(message);
 		} else if ("user".equals(messageType)) {
 			mapUser(message);
+		} else if ("rate_limit_event".equals(messageType)) {
+			if (!watch.observe(JsonSupport.toMap(message), model).isEmpty()) {
+				emitRaw(messageType, message);
+			}
 		} else if ("result".equals(messageType)) {
 			mapResult(message);
 		} else {
@@ -202,7 +211,7 @@ final class ClaudeStreamMapper {
 		return new AgentUsage(totalInput, outputTokens, cacheRead, reasoningTokens, totalTokens, JsonSupport.doubleOrNull(resultMessage, "total_cost_usd"), JsonSupport.longOrNull(resultMessage, "num_turns"));
 	}
 
-	private static ErrorInfo buildResultError(JsonNode resultMessage, String subtype) {
+	private ErrorInfo buildResultError(JsonNode resultMessage, String subtype) {
 		List<String> errorMessages = new ArrayList<>();
 		JsonNode errors = JsonSupport.fieldOrNull(resultMessage, "errors");
 
@@ -213,6 +222,23 @@ final class ClaudeStreamMapper {
 		}
 
 		String message = errorMessages.isEmpty() ? "Claude Code 执行失败：" + subtype : String.join("; ", errorMessages);
+		if (Recovery.isLoginError(message) || Recovery.isLoginError(resultMessage.path("result").asText())) {
+			return ErrorInfo.builder(ErrorCategory.AUTH_FAILED, "Claude Code 登录已失效，请重新登录").provider(AGENT).vendorCode(subtype).build();
+		}
+
+		var snapshot = watch.snapshot();
+		var availability = snapshot.getAvailability(model);
+
+		if ("blocked".equals(availability.status())) {
+			for (var window : snapshot.windows()) {
+				if ("blocked".equals(window.status()) && java.util.Objects.equals(window.resetAt(), availability.availableAt())
+					&& ("account".equals(window.scope()) || model.toLowerCase(java.util.Locale.ROOT).contains(window.scope()))) {
+					return ErrorInfo.builder(ErrorCategory.QUOTA_EXCEEDED, "Claude Code 使用额度已达上限").provider(AGENT)
+						.vendorCode(subtype).limit(window.name(), availability.availableAt()).build();
+				}
+			}
+		}
+
 		return ErrorInfo.builder(ErrorCategory.PROVIDER_ERROR, message).provider(AGENT).vendorCode(subtype).build();
 	}
 

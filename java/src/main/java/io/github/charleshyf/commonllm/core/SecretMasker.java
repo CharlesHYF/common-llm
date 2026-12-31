@@ -9,7 +9,7 @@ import java.util.regex.Pattern;
 /**
  * 对日志、异常与配置输出中的密钥做脱敏
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-12-31
  */
 public final class SecretMasker {
 
@@ -74,6 +74,7 @@ public final class SecretMasker {
 		patterns.add(Pattern.compile("(AIza)[A-Za-z0-9_\\-]{20,}"));
 		patterns.add(Pattern.compile("((?i)bearer\\s+)[A-Za-z0-9._\\-]{8,}"));
 		patterns.add(Pattern.compile("((?i)(?:api[_-]?key|x-api-key|token)[\"']?\\s*[:=]\\s*[\"']?)[^\\s\"',}]{6,}"));
+		patterns.add(Pattern.compile("((?i)(?:signature|encrypted_content|reasoning_content|access_token|api_key|password)[\\\"']?\\s*[:=]\\s*)(?:\\\"(?:\\\\.|[^\\\"\\\\])*\\\"|[^\\s,}]+)"));
 		return patterns;
 	}
 }

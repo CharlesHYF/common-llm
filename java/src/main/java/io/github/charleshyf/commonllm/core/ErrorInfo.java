@@ -2,14 +2,17 @@ package io.github.charleshyf.commonllm.core;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.List;
 
 /**
  * 脱敏后的统一错误信息
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-12-31
  */
 public final class ErrorInfo {
 
+	private final Long availableAt;
+	private final String limit;
 	private final ErrorCategory category;
 	private final String message;
 	private final String provider;
@@ -20,18 +23,49 @@ public final class ErrorInfo {
 	private final String cause;
 
 	private ErrorInfo(Builder builder) {
+		this.limit = builder.limit;
+		this.availableAt = builder.availableAt;
 		this.category = builder.category;
 		this.message = SecretMasker.mask(builder.message);
 		this.provider = builder.provider;
 		this.retriable = builder.retriable;
-		this.requestId = builder.requestId;
-		this.vendorCode = builder.vendorCode;
+		this.requestId = SecretMasker.mask(builder.requestId);
+		this.vendorCode = SecretMasker.mask(builder.vendorCode);
 		this.statusCode = builder.statusCode;
 		this.cause = SecretMasker.mask(builder.cause);
 	}
 
 	public static Builder builder(ErrorCategory category, String message) {
 		return new Builder(category, message);
+	}
+
+	public Recovery getRecovery() {
+		return Recovery.from(this, false);
+	}
+
+	public Long getAvailableAt() {
+		return availableAt;
+	}
+
+	public String getLimit() {
+		return limit;
+	}
+
+	public ErrorInfo withRetryAfter(List<String> values) {
+		if (category != ErrorCategory.RATE_LIMITED || values.isEmpty()) {
+			return this;
+		}
+
+		Long seconds = Recovery.retryAfter(values.get(0));
+
+		if (seconds == null) {
+			return this;
+		}
+
+		Builder copy = builder(category, message).provider(provider).vendorCode(vendorCode).requestId(requestId).retriable(retriable).statusCode(statusCode);
+		copy.cause = cause;
+		copy.availableAt = java.time.Instant.now().getEpochSecond() + seconds;
+		return copy.build();
 	}
 
 	public ErrorCategory getCategory() {
@@ -79,6 +113,14 @@ public final class ErrorInfo {
 		contractMap.put("vendorCode", vendorCode);
 		contractMap.put("statusCode", statusCode);
 		contractMap.put("cause", cause);
+		if (limit != null) {
+			contractMap.put("limit", limit);
+		}
+
+		if (availableAt != null) {
+			contractMap.put("availableAt", availableAt);
+		}
+
 		return contractMap;
 	}
 
@@ -100,6 +142,14 @@ public final class ErrorInfo {
 		private String vendorCode;
 		private Integer statusCode;
 		private String cause;
+		private String limit;
+		private Long availableAt;
+
+		public Builder limit(String limit, Long availableAt) {
+			this.limit = limit;
+			this.availableAt = availableAt;
+			return this;
+		}
 
 		private Builder(ErrorCategory category, String message) {
 			this.category = category;

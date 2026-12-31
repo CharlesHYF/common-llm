@@ -9,6 +9,7 @@ import com.openai.errors.OpenAIServiceException;
 import io.github.charleshyf.commonllm.core.CommonLlmException;
 import io.github.charleshyf.commonllm.core.ErrorCategory;
 import io.github.charleshyf.commonllm.core.ErrorInfo;
+import io.github.charleshyf.commonllm.core.Recovery;
 import io.github.charleshyf.commonllm.core.HttpErrorClassifier;
 import io.github.charleshyf.commonllm.core.Usage;
 import okhttp3.Interceptor;
@@ -111,6 +112,16 @@ final class OpenAiSupport {
 			return response;
 		}
 
+		Long delay = Recovery.retryAfter(response.header("Retry-After"));
+
+		if (delay != null) {
+			response = response.newBuilder().header("Retry-After", delay.toString()).build();
+
+			if (delay > 60) {
+				return response.newBuilder().header("x-should-retry", "false").build();
+			}
+		}
+
 		try {
 			byte[] prefix = response.peekBody(65537).bytes();
 
@@ -144,7 +155,7 @@ final class OpenAiSupport {
 			String errorCode = serviceException.code().orElse(null);
 			String vendorCode = errorCode != null ? errorCode : serviceException.type().orElse(null);
 			boolean isQuota = isQuotaError(serviceException.statusCode(), toNode(serviceException.body()));
-			ErrorInfo error = HttpErrorClassifier.buildError(provider, serviceException.statusCode(), vendorCode, serviceException.getMessage(), readRequestId(serviceException.headers()), isQuota, false, null);
+			ErrorInfo error = HttpErrorClassifier.buildError(provider, serviceException.statusCode(), vendorCode, serviceException.getMessage(), readRequestId(serviceException.headers()), isQuota, false, null).withRetryAfter(serviceException.headers().values("retry-after"));
 			return new CommonLlmException(error, exception);
 		}
 

@@ -205,7 +205,7 @@ public final class AnthropicModelClient implements ModelClient {
 			JsonNode errorNode = JsonSupport.fieldOrNull(AnthropicMessagesApi.toNode(serviceException.body()), "error");
 			String vendorCode = JsonSupport.textOrNull(errorNode, "type");
 			String vendorMessage = JsonSupport.textOrNull(errorNode, "message");
-			ErrorInfo error = HttpErrorClassifier.buildError(provider, serviceException.statusCode(), vendorCode, vendorMessage, readRequestId(serviceException.headers()), "billing_error".equals(vendorCode), false, null);
+			ErrorInfo error = HttpErrorClassifier.buildError(provider, serviceException.statusCode(), vendorCode, vendorMessage, readRequestId(serviceException.headers()), "billing_error".equals(vendorCode), false, null).withRetryAfter(serviceException.headers().values("retry-after"));
 			return new CommonLlmException(error, exception);
 		}
 
