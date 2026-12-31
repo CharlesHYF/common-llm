@@ -269,6 +269,7 @@ export interface AgentReasoningPart {
 }
 
 export interface AgentReasoningEvent extends AgentEventBase {
+	interrupted?: boolean;
 	type: "reasoning_started" | "reasoning_delta" | "reasoning_completed";
 	segmentId: string;
 	parentToolUseId: string | null;

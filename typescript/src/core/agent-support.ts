@@ -153,6 +153,31 @@ export class AgentEventFactory {
 		return events;
 	}
 
+	finishReasoning(terminal: AgentEvent): AgentEvent[] {
+		const endings: AgentEvent[] = [];
+		for (const part of this.parts.values()) {
+			if (this.completedParts.has(part.segmentId)) {
+				continue;
+			}
+
+			const base = this.buildBase();
+			const sequence = terminal.sequence;
+			terminal.sequence = base.sequence;
+			this.completedParts.add(part.segmentId);
+			endings.push({
+				...base,
+				sequence,
+				type: "reasoning_completed",
+				segmentId: part.segmentId,
+				parentToolUseId: part.parentToolUseId,
+				delta: null,
+				interrupted: true,
+			});
+		}
+
+		return endings;
+	}
+
 	started(model: string | null, workingDirectory: string): AgentStartedEvent {
 		return {
 			...this.buildBase(),

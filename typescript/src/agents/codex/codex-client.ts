@@ -85,6 +85,12 @@ const CODEX_FEATURES: readonly AgentFeature[] = [
 ];
 
 const CODEX_EVENT_TYPES: readonly AgentEventType[] = [
+	"reasoning_started",
+
+	"reasoning_delta",
+
+	"reasoning_completed",
+
 	"started",
 
 	"message",
@@ -516,6 +522,10 @@ export class CodexAgentClient implements AgentClient {
 		}
 
 		if (isTerminalAgentEvent(event)) {
+			for (const ending of state.factory.finishReasoning(event)) {
+				state.channel.push(ending);
+			}
+
 			state.hasTerminal = true;
 		}
 
