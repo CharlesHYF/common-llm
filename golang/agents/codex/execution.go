@@ -142,6 +142,7 @@ type accountReadResult struct {
 
 // runExecution 单次 run 的状态，只在执行协程内修改
 type runExecution struct {
+	quota              *core.QuotaWatch
 	client             *Client
 	plan               *runPlan
 	builder            *core.AgentEventBuilder
@@ -170,6 +171,7 @@ type runExecution struct {
 // newRunExecution 创建 run 状态
 func newRunExecution(client *Client, plan *runPlan, builder *core.AgentEventBuilder, ctx context.Context) *runExecution {
 	return &runExecution{
+		quota:       core.NewQuotaWatch(core.AgentCodex, func() bool { return true }),
 		client:      client,
 		plan:        plan,
 		builder:     builder,
@@ -533,7 +535,7 @@ func (r *runExecution) buildTerminalEvent(flowErr error, exitCode int) core.Agen
 		case "interrupted":
 			return agentruntime.TerminalCancelled(r.builder, r.finalText, usage, exitCodePtr, core.AgentCodex)
 		default:
-			return agentruntime.TerminalFailed(r.builder, buildTurnError(r.turnError), r.finalText, usage, exitCodePtr)
+			return agentruntime.TerminalFailed(r.builder, r.buildTurnError(r.turnError), r.finalText, usage, exitCodePtr)
 		}
 	}
 
@@ -569,6 +571,10 @@ func (r *runExecution) handleMessage(message *rpcMessage) {
 // handleNotification 把通知映射为标准事件，turn 开始前只记录用量基线与 turn/started
 func (r *runExecution) handleNotification(message *rpcMessage) {
 	switch message.Method {
+	case "account/rateLimits/updated":
+		if _, err := r.quota.Observe(decodeObject(message.Params), r.quotaModel()); err != nil {
+			return
+		}
 	case "thread/tokenUsage/updated":
 		r.handleTokenUsage(message.Params)
 		return
@@ -901,8 +907,15 @@ func parseFileChangeKind(raw json.RawMessage) string {
 	return "update"
 }
 
-// buildTurnError 把失败的 turn 映射为 PROVIDER_ERROR，vendorCode 为 codexErrorInfo 的 JSON
-func buildTurnError(raw json.RawMessage) *core.Error {
+func (r *runExecution) quotaModel() string {
+	if r.threadModel != nil {
+		return *r.threadModel
+	}
+	return ""
+}
+
+// buildTurnError 根据本次运行的失败代码及实际命中的窗口计算恢复时间。
+func (r *runExecution) buildTurnError(raw json.RawMessage) *core.Error {
 	var turnError struct {
 		Message        string `json:"message"`
 		CodexErrorInfo any    `json:"codexErrorInfo"`
@@ -925,8 +938,22 @@ func buildTurnError(raw json.RawMessage) *core.Error {
 	if core.IsLoginError(message) {
 		return core.NewError(core.CategoryAuthFailed, "Codex 登录已失效，请重新登录", core.AgentCodex).WithVendorCode(vendorCode)
 	}
-	if strings.Contains(strings.ToLower(vendorCode), "usagelimitexceeded") {
-		return core.NewError(core.CategoryQuotaExceeded, "Codex 使用额度已达上限", core.AgentCodex).WithVendorCode(vendorCode)
+	if strings.Contains(strings.ToLower(vendorCode), "usagelimitexceeded") || strings.Contains(strings.ToLower(message), "you've hit your usage limit") {
+		failure := core.NewError(core.CategoryQuotaExceeded, "Codex 使用额度已达上限", core.AgentCodex).WithVendorCode(vendorCode)
+		snapshot := r.quota.Snapshot()
+		failure.Info.Limit = core.StringPtr("usage_limit_reached")
+		reset := snapshot.GetAvailability(r.quotaModel()).AvailableAt
+		failure.Info.AvailableAt = reset
+		for _, window := range snapshot.Windows {
+			if window.Status != "blocked" || (window.Scope != "account" && window.Scope != "model:"+r.quotaModel()) {
+				continue
+			}
+			if window.ResetAt == reset || (reset != nil && window.ResetAt != nil && *reset == *window.ResetAt) {
+				failure.Info.Limit = core.StringPtr(window.Name)
+				break
+			}
+		}
+		return failure
 	}
 	return core.NewError(core.CategoryProviderError, message, core.AgentCodex).WithVendorCode(vendorCode)
 }
