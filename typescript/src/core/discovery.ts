@@ -15,7 +15,7 @@ import { isRecord, readRecord, readString } from "./json.js";
 import { resolveExecutable } from "./process.js";
 
 import type { AgentConfig, ProviderConfig } from "../config/types.js";
-import type { ModelCatalog, ModelInfo } from "./catalog.js";
+import type { CatalogOptions, ModelCatalog, ModelInfo } from "./catalog.js";
 import type { JsonRecord } from "./json.js";
 
 const ENDPOINTS = {
@@ -209,11 +209,16 @@ export function resolveEfforts(catalog: ModelCatalog, protocol = ""): ModelCatal
 
 type ReadPage = (cursor: string | null) => Promise<JsonRecord>;
 
-async function readPages(provider: string, kind: string, scope: ModelCatalog["scope"], currentModel: string | null, read: ReadPage): Promise<ModelCatalog> {
+async function readPages(provider: string, kind: string, scope: ModelCatalog["scope"], currentModel: string | null, options: CatalogOptions, read: ReadPage): Promise<ModelCatalog> {
 	const seen = new Set<string>();
 	const models = new Map<string, ModelInfo>();
 	const warnings = new Set<string>();
-	let cursor: string | null = null;
+	let cursor: string | null = options.cursor ?? null;
+	let pageCount = 0;
+
+	if (cursor) {
+		seen.add(cursor);
+	}
 	const isCodex = kind === "codex";
 
 	while (true) {
@@ -228,7 +233,7 @@ async function readPages(provider: string, kind: string, scope: ModelCatalog["sc
 				throw createError(isCodex ? "CLI_PROTOCOL_ERROR" : "PROVIDER_ERROR", "无效的模型目录响应", { provider });
 			}
 		} catch (error) {
-			if (!cursor) {
+			if (pageCount === 0) {
 				if (isCommonLlmError(error)) {
 					throw error;
 				}
@@ -240,8 +245,9 @@ async function readPages(provider: string, kind: string, scope: ModelCatalog["sc
 			break;
 		}
 
+		pageCount += 1;
 		for (const row of rows) {
-			if (isRecord(row) && (row.hidden === true || row.lifecycle === "retired")) {
+			if (isRecord(row) && ((row.hidden === true && !options.includeHidden) || row.lifecycle === "retired")) {
 				continue;
 			}
 
@@ -278,8 +284,9 @@ async function readPages(provider: string, kind: string, scope: ModelCatalog["sc
 			warnings.add("missing_cursor");
 		} else if (seen.has(next)) {
 			warnings.add("repeated_cursor");
-		} else if (seen.size >= MAX_PAGES - 1) {
+		} else if (pageCount >= (options.maxPages ?? MAX_PAGES)) {
 			warnings.add("page_limit");
+			cursor = next;
 		} else {
 			seen.add(next);
 			cursor = next;
@@ -304,7 +311,7 @@ async function readPages(provider: string, kind: string, scope: ModelCatalog["sc
 	};
 }
 
-export async function listApiModels(provider: string, config: ProviderConfig, scope: ModelCatalog["scope"]): Promise<ModelCatalog> {
+export async function listApiModels(provider: string, config: ProviderConfig, scope: ModelCatalog["scope"], options: CatalogOptions = {}): Promise<ModelCatalog> {
 	const kind = config.type;
 	let base = (config.base_url || ENDPOINTS[kind]).replace(/\/+$/, "");
 	const key = config.api_key ?? "";
@@ -326,13 +333,17 @@ export async function listApiModels(provider: string, config: ProviderConfig, sc
 		headers.set("Authorization", "Bearer " + key);
 	}
 
-	const signal = AbortSignal.timeout(Math.max(1, Math.round(config.timeout_seconds * 1000)));
+	const signal = AbortSignal.timeout(Math.max(1, Math.round((options.timeoutSeconds ?? config.timeout_seconds) * 1000)));
 
-	return readPages(provider, kind, scope, config.default_model ?? null, async (cursor) => {
+	return readPages(provider, kind, scope, config.default_model ?? null, options, async (cursor) => {
 		const url = new URL(base + "/models");
 
 		if (cursor) {
 			url.searchParams.set(param, cursor);
+		}
+
+		if (options.limit) {
+			url.searchParams.set(kind === "gemini" ? "pageSize" : "limit", String(options.limit));
 		}
 
 		const response = await fetch(url, {
@@ -490,9 +501,13 @@ export async function withCodexProbe<T>(config: AgentConfig, environment: NodeJS
 	}
 }
 
-export function listCodexModels(config: AgentConfig, environment: NodeJS.ProcessEnv, scope: ModelCatalog["scope"]): Promise<ModelCatalog> {
-	return withCodexProbe(config, environment, scope, (call) => readPages("codex", "codex", scope, null, (cursor) => {
-		const params: JsonRecord = { includeHidden: false };
+export function listCodexModels(config: AgentConfig, environment: NodeJS.ProcessEnv, scope: ModelCatalog["scope"], options: CatalogOptions = {}): Promise<ModelCatalog> {
+	return withCodexProbe(config, environment, scope, (call) => readPages("codex", "codex", scope, null, options, (cursor) => {
+		const params: JsonRecord = { includeHidden: options.includeHidden ?? false };
+
+		if (options.limit) {
+			params.limit = options.limit;
+		}
 
 		if (cursor) {
 			params.cursor = cursor;

@@ -46,6 +46,30 @@ export function validateSelection(model: ModelInfo | null | undefined, provider:
 	}
 }
 
+export interface CatalogOptions {
+	source?: string;
+	cursor?: string;
+	limit?: number;
+	maxPages?: number;
+	includeHidden?: boolean;
+	timeoutSeconds?: number;
+}
+
+export function validateCatalogOptions(kind: string, provider: string, options: CatalogOptions): void {
+	const source = kind === "api" ? "models" : provider === "codex" ? "model/list" : "list_models";
+	const { limit, cursor, maxPages, includeHidden, timeoutSeconds } = options;
+
+	if ((options.source !== undefined && source !== options.source)
+		|| (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 1000))
+		|| (maxPages !== undefined && (!Number.isInteger(maxPages) || maxPages < 1 || maxPages > 64))
+		|| (includeHidden !== undefined && typeof includeHidden !== "boolean")
+		|| (timeoutSeconds !== undefined && (!Number.isFinite(timeoutSeconds) || timeoutSeconds <= 0 || timeoutSeconds > 86400))
+		|| (cursor !== undefined && (typeof cursor !== "string" || !cursor.trim()))
+		|| (source === "list_models" && (limit || cursor || includeHidden))) {
+		throw createError("CONFIG_INVALID", "目录来源或分页选项无效", { provider });
+	}
+}
+
 export interface ModelInfo {
 	allowedEfforts?: string[];
 	provider?: string | null;

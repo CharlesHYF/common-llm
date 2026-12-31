@@ -4,7 +4,7 @@
  * 修改日期：2026-12-31
  */
 
-import { bindCatalog, originOf } from "./core/catalog.js";
+import { bindCatalog, originOf, validateCatalogOptions } from "./core/catalog.js";
 import { listClaudeModels } from "./agents/claude-code/claude-code-catalog.js";
 import { ClaudeCodeAgentClient } from "./agents/claude-code/claude-code-client.js";
 import { CodexAgentClient } from "./agents/codex/codex-client.js";
@@ -25,7 +25,7 @@ import { OpenAiImageClient } from "./providers/openai/openai-image-client.js";
 import type { ConfigProvider } from "./config/config-provider.js";
 import type { CommonLlmConfig, CommonLlmConfigInput } from "./config/types.js";
 import type { QuotaSnapshot } from "./core/quota.js";
-import type { ModelCatalog } from "./core/catalog.js";
+import type { CatalogOptions, ModelCatalog } from "./core/catalog.js";
 import type { AgentClient, EmbeddingClient, ImageClient, ModelClient } from "./core/clients.js";
 import type {
 	AgentCapability,
@@ -205,7 +205,7 @@ export class CommonLlm {
 	/**
 	 * 查询指定来源的模型，只有显式选择 current_account 才读取用户配置
 	 */
-	async listModels(sourceType: string, provider: string, scope: ModelCatalog["scope"] = "isolated"): Promise<ModelCatalog> {
+	async listModels(sourceType: string, provider: string, scope: ModelCatalog["scope"] = "isolated", options: CatalogOptions = {}): Promise<ModelCatalog> {
 		const generation = this.generation;
 
 		if (generation.isClosed || generation.isRetired || (scope !== "isolated" && scope !== "current_account")) {
@@ -215,21 +215,27 @@ export class CommonLlm {
 		generation.activeCalls += 1;
 
 		try {
+			validateCatalogOptions(sourceType, provider, options);
 			let result: ModelCatalog;
 
 			if (sourceType === "api") {
 				this.model(provider);
-				result = await listApiModels(provider, generation.config.providers[provider], scope);
+				result = await listApiModels(provider, generation.config.providers[provider], scope, options);
 			} else if (sourceType === "cli" && (provider === "claude_code" || provider === "codex")) {
 				this.agent(provider);
 				const query = provider === "codex" ? listCodexModels : listClaudeModels;
-				result = await query(generation.config.agents[provider], this.options.environment ?? process.env, scope);
+				const config = generation.config.agents[provider];
+				result = await query({ ...config, timeout_seconds: options.timeoutSeconds ?? config.timeout_seconds }, this.options.environment ?? process.env, scope, options);
 			} else {
 				throw createError("SDK_UNSUPPORTED_FEATURE", "当前来源不支持模型目录查询", { provider });
 			}
 
 			if (this.generation !== generation || generation.isRetired) {
 				throw createError("CONFIG_INVALID", "模型查询期间配置已失效", { provider });
+			}
+
+			if (options.source && result.source !== options.source) {
+				throw createError("CONFIG_INVALID", "未取得指定目录来源", { provider });
 			}
 
 			bindCatalog(result, sourceType === "api" ? this.model(provider) : this.agent(provider as AgentName));
@@ -245,15 +251,16 @@ export class CommonLlm {
 		return !generation.isClosed && !generation.isRetired && !!client && !!catalog.observedAt && originOf(catalog) === originOf(client);
 	}
 
-	async refreshModels(sourceType: string, provider: string, scope: ModelCatalog["scope"] = "isolated"): Promise<ModelCatalog> {
+	async refreshModels(sourceType: string, provider: string, scope: ModelCatalog["scope"] = "isolated", options: CatalogOptions = {}): Promise<ModelCatalog> {
 		const generation = this.generation;
-		const key = JSON.stringify([sourceType, provider, scope]);
+		validateCatalogOptions(sourceType, provider, options);
+		const key = JSON.stringify([sourceType, provider, scope, options.source, options.cursor, options.limit, options.maxPages, options.includeHidden, options.timeoutSeconds]);
 		const pending = this.refreshes.get(generation) ?? new Map<string, Promise<ModelCatalog>>();
 		this.refreshes.set(generation, pending);
 		let query = pending.get(key);
 
 		if (!query) {
-			query = this.listModels(sourceType, provider, scope);
+			query = this.listModels(sourceType, provider, scope, options);
 			pending.set(key, query);
 		}
 

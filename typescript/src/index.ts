@@ -50,7 +50,7 @@ export { GeminiEmbeddingClient, GeminiImageClient, GeminiModelClient } from "./p
 export { OpenAiEmbeddingClient, OpenAiImageClient, OpenAiModelClient } from "./providers/openai/index.js";
 export { VERSION } from "./version.js";
 
-export type { ModelCatalog, ModelInfo } from "./core/catalog.js";
+export type { CatalogOptions, ModelCatalog, ModelInfo } from "./core/catalog.js";
 export type { CommonLlmOptions } from "./common-llm.js";
 export type * from "./config/index.js";
 export type * from "./core/index.js";
