@@ -102,9 +102,20 @@ function mergeDeclarations(model: ModelInfo, other: ModelInfo): void {
 			model.serviceTiers = other.serviceTiers;
 			model.supportsFastMode = other.supportsFastMode;
 		} else {
-			model.serviceTiers = intersect(model.serviceTiers ?? [], other.serviceTiers ?? []) ?? [];
-			model.supportsFastMode = model.supportsFastMode && other.supportsFastMode && (model.serviceTiers.includes("fast") || model.serviceTiers.includes("priority"));
+			if (!model.serviceTiers?.length && model.supportsFastMode) {
+				model.serviceTiers = other.serviceTiers;
+			} else if (other.serviceTiers?.length || !other.supportsFastMode) {
+				model.serviceTiers = intersect(model.serviceTiers ?? [], other.serviceTiers ?? []) ?? [];
+			}
+
+			const tiers = model.serviceTiers ?? [];
+			const hasFastTier = (!tiers.length && !other.serviceTiers?.length) || tiers.includes("fast") || tiers.includes("priority");
+			model.supportsFastMode = model.supportsFastMode && other.supportsFastMode && hasFastTier;
 		}
+	}
+
+	if (model.supportsFastMode === false && "fast" in flags) {
+		flags.fast = false;
 	}
 
 	model.maxInputTokens = minimum(model.maxInputTokens, other.maxInputTokens);
@@ -220,11 +231,18 @@ export function readModel(row: JsonRecord, kind: string): ModelInfo | null {
 		capabilities.embeddings = methods.includes("embedContent") || methods.includes("batchEmbedContents");
 	}
 
-	for (const key of ["tools", "reasoning", "vision", "file_input"]) {
+	for (const key of ["tools", "reasoning", "vision", "file_input", "fast"]) {
 		for (const value of [row["supports_" + key], features[key]]) {
 			if (typeof value === "boolean") {
 				capabilities[key] = value && capabilities[key] !== false;
 			}
+		}
+	}
+
+	for (const flag of [row.supportsFastMode, row.supports_fast_mode, capabilities.fast]) {
+		if (typeof flag === "boolean") {
+			supportsFastMode = flag && supportsFastMode !== false;
+			capabilities.fast = supportsFastMode;
 		}
 	}
 
@@ -324,7 +342,7 @@ function hasInvalidDeclaration(row: JsonRecord): boolean {
 		return true;
 	}
 
-	for (const key of ["tools", "reasoning", "vision", "file_input"]) {
+	for (const key of ["tools", "reasoning", "vision", "file_input", "fast"]) {
 		if ("supports_" + key in row && typeof row["supports_" + key] !== "boolean") {
 			return true;
 		}

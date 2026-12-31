@@ -16,7 +16,7 @@ export function resolveTier(reasoning: Reasoning | null | undefined, model: Mode
 	const { fast, serviceTier } = reasoning;
 	const isFast = fast || serviceTier === "fast" || serviceTier === "priority";
 
-	if ((fast != null && (typeof fast !== "boolean" || serviceTier != null)) || (isFast && model?.supportsFastMode === false)) {
+	if ((fast != null && (typeof fast !== "boolean" || serviceTier != null)) || (isFast && (model?.supportsFastMode === false || model?.capabilities?.fast === false))) {
 		throw createError("CONFIG_INVALID", "快速模式不可用或与服务等级冲突", { provider });
 	}
 
@@ -83,7 +83,7 @@ export function validateNativeTier(model: ModelInfo | null | undefined, options:
 		for (const key of ["service_tier", "serviceTier", "serviceTierForTurn", "fastMode", "fast_mode", "speed"]) {
 			const value = (values as Record<string, unknown>)[key];
 			const isTier = value === "priority" || value === "fast";
-			if ((isTier || value === true || value === "true") && (model.supportsFastMode === false || (isTier && model.serviceTiers?.length && !model.serviceTiers.includes(value)))) {
+			if ((isTier || value === true || value === "true") && (model.supportsFastMode === false || model.capabilities?.fast === false || (isTier && model.serviceTiers?.length && !model.serviceTiers.includes(value)))) {
 				throw createError("CONFIG_INVALID", "模型不支持原生快速参数", { provider });
 			}
 		}
