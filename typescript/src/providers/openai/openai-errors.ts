@@ -60,17 +60,17 @@ export const fetchOpenAi: typeof fetch = async (input, init) => {
 		return response;
 	}
 
+	const delay = retryAfter(response.headers.get("retry-after"));
 	let payload: unknown;
 
 	try {
 		payload = await response.clone().json();
 	} catch {
-		return response;
+		// 纯文本或空响应仍需遵守服务端的等待时间
+		payload = null;
 	}
 
 	const body = isRecord(payload) && isRecord(payload.error) ? payload.error : payload;
-
-	const delay = retryAfter(response.headers.get("retry-after"));
 
 	if (!isQuotaError(response.status, body) && delay === null) {
 		return response;
