@@ -16,7 +16,7 @@ from typing import Any
 from common_llm.config.models import AgentConfig
 from common_llm.core.agent_support import resolve_executable
 from common_llm.core.catalog import ModelCatalog, ModelInfo
-from common_llm.core.discovery import help_catalog
+from common_llm.core.discovery import help_catalog, read_context_window
 from common_llm.core.errors import CommonLlmError, ErrorCategory, build_error
 
 _AGENT = "claude_code"
@@ -125,6 +125,7 @@ def _parse_catalog(replies: dict[str, Any], scope: str) -> ModelCatalog:
                 description=_text(row.get("description")),
                 aliases=previous.aliases if previous else [],
                 declared_efforts=_read_efforts(row),
+                context_window_tokens=read_context_window(row),
                 supports_fast_mode=_flag(row.get("supportsFastMode")),
                 supports_auto_mode=_flag(row.get("supportsAutoMode")),
             )

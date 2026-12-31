@@ -83,6 +83,7 @@ class ModelInfo(ContractModel):
     effort_descriptions: dict[str, str] = Field(default_factory=dict)
     service_tiers: list[str] = Field(default_factory=list)
     methods: list[str] = Field(default_factory=list)
+    context_window_tokens: int | None = Field(default=None, exclude_if=lambda value: value is None)
     max_input_tokens: int | None = None
     max_output_tokens: int | None = None
     selectable_efforts: list[str] | None = None

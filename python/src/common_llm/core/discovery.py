@@ -138,6 +138,56 @@ class CodexProbe:
         raise _protocol_error()
 
 
+def read_context_window(row: dict[str, Any]) -> int | None:
+    value = _limit(row.get("context_window", row.get("contextWindow", row.get("contextWindowTokens", row.get("max_context_window")))))
+    percent = _limit(row.get("effective_context_window_percent", row.get("effectiveContextWindowPercent", 100)))
+    if value is None or value > 9007199254740991 or percent is None or percent > 100:
+        return None
+
+    return value * percent // 100 or None
+
+
+def _intersect(first: list[str] | None, second: list[str] | None) -> list[str] | None:
+    if first is None:
+        return second
+
+    if second is None:
+        return first
+
+    levels = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent")
+    common = set(first).intersection(second)
+    return sorted(common, key=lambda value: (levels.index(value) if value in levels else len(levels), value))
+
+
+def _minimum(first: int | None, second: int | None) -> int | None:
+    if first is None or second is None:
+        return first or second
+
+    return min(first, second)
+
+
+def merge_declarations(model: ModelInfo, other: ModelInfo) -> None:
+    for key, value in other.capabilities.items():
+        model.capabilities[key] = value and model.capabilities.get(key, True)
+
+    model.declared_efforts = _intersect(model.declared_efforts, other.declared_efforts)
+    if model.default_effort != other.default_effort or (model.declared_efforts is not None and model.default_effort not in model.declared_efforts):
+        model.default_effort = None
+
+    if other.supports_fast_mode is not None:
+        if model.supports_fast_mode is None:
+            model.service_tiers = other.service_tiers
+            model.supports_fast_mode = other.supports_fast_mode
+        else:
+            model.service_tiers = _intersect(model.service_tiers, other.service_tiers) or []
+            has_fast_tier = bool({"fast", "priority"}.intersection(model.service_tiers))
+            model.supports_fast_mode = model.supports_fast_mode and other.supports_fast_mode and has_fast_tier
+
+    model.max_input_tokens = _minimum(model.max_input_tokens, other.max_input_tokens)
+    model.max_output_tokens = _minimum(model.max_output_tokens, other.max_output_tokens)
+    model.context_window_tokens = _minimum(model.context_window_tokens, other.context_window_tokens)
+
+
 def _read_model(row: dict[str, Any], provider_type: str) -> ModelInfo | None:
     model_id = _text(row.get("id"))
     methods: list[str] = []
@@ -152,7 +202,14 @@ def _read_model(row: dict[str, Any], provider_type: str) -> ModelInfo | None:
     if provider_type == "codex":
         model_id = _text(row.get("model")) or model_id
 
-    if not model_id:
+    field = "id"
+    if provider_type == "gemini":
+        field = "name"
+    elif provider_type == "codex" and _text(row.get("model")):
+        field = "model"
+
+    identity = row.get(field)
+    if not model_id or not isinstance(identity, str) or identity != identity.strip() or not identity.isprintable() or model_id != model_id.strip():
         return None
 
     model = ModelInfo(
@@ -164,6 +221,7 @@ def _read_model(row: dict[str, Any], provider_type: str) -> ModelInfo | None:
         methods=methods,
         version=_text(row.get("version")),
         lifecycle=_text(row.get("lifecycle")),
+        context_window_tokens=read_context_window(row),
         max_input_tokens=_limit(row.get("inputTokenLimit")) or _limit(row.get("max_input_tokens")),
         max_output_tokens=_limit(row.get("outputTokenLimit")) or _limit(row.get("max_tokens")),
     )
@@ -220,6 +278,23 @@ def _read_model(row: dict[str, Any], provider_type: str) -> ModelInfo | None:
 
         model.supports_fast_mode = "fast" in model.service_tiers or "priority" in model.service_tiers
 
+    for key in ("tools", "reasoning"):
+        for value in (row.get("supports_" + key), capabilities.get(key) if isinstance(capabilities, dict) else None):
+            if isinstance(value, bool):
+                model.capabilities[key] = value and model.capabilities.get(key, True)
+
+    alternate = row.get("reasoning_efforts")
+    if isinstance(alternate, list):
+        declared: list[str] = []
+        for entry in alternate:
+            if isinstance(entry, str) and entry.strip() and entry.strip() not in declared:
+                declared.append(entry.strip())
+
+        model.declared_efforts = _intersect(model.declared_efforts, declared)
+
+    if model.capabilities.get("reasoning") is False:
+        model.declared_efforts = []
+
     return model
 
 
@@ -236,7 +311,7 @@ class CatalogPages:
         if options.cursor:
             self.seen.add(options.cursor)
 
-        self.ids: set[str] = set()
+        self.ids: dict[str, ModelInfo] = {}
         self.catalog = ModelCatalog(
             next_cursor=options.cursor, provider=provider, source_type="cli" if kind == "codex" else "api",
             source="model/list" if kind == "codex" else "models", scope=scope, status="complete", models=[], current_model=current,
@@ -267,7 +342,9 @@ class CatalogPages:
 
             if model.id not in self.ids:
                 self.catalog.models.append(model)
-                self.ids.add(model.id)
+                self.ids[model.id] = model
+            else:
+                merge_declarations(self.ids[model.id], model)
 
         if self.kind in ("gemini", "codex"):
             raw = page.get("nextPageToken" if self.kind == "gemini" else "nextCursor")
