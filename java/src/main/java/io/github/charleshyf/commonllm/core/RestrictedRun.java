@@ -21,6 +21,7 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
@@ -31,6 +32,11 @@ import java.util.concurrent.TimeUnit;
  */
 public final class RestrictedRun {
 	private static final int MAX_IMAGE = 10 * 1024 * 1024;
+	private static final Set<String> AUTH_CODES = Set.of("invalid_api_key", "authentication_error", "authentication_failed", "unauthorized", "authenticationFailed");
+	private static final Set<String> BILLING_CODES = Set.of("insufficient_balance", "credit_balance_exhausted", "billing_error");
+	private static final Set<String> QUOTA_CODES = Set.of("insufficient_quota", "organization_spend_limit_exceeded", "organization_usage_limit_exceeded", "project_spend_limit_exceeded", "api_key_spend_limit_exceeded");
+	private static final Set<String> USAGE_CODES = Set.of("usageLimitExceeded", "usage_limit_reached");
+	private static final Set<String> RATE_CODES = Set.of("rate_limit_exceeded", "rate_limit_error", "rateLimitExceeded", "rate_limit");
 	private final AgentConfig config;
 	private final QuotaWatch quota;
 	private final AgentRequest request;
@@ -49,6 +55,8 @@ public final class RestrictedRun {
 	private AgentUsage usage;
 	private AgentArtifact artifact;
 	private String text = "";
+	private String claudeError = "";
+	private Integer claudeStatus;
 	private final ObjectNode task = JsonSupport.newObject();
 	private final List<String> names = new ArrayList<>();
 	private final List<ToolCall> calls = new ArrayList<>();
@@ -311,6 +319,40 @@ public final class RestrictedRun {
 		}
 	}
 
+	private static Integer readClaudeStatus(JsonNode packet) {
+		JsonNode status = packet.path("api_error_status");
+		if (!status.isIntegralNumber() || !status.canConvertToInt() || status.intValue() < 400 || status.intValue() > 599) {
+			return null;
+		}
+
+		return status.intValue();
+	}
+
+	private static boolean isAccountError(String code) {
+		return AUTH_CODES.contains(code) || BILLING_CODES.contains(code) || QUOTA_CODES.contains(code) || USAGE_CODES.contains(code);
+	}
+
+	private static String parseClaudeError(String code, String message) {
+		if (isAccountError(code)) {
+			return code;
+		}
+
+		String text = message.toLowerCase(java.util.Locale.ROOT);
+		if (Recovery.isLoginError(text) || text.contains("invalid api key") || text.contains("invalid x-api-key")) {
+			return "authentication_failed";
+		}
+
+		if (text.contains("credit balance is too low") || text.contains("insufficient balance")) {
+			return "insufficient_balance";
+		}
+
+		if (text.contains("hit your limit") || text.contains("hit your usage limit") || text.contains("usage limit reached")) {
+			return "usage_limit_reached";
+		}
+
+		return RATE_CODES.contains(code) ? code : "";
+	}
+
 	private ErrorInfo buildFailure(JsonNode packet) {
 		JsonNode detail = packet.path("error").isObject() ? packet.get("error") : packet;
 		JsonNode raw = detail.path("codexErrorInfo");
@@ -319,22 +361,56 @@ public final class RestrictedRun {
 		String model = request.getModel() == null ? "" : request.getModel();
 		var snapshot = quota.snapshot();
 		var availability = snapshot.getAvailability(model);
-		String message = detail.path("message").asText() + packet.path("result").asText() + packet.path("errors");
-		ErrorCategory category = ErrorCategory.PROVIDER_ERROR;
-		boolean hasWindow = false;
-		if (List.of("invalid_api_key", "authentication_error", "unauthorized", "authenticationFailed", "401").contains(code) || Recovery.isLoginError(message)) {
-			category = ErrorCategory.AUTH_FAILED;
-		} else if (List.of("insufficient_quota", "insufficient_balance", "credit_balance_exhausted", "billing_error", "organization_spend_limit_exceeded", "organization_usage_limit_exceeded", "project_spend_limit_exceeded", "api_key_spend_limit_exceeded").contains(code)) {
-			category = ErrorCategory.QUOTA_EXCEEDED;
-		} else if ("blocked".equals(availability.status()) || List.of("usageLimitExceeded", "usage_limit_reached").contains(code)) {
-			category = ErrorCategory.QUOTA_EXCEEDED;
-			hasWindow = "blocked".equals(availability.status());
-		} else if (List.of("rate_limit_exceeded", "rate_limit_error", "rateLimitExceeded", "rate_limit", "429").contains(code)) {
-			category = ErrorCategory.RATE_LIMITED;
+		String message = detail.path("message").asText("");
+		if (message.isEmpty()) {
+			JsonNode errors = packet.path("errors");
+			message = errors.isArray() && !errors.isEmpty() ? errors.toString() : errors.asText("");
 		}
 
-		var failure = ErrorInfo.builder(category, "CLI 明确返回任务失败").provider(config.getName()).retriable(false);
-		if (category != ErrorCategory.PROVIDER_ERROR && code.matches("[a-zA-Z_]{1,64}")) {
+		if (message.isEmpty()) {
+			message = packet.path("result").asText("");
+		}
+
+		Integer status = null;
+		if (AgentConfig.AGENT_CLAUDE_CODE.equals(config.getName())) {
+			status = readClaudeStatus(packet);
+			if (status == null) {
+				status = claudeStatus;
+			}
+
+			if (detail != packet && code.isEmpty()) {
+				code = detail.path("type").asText("");
+			}
+
+			code = parseClaudeError(code, message);
+			if (code.isEmpty()) {
+				code = claudeError;
+			}
+		}
+
+		ErrorCategory category = ErrorCategory.PROVIDER_ERROR;
+		String description = "CLI 明确返回任务失败";
+		boolean hasWindow = false;
+		if (AUTH_CODES.contains(code) || "401".equals(code) || Integer.valueOf(401).equals(status) || Recovery.isLoginError(message)) {
+			category = ErrorCategory.AUTH_FAILED;
+			description = "CLI 登录失效或 API 密钥无效";
+		} else if (BILLING_CODES.contains(code)) {
+			category = ErrorCategory.QUOTA_EXCEEDED;
+			description = "CLI 账户余额不足或账单受限";
+		} else if (QUOTA_CODES.contains(code)) {
+			category = ErrorCategory.QUOTA_EXCEEDED;
+			description = "CLI 账户额度或预算耗尽";
+		} else if ("blocked".equals(availability.status()) || USAGE_CODES.contains(code)) {
+			category = ErrorCategory.QUOTA_EXCEEDED;
+			description = "CLI 使用额度已达上限";
+			hasWindow = "blocked".equals(availability.status());
+		} else if (RATE_CODES.contains(code) || "429".equals(code) || Integer.valueOf(429).equals(status)) {
+			category = ErrorCategory.RATE_LIMITED;
+			description = "CLI 请求受到限流";
+		}
+
+		var failure = ErrorInfo.builder(category, description).provider(config.getName()).retriable(false).statusCode(status);
+		if (isAccountError(code) || RATE_CODES.contains(code)) {
 			failure.vendorCode(code);
 		}
 
@@ -437,6 +513,12 @@ public final class RestrictedRun {
 				throw denied();
 			}
 
+			if ("assistant".equals(type)) {
+				claudeError = parseClaudeError(reply.path("error").asText(""), "");
+				claudeStatus = readClaudeStatus(reply);
+				continue;
+			}
+
 			if ("result".equals(type)) {
 				JsonNode row = reply.path("usage");
 				if (row.isObject()) {
@@ -456,7 +538,7 @@ public final class RestrictedRun {
 
 				String reason = reply.path("subtype").asText();
 				JsonNode failed = reply.path("is_error");
-				if (!failed.isBoolean() || (failed.asBoolean() ? !reason.startsWith("error_") : !"success".equals(reason))) {
+				if (!failed.isBoolean() || (!"success".equals(reason) && !(failed.asBoolean() && reason.startsWith("error_")))) {
 					throw invalid();
 				}
 
