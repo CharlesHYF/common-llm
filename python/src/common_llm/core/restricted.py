@@ -223,7 +223,11 @@ class _Conversation:
                 )))
 
             reason = str(packet.get("subtype") or "")
-            self.finish(reason, reason == "success" and packet.get("is_error") is False, str(packet.get("result") or ""))
+            is_error = packet.get("is_error")
+            if not ((is_error is True and reason.startswith("error_")) or (is_error is False and reason == "success")):
+                raise self.invalid
+
+            self.finish(reason, not is_error, str(packet.get("result") or ""))
             return
 
     async def call(self, index: int, method: str, params: dict[str, Any]) -> dict[str, Any]:
@@ -309,6 +313,14 @@ class _Conversation:
             if method == "turn/completed":
                 final = event.get("turn") or {}
                 if final.get("id") != turn_id or not final.get("status"):
+                    raise self.invalid
+
+                if final["status"] == "interrupted":
+                    self.execution.vendor_finish_reason = "interrupted"
+                    self.run.emit(self.factory.cancelled())
+                    return
+
+                if final["status"] not in ("failed", "completed"):
                     raise self.invalid
 
                 self.execution.record_tier(final.get("serviceTier"))
