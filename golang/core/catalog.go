@@ -13,12 +13,13 @@ import (
 
 // CatalogOptions 限定目录来源、起始游标、单页数量与查询范围。
 type CatalogOptions struct {
-	Source         string
-	Cursor         string
-	Limit          int
-	MaxPages       int
-	IncludeHidden  bool
-	TimeoutSeconds float64
+	Source           string
+	Cursor           string
+	Limit            int
+	MaxPages         int
+	IncludeHidden    bool
+	TimeoutSeconds   float64
+	MaxResponseBytes int
 }
 
 func ResolveCatalogOptions(kind, provider string, values []CatalogOptions) (CatalogOptions, error) {
@@ -36,6 +37,10 @@ func ResolveCatalogOptions(kind, provider string, values []CatalogOptions) (Cata
 			source = "model/list"
 		}
 	}
+	if options.MaxResponseBytes < 0 || options.MaxResponseBytes > 4194304 || (kind != "api" && options.MaxResponseBytes != 0) {
+		return options, NewError(CategoryConfigInvalid, "目录响应字节上限无效", provider)
+	}
+
 	if len(values) > 1 || (options.Source != "" && source != options.Source) || options.Limit < 0 || options.Limit > 1000 || options.MaxPages < 1 || options.MaxPages > 64 ||
 		(options.Cursor != "" && strings.TrimSpace(options.Cursor) == "") || math.IsNaN(options.TimeoutSeconds) || options.TimeoutSeconds < 0 || options.TimeoutSeconds > 86400 ||
 		(source == "list_models" && (options.Cursor != "" || options.Limit != 0 || options.IncludeHidden)) {
@@ -94,6 +99,7 @@ type ModelCatalog struct {
 	ObservedAt    int64 `json:"-"`
 	origin        *ModelOrigin
 	NextCursor    *string     `json:"nextCursor"`
+	DiscardedRows int         `json:"discardedRows,omitempty"`
 	Warnings      []string    `json:"warnings"`
 	Provider      string      `json:"provider"`
 	SourceType    string      `json:"sourceType"`

@@ -120,6 +120,40 @@ func mergeDeclarations(model *core.ModelInfo, other core.ModelInfo) {
 	model.ContextWindowTokens = minimum(model.ContextWindowTokens, other.ContextWindowTokens)
 }
 
+func hasInvalidDeclaration(row map[string]any) bool {
+	flags, ok := row["capabilities"].(map[string]any)
+	if _, exists := row["capabilities"]; exists && !ok {
+		return true
+	}
+	for _, key := range []string{"tools", "reasoning"} {
+		if value, exists := row["supports_"+key]; exists {
+			if _, ok := value.(bool); !ok {
+				return true
+			}
+		}
+		if value, exists := flags[key]; exists {
+			if nested, ok := value.(map[string]any); ok {
+				value = nested["supported"]
+			}
+			if _, ok := value.(bool); !ok {
+				return true
+			}
+		}
+	}
+	if value, exists := row["reasoning_efforts"]; exists {
+		levels, ok := value.([]any)
+		if !ok {
+			return true
+		}
+		for _, raw := range levels {
+			if level, ok := raw.(string); !ok || strings.TrimSpace(level) == "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func readModel(row map[string]any, kind string) core.ModelInfo {
 	id := text(row, "id")
 	if kind == "gemini" {
@@ -304,10 +338,12 @@ func ReadPages(provider, kind, scope, current string, options core.CatalogOption
 			}
 			model := readModel(row, kind)
 			if model.ID == "" {
-				if !slices.Contains(catalog.Warnings, "invalid_model") {
-					catalog.Warnings = append(catalog.Warnings, "invalid_model")
-				}
+				catalog.DiscardedRows++
 				continue
+			}
+
+			if kind != "codex" && hasInvalidDeclaration(row) && !slices.Contains(catalog.Warnings, "invalid_capabilities") {
+				catalog.Warnings = append(catalog.Warnings, "invalid_capabilities")
 			}
 
 			if len(model.Methods) > 0 && !slices.Contains(model.Methods, "generateContent") && !slices.Contains(model.Methods, "streamGenerateContent") {
@@ -409,8 +445,8 @@ func ListAPIModels(ctx context.Context, settings config.ProviderConfig, scope st
 		}
 
 		defer response.Body.Close()
-		const maxBytes = 4 * 1024 * 1024
-		body, err := io.ReadAll(io.LimitReader(response.Body, maxBytes+1))
+		maxBytes := cmp.Or(options.MaxResponseBytes, 4*1024*1024)
+		body, err := io.ReadAll(io.LimitReader(response.Body, int64(maxBytes)+1))
 		var page map[string]any
 		if response.StatusCode != http.StatusOK {
 			if len(body) <= maxBytes && err == nil && json.Unmarshal(body, &page) == nil {
