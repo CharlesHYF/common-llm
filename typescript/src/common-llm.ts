@@ -26,7 +26,7 @@ import type { ConfigProvider } from "./config/config-provider.js";
 import type { CommonLlmConfig, CommonLlmConfigInput } from "./config/types.js";
 import type { QuotaSnapshot } from "./core/quota.js";
 import type { CatalogOptions, ModelCatalog } from "./core/catalog.js";
-import type { AgentClient, EmbeddingClient, ImageClient, ModelClient } from "./core/clients.js";
+import type { EmbeddingClient, ImageClient, LoginAgentClient, ModelClient } from "./core/clients.js";
 import type {
 	AgentCapability,
 	AgentName,
@@ -63,7 +63,7 @@ interface ClientGeneration {
 	models: Map<string, ModelClient>;
 	images: Map<string, ImageClient>;
 	embeddings: Map<string, EmbeddingClient>;
-	agents: Map<AgentName, AgentClient>;
+	agents: Map<AgentName, LoginAgentClient>;
 	activeCalls: number;
 	isRetired: boolean;
 	isClosed: boolean;
@@ -190,7 +190,7 @@ export class CommonLlm {
 		return this.findModel(this.generation, provider);
 	}
 
-	agent(name: AgentName): AgentClient {
+	agent(name: AgentName): LoginAgentClient {
 		const client = this.generation.agents.get(name);
 
 		if (!client) {
@@ -459,7 +459,7 @@ export class CommonLlm {
 		const models: Map<string, ModelClient> = new Map();
 		const images: Map<string, ImageClient> = new Map();
 		const embeddings: Map<string, EmbeddingClient> = new Map();
-		const agents: Map<AgentName, AgentClient> = new Map();
+		const agents: Map<AgentName, LoginAgentClient> = new Map();
 
 		for (const [name, providerConfig] of Object.entries(config.providers)) {
 			if (!providerConfig.enabled) {

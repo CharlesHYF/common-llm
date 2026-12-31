@@ -74,8 +74,11 @@ export interface LoginStatus {
 	expiresAt?: number | null;
 }
 
-export interface AgentClient {
+export interface LoginAgentClient extends AgentClient {
 	loginStatus(scope: "isolated" | "current_account"): Promise<LoginStatus>;
+}
+
+export interface AgentClient {
 	readonly agent: AgentName;
 	run(request: AgentRequest, options?: AgentRunOptions): Promise<AgentResult>;
 	runStream(request: AgentRequest, options?: AgentRunOptions): AsyncIterable<AgentEvent>;
