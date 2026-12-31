@@ -865,10 +865,10 @@ OpenAI Responses 和 Chat Completions 会在 SDK 重试前检查错误体。`ins
 
 Codex 发送正文或附件前会核对握手期间的限制通知、工具配置和指定型号。使用别名时请同时传入目录返回的模型信息，以便核实实际型号。临时执行会保留本轮确认的额度窗口和恢复时间。遇到冲突的工具快照或重复结束原因时，请停止执行整组工具，并从错误的执行信息读取可用的计量数据。
 
-原有 `AgentClient` 实现无需增加登录方法。库返回的 `LoginAgentClient` 在原接口基础上提供登录状态查询。
+`Agent(name)` 保留 `(core.AgentClient, error)` 返回类型，原有实现无需增加登录方法。取得客户端并检查错误后，使用 `loginAgent, ok := agent.(core.LoginAgentClient)` 判断是否支持登录查询。仅在 `ok` 为真时调用登录方法。
 
 1. 调用 `commonllm.DiscoverCLI("codex")` 只读查找安装位置，Claude Code 使用 `claude_code`。按 PATH、版本管理器、用户目录、系统目录与桌面应用查找。未找到时返回空值。安装版本可以未知，实际版本由运行时探测核对。
-2. 宿主核验可执行文件后，把核准的绝对路径写入对应 Agent 的 `executable_path`。指定路径不可用时直接拒绝。启用 `cli_existing_session` 并取得授权后，用 `agent.LoginStatus(ctx, "current_account")` 检查登录。仅返回状态和可得的到期时间。`isolated` 不读取本机身份。
+2. 宿主核验可执行文件后，把核准的绝对路径写入对应 Agent 的 `executable_path`。指定路径不可用时直接拒绝。启用 `cli_existing_session` 并取得授权后，用 `loginAgent.LoginStatus(ctx, "current_account")` 检查登录。仅返回状态和可得的到期时间。`isolated` 不读取本机身份。
 3. `AgentRequest` 的 `ExecutionMode` 默认 `standard`。设置 `ephemeral` 后直接通过 CLI 协议运行单轮任务。`Scope` 默认为 `isolated`，使用本机登录须显式选择 `current_account`。受限模式不接受恢复会话、工作目录、工具白名单或原生配置覆盖。Claude Code 禁用持久化和内置工具，Codex 请求临时只读线程并禁止联网。握手不满足限制时拒绝发送提示词。
 4. Codex 生图须单独选择 `ephemeral_image`，将 `OutputDirectory` 指向宿主授权且存在的绝对目录。成功时从 `result.Artifacts` 读取本轮 PNG 文件的路径、线程和任务标识。只接收单个不超过 10 MiB 的普通文件。宿主复核归属和访问权限后使用，并负责清理交付文件。
 

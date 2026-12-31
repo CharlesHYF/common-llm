@@ -233,7 +233,7 @@ func (c *CommonLlm) Model(provider string) (core.ModelClient, error) {
 }
 
 // Agent 获取 AgentClient，未启用或未配置时报 CONFIG_INVALID。
-func (c *CommonLlm) Agent(name string) (core.LoginAgentClient, error) {
+func (c *CommonLlm) Agent(name string) (core.AgentClient, error) {
 	c.mutex.RLock()
 	defer c.mutex.RUnlock()
 
