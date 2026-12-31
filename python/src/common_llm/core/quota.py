@@ -15,6 +15,7 @@ from common_llm.core.errors import ErrorCategory, build_error
 
 
 class QuotaWindow(ContractModel):
+    limit_id: str | None = None
     name: str
     minutes: int | None = None
     scope: str = "account"
@@ -34,6 +35,7 @@ class QuotaSnapshot(ContractModel):
     status: str = "unknown"
     observed_at: int = Field(default_factory=lambda: int(time.time()))
     windows: list[QuotaWindow] = Field(default_factory=list)
+    unlimited: bool | None = None
     balance: str | None = None
     balance_unit: str | None = None
     overage_status: str | None = None
@@ -44,7 +46,10 @@ class QuotaSnapshot(ContractModel):
         result = Availability()
         now = time.time()
         for window in self.windows:
-            if window.scope != "account" and window.scope not in model.lower().replace(".", "-").split("-"):
+            if window.scope.startswith("model:"):
+                if window.scope[6:] != model:
+                    continue
+            elif window.scope != "account" and window.scope not in model.lower().replace(".", "-").split("-"):
                 continue
 
             if window.reset_at is not None and window.reset_at <= now:
@@ -86,7 +91,9 @@ def _claude(snapshot: QuotaSnapshot, payload: dict[str, Any]) -> None:
     entries = info.get("unifiedWindows")
     rows = dict(entries) if isinstance(entries, dict) else {}
     if isinstance(info.get("rateLimitType"), str):
-        rows[info["rateLimitType"]] = info
+        name = info["rateLimitType"]
+        row = rows.get(name)
+        rows[name] = {**row, **info} if isinstance(row, dict) else info
 
     statuses = {"rejected": "blocked", "allowed_warning": "warning", "allowed": "available"}
     by_name: dict[str, QuotaWindow] = {}
@@ -118,11 +125,25 @@ def _codex(snapshot: QuotaSnapshot, payload: dict[str, Any]) -> None:
     if not isinstance(limits, dict):
         return
 
-    snapshot.windows = []
-    credits = limits.get("credits")
-    if isinstance(credits, dict) and isinstance(credits.get("balance"), str):
-        snapshot.balance = credits["balance"]
-        snapshot.balance_unit = "credits"
+    limit_id = str(limits.get("limitId") or "codex")
+    slug = limits.get("normalModelSlug")
+    scope = "account" if limit_id == "codex" else "model:" + limit_id
+    if isinstance(slug, str) and slug:
+        scope = "model:" + slug
+
+    remaining: list[QuotaWindow] = []
+    for window in snapshot.windows:
+        if window.limit_id != limit_id:
+            remaining.append(window)
+
+    snapshot.windows = remaining
+    if "credits" in limits:
+        credits = limits["credits"]
+        balance = credits.get("balance") if isinstance(credits, dict) else None
+        unlimited = credits.get("unlimited") if isinstance(credits, dict) else None
+        snapshot.unlimited = unlimited if isinstance(unlimited, bool) else None
+        snapshot.balance = balance if isinstance(balance, str) and not snapshot.unlimited else None
+        snapshot.balance_unit = "credits" if snapshot.balance is not None else None
 
     for key in ("primary", "secondary"):
         row = limits.get(key)
@@ -135,6 +156,7 @@ def _codex(snapshot: QuotaSnapshot, payload: dict[str, Any]) -> None:
             continue
 
         snapshot.windows.append(QuotaWindow(
+            scope=scope, limit_id=limit_id,
             name={300: "five_hour", 10080: "seven_day"}.get(minutes, key),
             minutes=minutes, status="blocked" if usage >= 100 else "available",
             used_percent=usage, reset_at=_reset(row.get("resetsAt")),
@@ -169,16 +191,17 @@ class QuotaWatch:
         else:
             _codex(candidate, values)
 
-        if candidate.windows or candidate.balance is not None or candidate.overage_status is not None:
+        candidate.status = "unknown"
+        if candidate.unlimited is not None or candidate.windows or candidate.balance is not None or candidate.overage_status is not None:
             candidate.status = "known"
 
         current = candidate.get_availability(model)
         events: list[str] = []
         if candidate != self._snapshot:
             events.append("quota_updated")
-            if current.status == "warning":
+            if current.status == "warning" and self._availability.status != current.status:
                 events.append("quota_warning")
-            elif current.status == "blocked":
+            elif current.status == "blocked" and self._availability.status != current.status:
                 events.append("quota_exhausted")
 
             candidate.observed_at = int(time.time())
