@@ -112,6 +112,9 @@ func (run *restrictedRun) validate() error {
 func (run *restrictedRun) buildArgs(program string, env []string) ([]string, error) {
 	if run.settings.Name == core.AgentCodex {
 		policy := "[analytics]\nenabled = false\n[features]\napps = false\nplugins = false\ntool_suggest = false\nimage_generation = " + strconv.FormatBool(run.output != "") + "\n"
+		if run.settings.AuthMode == config.AuthModeAPIKey {
+			policy = "cli_auth_credentials_store = \"file\"\n" + policy
+		}
 		if os.WriteFile(filepath.Join(run.home, "config.toml"), []byte(policy), 0600) != nil {
 			return nil, run.denied()
 		}
@@ -167,12 +170,8 @@ func (run *restrictedRun) execute() error {
 		}
 	} else {
 		env = append(env, "CLAUDE_CONFIG_DIR="+run.home)
-		if run.settings.AuthMode == config.AuthModeAPIKey {
-			key := "ANTHROPIC_API_KEY"
-			if run.settings.Name == core.AgentCodex {
-				key = "CODEX_API_KEY"
-			}
-			env = append(env, key+"="+run.settings.APIKey)
+		if run.settings.AuthMode == config.AuthModeAPIKey && run.settings.Name == core.AgentClaudeCode {
+			env = append(env, "ANTHROPIC_API_KEY="+run.settings.APIKey)
 		}
 	}
 
@@ -222,6 +221,13 @@ func (run *restrictedRun) read() (map[string]any, error) {
 		return nil, run.denied()
 	}
 
+	if run.settings.AuthMode == config.AuthModeAPIKey && packet["method"] == "account/login/completed" {
+		params, _ := packet["params"].(map[string]any)
+		if params["success"] != true {
+			return nil, core.NewError(core.CategoryAuthFailed, "Codex API 密钥登录失败", run.settings.Name)
+		}
+	}
+
 	if packet["type"] == "rate_limit_event" || packet["method"] == "account/rateLimits/updated" {
 		if _, err := run.quota.Observe(packet, run.request.Model); err != nil {
 			return nil, run.invalid()
@@ -260,7 +266,15 @@ func (run *restrictedRun) call(index int, method string, params map[string]any) 
 			return nil, run.denied()
 		}
 		if packet["id"] == float64(index) {
-			if _, failed := packet["error"].(map[string]any); method == "turn/start" && failed {
+			_, failed := packet["error"].(map[string]any)
+			if method == "account/login/start" && failed {
+				failure := run.failure(packet)
+				if failure.Info.Category == core.CategoryProviderError {
+					return nil, core.NewError(core.CategoryAuthFailed, "Codex 未接受 API 密钥登录", run.settings.Name)
+				}
+				return nil, failure
+			}
+			if method == "turn/start" && failed {
 				return nil, run.finish("error", false, packet)
 			}
 
@@ -572,6 +586,17 @@ func (run *restrictedRun) codex() error {
 		}
 		if account["requiresOpenaiAuth"] == true && account["account"] == nil {
 			return core.NewError(core.CategoryAuthFailed, "CLI 未登录", run.settings.Name)
+		}
+	} else if run.settings.AuthMode == config.AuthModeAPIKey {
+		login, err := run.call(2, "account/login/start", map[string]any{
+			"type":   "apiKey",
+			"apiKey": run.settings.APIKey,
+		})
+		if err != nil {
+			return err
+		}
+		if login["type"] != "apiKey" {
+			return run.invalid()
 		}
 	}
 	options := map[string]any{
