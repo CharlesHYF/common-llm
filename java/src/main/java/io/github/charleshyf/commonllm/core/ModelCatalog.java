@@ -36,11 +36,11 @@ public record ModelCatalog(
 
 	public ModelInfo getModelCapabilities(String name, List<String> allowed) {
 		ModelInfo model = getModel(name);
-		return model == null ? null : model.restrictEfforts(allowed);
+		return model == null ? null : model.withSource(provider, sourceType, source, name).restrictEfforts(allowed);
 	}
 
 	public ModelCatalog {
 		warnings = List.copyOf(warnings);
-		models = List.copyOf(models);
+		models = models.stream().map(model -> model.withSource(provider, sourceType, source, model.id())).toList();
 	}
 }

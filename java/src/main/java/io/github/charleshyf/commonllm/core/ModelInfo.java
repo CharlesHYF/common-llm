@@ -25,8 +25,32 @@ public record ModelInfo(
 	List<String> serviceTiers,
 	Long maxInputTokens,
 	Long maxOutputTokens,
-	List<String> selectableEfforts
+	List<String> selectableEfforts,
+	String lifecycle,
+	String version,
+	Map<String, Boolean> capabilities,
+	String provider,
+	String sourceType,
+	String source,
+	String requestedModel,
+	String resolvedId,
+	Boolean isPinned
 ) {
+	public ModelInfo(String id, String displayName, String description, List<String> aliases, boolean isDefault, List<String> declaredEfforts, Boolean supportsFastMode, Boolean supportsAutoMode, String defaultEffort, Map<String, String> effortDescriptions, List<String> methods, List<String> serviceTiers, Long maxInputTokens, Long maxOutputTokens, List<String> selectableEfforts) {
+		this(id, displayName, description, aliases, isDefault, declaredEfforts, supportsFastMode, supportsAutoMode, defaultEffort, effortDescriptions, methods, serviceTiers, maxInputTokens, maxOutputTokens, selectableEfforts, null, null, Map.of(), null, null, null, null, null, null);
+	}
+
+	ModelInfo withSource(String provider, String sourceType, String source, String requested) {
+		Boolean pinned = null;
+		if (!id.equals(requested)) {
+			pinned = false;
+		} else if ("list_models".equals(source) && !aliases.isEmpty()) {
+			pinned = true;
+		}
+
+		return new ModelInfo(id, displayName, description, aliases, isDefault, declaredEfforts, supportsFastMode, supportsAutoMode, defaultEffort, effortDescriptions, methods, serviceTiers, maxInputTokens, maxOutputTokens, selectableEfforts, lifecycle, version, capabilities, provider, sourceType, source, requested, id, pinned);
+	}
+
 	public ModelInfo(String id, String displayName, String description, List<String> aliases, boolean isDefault, List<String> declaredEfforts, Boolean supportsFastMode, Boolean supportsAutoMode) {
 		this(id, displayName, description, aliases, isDefault, declaredEfforts, supportsFastMode, supportsAutoMode, null, Map.of(), List.of(), List.of(), null, null, select(declaredEfforts, "claude_code"));
 	}
@@ -68,10 +92,11 @@ public record ModelInfo(
 		}
 
 		return new ModelInfo(id, displayName, description, aliases, isDefault, declaredEfforts, supportsFastMode, supportsAutoMode,
-			defaultEffort, effortDescriptions, methods, serviceTiers, maxInputTokens, maxOutputTokens, levels);
+			defaultEffort, effortDescriptions, methods, serviceTiers, maxInputTokens, maxOutputTokens, levels, lifecycle, version, capabilities, provider, sourceType, source, requestedModel, resolvedId, isPinned);
 	}
 
 	public ModelInfo {
+		capabilities = capabilities == null ? Map.of() : Map.copyOf(capabilities);
 		effortDescriptions = effortDescriptions == null ? Map.of() : Map.copyOf(effortDescriptions);
 		methods = methods == null ? List.of() : List.copyOf(methods);
 		serviceTiers = serviceTiers == null ? List.of() : List.copyOf(serviceTiers);

@@ -139,7 +139,7 @@ public final class CatalogPages {
 			}
 
 			for (JsonNode row : rows) {
-				if (row.path("hidden").asBoolean(false)) {
+				if (row.path("hidden").asBoolean(false) || "retired".equals(text(row, "lifecycle"))) {
 					continue;
 				}
 
@@ -268,8 +268,40 @@ public final class CatalogPages {
 			}
 		}
 
+		Map<String, Boolean> capabilities = new LinkedHashMap<>();
+		JsonNode features = row.path("capabilities");
+		features.fieldNames().forEachRemaining(name -> {
+			JsonNode supported = features.path(name).path("supported");
+			if (supported.isBoolean()) {
+				capabilities.put(name, supported.asBoolean());
+			}
+		});
+
+		if (!methods.isEmpty()) {
+			capabilities.put("embeddings", methods.contains("embedContent") || methods.contains("batchEmbedContents"));
+		}
+
+		JsonNode effort = features.path("effort");
+		if ("anthropic".equals(kind) && effort.isObject()) {
+			if (Boolean.FALSE.equals(capabilities.get("effort"))) {
+				levels = List.of();
+			} else {
+				for (String name : List.of("low", "medium", "high", "xhigh", "max")) {
+					JsonNode supported = effort.path(name).path("supported");
+					if (supported.isBoolean()) {
+						if (levels == null) {
+							levels = new ArrayList<>();
+						}
+						if (supported.asBoolean() && !levels.contains(name)) {
+							levels.add(name);
+						}
+					}
+				}
+			}
+		}
+
 		return new ModelInfo(id, label == null ? id : label, text(row, "description"), List.of(), row.path("isDefault").asBoolean(),
 			levels, fast, null, text(row, "defaultReasoningEffort"), descriptions, methods, tiers, limit(row, "inputTokenLimit", "max_input_tokens"),
-			limit(row, "outputTokenLimit", "max_tokens"), ModelInfo.select(levels, kind));
+			limit(row, "outputTokenLimit", "max_tokens"), ModelInfo.select(levels, kind), text(row, "lifecycle"), text(row, "version"), capabilities, null, null, null, null, null, null);
 	}
 }
