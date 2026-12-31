@@ -380,7 +380,12 @@ public final class RestrictedRun {
 				}
 
 				String reason = reply.path("subtype").asText();
-				finish(reason, "success".equals(reason) && reply.path("is_error").isBoolean() && !reply.path("is_error").asBoolean());
+				JsonNode failed = reply.path("is_error");
+				if (!failed.isBoolean() || (failed.asBoolean() ? !reason.startsWith("error_") : !"success".equals(reason))) {
+					throw invalid();
+				}
+
+				finish(reason, !failed.asBoolean());
 				text = reply.path("result").asText("");
 				return;
 			}
@@ -474,6 +479,16 @@ public final class RestrictedRun {
 				}
 
 				String status = turn.path("status").asText();
+				if ("interrupted".equals(status)) {
+					execution.recordTerminal(status, null);
+					isCancelled = true;
+					return;
+				}
+
+				if (!"completed".equals(status) && !"failed".equals(status)) {
+					throw invalid();
+				}
+
 				execution.recordTier(JsonSupport.textOrNull(turn, "serviceTier"));
 				if ("completed".equals(status) && output != null) {
 					if (image == null) {
