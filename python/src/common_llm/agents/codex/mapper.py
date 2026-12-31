@@ -10,6 +10,7 @@ from typing import Any
 
 from common_llm.core.agent_support import AgentEventFactory, truncate_by_code_points
 from common_llm.core.errors import ErrorCategory, ErrorInfo, build_error_info
+from common_llm.core.quota import QuotaWatch
 from common_llm.core.recovery import is_login_error
 from common_llm.core.types import AgentEvent, AgentUsage, ApprovalDecision, FileChange, FileChangeKind
 
@@ -152,7 +153,7 @@ def build_turn_error(turn_error: Any) -> ErrorInfo:
     if is_login_error(message_text):
         return build_error_info(ErrorCategory.AUTH_FAILED, "Codex 登录已失效，请重新登录", provider=AGENT_NAME, vendor_code=vendor_code)
 
-    if vendor_code and "usagelimitexceeded" in vendor_code.lower():
+    if (vendor_code and "usagelimitexceeded" in vendor_code.lower()) or "you've hit your usage limit" in message_text.lower():
         return build_error_info(ErrorCategory.QUOTA_EXCEEDED, "Codex 使用额度已达上限", provider=AGENT_NAME, vendor_code=vendor_code)
 
     return build_error_info(ErrorCategory.PROVIDER_ERROR, message_text, provider=AGENT_NAME, retriable=False, vendor_code=vendor_code)
@@ -165,6 +166,7 @@ class CodexTurnMapper:
 
     def __init__(self, factory: AgentEventFactory, max_tool_output_chars: int) -> None:
         self.factory = factory
+        self.quota = QuotaWatch(AGENT_NAME, lambda: True)
         self.max_tool_output_chars = max_tool_output_chars
         self.model: str | None = None
         self.working_directory = ""
@@ -219,6 +221,9 @@ class CodexTurnMapper:
                         events.extend(self.factory.reasoning(str(item.get("id") or ""), index, None, summary, True))
 
             return events
+
+        if method == "account/rateLimits/updated":
+            self.quota.observe(params, self.model or "")
 
         if method == "thread/tokenUsage/updated":
             self._record_token_usage(params)
@@ -327,6 +332,20 @@ class CodexTurnMapper:
         elif status == "interrupted":
             events.append(self.factory.cancelled())
         else:
-            events.append(self.factory.failed(build_turn_error(turn.get("error"))))
+            failure = build_turn_error(turn.get("error"))
+            if failure.category == ErrorCategory.QUOTA_EXCEEDED:
+                snapshot = self.quota.snapshot
+                availability = snapshot.get_availability(self.model or "")
+                failure.limit = "usage_limit_reached"
+                failure.available_at = availability.available_at
+                for window in snapshot.windows:
+                    if window.scope not in ("account", "model:" + (self.model or "")):
+                        continue
+
+                    if window.status == "blocked" and window.reset_at == failure.available_at:
+                        failure.limit = window.name
+                        break
+
+            events.append(self.factory.failed(failure))
 
         return events
