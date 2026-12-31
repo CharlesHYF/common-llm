@@ -265,6 +265,52 @@ func (run *restrictedRun) finish(reason string, success bool) error {
 	return nil
 }
 
+func hasRestrictedTools(packet map[string]any) bool {
+	for _, key := range []string{"tools", "dynamicTools", "mcp_servers"} {
+		raw := packet[key]
+		if entries, ok := raw.([]any); raw != nil && (!ok || len(entries) != 0) {
+			return true
+		}
+	}
+
+	return false
+}
+
+func hasConflictingConfig(packet, options map[string]any) bool {
+	if hasRestrictedTools(packet) {
+		return true
+	}
+
+	if packet["config"] == nil {
+		return false
+	}
+
+	config, ok := packet["config"].(map[string]any)
+	if !ok {
+		return true
+	}
+
+	for key, expected := range options {
+		if actual, found := config[key]; found && !reflect.DeepEqual(actual, expected) {
+			return true
+		}
+
+		group, name, nested := strings.Cut(key, ".")
+		if raw, found := config[group]; nested && found {
+			section, ok := raw.(map[string]any)
+			if !ok {
+				return true
+			}
+
+			if actual, declared := section[name]; declared && !reflect.DeepEqual(actual, expected) {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
 func (run *restrictedRun) claude() error {
 	if err := run.send(map[string]any{"type": "control_request", "request_id": "init", "request": map[string]any{"subtype": "initialize"}}, false); err != nil {
 		return err
@@ -274,11 +320,16 @@ func (run *restrictedRun) claude() error {
 		if err != nil {
 			return err
 		}
+		if hasRestrictedTools(reply) {
+			return run.denied()
+		}
+
 		if reply["type"] == "system" {
 			continue
 		}
 		response, _ := reply["response"].(map[string]any)
-		if reply["type"] != "control_response" || response["request_id"] != "init" || response["subtype"] != "success" {
+		limits, _ := response["response"].(map[string]any)
+		if hasRestrictedTools(limits) || reply["type"] != "control_response" || response["request_id"] != "init" || response["subtype"] != "success" {
 			return run.denied()
 		}
 		break
@@ -296,8 +347,7 @@ func (run *restrictedRun) claude() error {
 		if err != nil {
 			return err
 		}
-		tools, _ := reply["tools"].([]any)
-		if reply["type"] == "control_request" || len(tools) > 0 {
+		if reply["type"] == "control_request" || hasRestrictedTools(reply) {
 			return run.denied()
 		}
 		if reply["type"] != "result" {
@@ -375,10 +425,12 @@ func (run *restrictedRun) codex() error {
 	if threadID == "" || thread["ephemeral"] != true || sandbox["type"] != "readOnly" || sandbox["networkAccess"] != false || (start["approvalPolicy"] != "never" && start["approvalPolicy"] != "on-request") {
 		return run.denied()
 	}
-	for _, raw := range []any{thread["turns"], start["tools"], start["dynamicTools"]} {
-		if entries, ok := raw.([]any); raw != nil && (!ok || len(entries) != 0) {
-			return run.denied()
-		}
+	if hasConflictingConfig(start, options) || hasConflictingConfig(thread, options) {
+		return run.denied()
+	}
+
+	if turns, ok := thread["turns"].([]any); thread["turns"] != nil && (!ok || len(turns) != 0) {
+		return run.denied()
 	}
 
 	params := map[string]any{
