@@ -1,6 +1,6 @@
 // Agent 运行时公共能力：可执行文件解析、版本探测、环境变量组装、工作目录校验与并发限制
 // 创建日期：2026-11-16
-// 修改日期：2026-12-17
+// 修改日期：2026-12-31
 
 package agentruntime
 
@@ -163,11 +163,17 @@ func takeTailRunes(text string, maxRunes int) string {
 }
 
 // runProbeProcess 执行探测命令并分别收集标准输出与标准错误，超过探测时限时结束进程并标记 isTimedOut，调用方 ctx 结束时报 TIMEOUT
-func runProbeProcess(ctx context.Context, executablePath string, args []string, env []string, provider string) (*probeOutput, error) {
+func runProbeProcess(ctx context.Context, executablePath string, args []string, env []string, provider string, directories ...string) (*probeOutput, error) {
 	probeContext, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
 
+	var directory string
+	if len(directories) > 0 {
+		directory = directories[0]
+	}
+
 	process, err := StartProcess(ProcessOptions{
+		Dir:            directory,
 		ExecutablePath: executablePath,
 		Args:           args,
 		Env:            env,

@@ -79,8 +79,15 @@ type ModelClient interface {
 	Close() error
 }
 
+// LoginStatus 只公开身份状态和可核对的失效时间。
+type LoginStatus struct {
+	Status    string `json:"status"`
+	ExpiresAt *int64 `json:"expiresAt,omitempty"`
+}
+
 // AgentClient 单个 Coding Agent 的调用客户端。
 type AgentClient interface {
+	LoginStatus(ctx context.Context, scope string) (LoginStatus, error)
 	// Run 执行一次 run，失败（含预检失败）以 status=failed 且 error 非空的结果返回。
 	Run(ctx context.Context, request *AgentRequest) *AgentResult
 	// RunStream 执行一次 run 并逐个返回事件，失败以唯一的 failed 终止事件返回。

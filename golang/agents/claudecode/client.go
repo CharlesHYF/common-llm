@@ -527,3 +527,12 @@ func parsePermissionModes(helpOutput string) []string {
 
 	return modes
 }
+
+// LoginStatus 检查显式指定的 CLI 是否持有可用登录状态。
+func (c *Client) LoginStatus(ctx context.Context, scope string) (core.LoginStatus, error) {
+	if c.registry.IsRetired() {
+		return core.LoginStatus{}, core.NewError(core.CategoryConfigInvalid, "客户端关闭后不能检查登录状态", c.config.Name)
+	}
+
+	return agentruntime.LoginStatus(ctx, c.config, scope)
+}
