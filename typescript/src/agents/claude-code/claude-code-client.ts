@@ -1,9 +1,10 @@
 /**
  * 基于官方 Claude Agent SDK 的 query() 实现 Claude Code AgentClient
  * 创建日期：2026-11-16
- * 修改日期：2026-12-17
+ * 修改日期：2026-12-31
  */
 
+import { validateAgentReasoning } from "../../core/agent-reasoning.js";
 import {
 	AgentEventChannel,
 	AgentEventFactory,
@@ -323,6 +324,7 @@ export class ClaudeCodeAgentClient implements AgentClient {
 			authEnvironment.ANTHROPIC_API_KEY = this.config.api_key;
 		}
 
+		validateAgentReasoning(request, this.config.native_options);
 		const sdkOptions: Options = {
 			...this.buildNativeOptions(request, runtime),
 			cwd: workingDirectory,
@@ -370,6 +372,23 @@ export class ClaudeCodeAgentClient implements AgentClient {
 
 		if (request.sessionId) {
 			sdkOptions.resume = request.sessionId;
+		}
+
+		const reasoning = request.reasoning;
+
+		if (reasoning?.effort) {
+			sdkOptions.effort = reasoning.effort as Options["effort"];
+		}
+
+		if (reasoning?.ultracode != null) {
+			sdkOptions.settings = { ultracode: reasoning.ultracode } as Options["settings"];
+		}
+
+		if (reasoning?.budgetTokens != null) {
+			sdkOptions.thinking = {
+				type: "enabled",
+				budgetTokens: reasoning.budgetTokens,
+			};
 		}
 
 		if (request.model) {

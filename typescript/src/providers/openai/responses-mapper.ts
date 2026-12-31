@@ -1,7 +1,7 @@
 /**
  * 在统一契约与 OpenAI Responses API 的请求、响应、流式事件之间转换
  * 创建日期：2026-11-16
- * 修改日期：2026-11-30
+ * 修改日期：2026-12-31
  */
 
 import { createError } from "../../core/errors.js";
@@ -153,8 +153,8 @@ function buildResponsesReasoning(reasoning: NonNullable<ModelRequest["reasoning"
 		vendorReasoning.effort = reasoning.effort;
 	}
 
-	if (reasoning.includeContent === true) {
-		vendorReasoning.summary = "auto";
+	if (reasoning.summaryMode || reasoning.includeContent) {
+		vendorReasoning.summary = reasoning.summaryMode ?? "auto";
 	}
 
 	return vendorReasoning;

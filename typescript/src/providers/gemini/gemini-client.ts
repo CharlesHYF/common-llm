@@ -1,7 +1,7 @@
 /**
  * 基于官方 Google GenAI SDK 的 generateContent 实现 ModelClient
  * 创建日期：2026-11-16
- * 修改日期：2026-12-17
+ * 修改日期：2026-12-31
  */
 
 import { GoogleGenAI } from "@google/genai";
@@ -165,7 +165,7 @@ export class GeminiModelClient implements ModelClient {
 			});
 		}
 
-		validateModelRequest(request, this.provider);
+		validateModelRequest(request, this.provider, "gemini");
 		assertRequestFeatures(request, GEMINI_FEATURES, this.provider);
 		const model = resolveModelName(request, this.config.default_model, this.provider);
 		const extraBody = mergeProviderOptions(this.config.native_options, request.providerOptions, GEMINI_MAPPED_KEYS, this.provider);

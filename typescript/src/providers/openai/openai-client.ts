@@ -212,7 +212,7 @@ export class OpenAiModelClient implements ModelClient {
 			});
 		}
 
-		validateModelRequest(request, this.provider);
+		validateModelRequest(request, this.provider, this.config.api);
 		assertRequestFeatures(request, this.features, this.provider);
 		const mappedKeys = this.selectMappedKeys(request);
 

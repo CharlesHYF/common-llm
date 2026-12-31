@@ -1,7 +1,7 @@
 /**
  * 基于官方 Anthropic SDK 的 Messages API 实现 ModelClient
  * 创建日期：2026-11-16
- * 修改日期：2026-12-17
+ * 修改日期：2026-12-31
  */
 
 import Anthropic from "@anthropic-ai/sdk";
@@ -159,7 +159,7 @@ export class AnthropicModelClient implements ModelClient {
 			});
 		}
 
-		validateModelRequest(request, this.provider);
+		validateModelRequest(request, this.provider, "anthropic");
 		assertRequestFeatures(request, ANTHROPIC_FEATURES, this.provider);
 
 		// @anthropic-ai/sdk 1.8.0 的 Messages 参数已移除 temperature，需要时通过 providerOptions 透传

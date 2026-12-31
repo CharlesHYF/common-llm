@@ -1,7 +1,7 @@
 /**
  * 定义模型调用与 Agent 调用的跨语言契约类型
  * 创建日期：2026-11-16
- * 修改日期：2026-11-30
+ * 修改日期：2026-12-31
  */
 
 import type { ErrorInfo } from "./errors.js";
@@ -105,9 +105,11 @@ export type ResponseFormat =
 		strict?: boolean | null;
 	};
 
-export type ReasoningEffort = "none" | "minimal" | "low" | "medium" | "high";
+export type ReasoningEffort = "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "persistent";
 
 export interface Reasoning {
+	summaryMode?: "auto" | "concise" | "detailed" | "none" | null;
+	ultracode?: boolean | null;
 	effort?: ReasoningEffort | null;
 	budgetTokens?: number | null;
 	includeContent?: boolean | null;
@@ -221,6 +223,8 @@ export type AgentName = "claude_code" | "codex";
 export type SandboxMode = "read-only" | "workspace-write" | "danger-full-access";
 
 export interface AgentRequest {
+	reasoning?: Reasoning | null;
+	modelInfo?: import("./catalog.js").ModelInfo | null;
 	agent: AgentName;
 	prompt: string;
 	workingDirectory?: string | null;

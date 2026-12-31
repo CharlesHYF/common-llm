@@ -1,7 +1,7 @@
 /**
  * 提供各模型 Provider 共用的请求校验、响应组装与流式事件编排
  * 创建日期：2026-11-16
- * 修改日期：2026-12-17
+ * 修改日期：2026-12-31
  */
 
 import { createError, isCommonLlmError } from "./errors.js";
@@ -85,12 +85,20 @@ const REASONING_EFFORTS: ReadonlySet<string> = new Set([
 	"medium",
 
 	"high",
+
+	"xhigh",
+
+	"max",
+
+	"ultra",
+
+	"persistent",
 ]);
 
 /**
  * 按契约逐条校验 ModelRequest，不合法时抛出 CONFIG_INVALID
  */
-export function validateModelRequest(request: ModelRequest, provider: string): void {
+export function validateModelRequest(request: ModelRequest, provider: string, protocol = ""): void {
 	if (!Array.isArray(request.messages) || request.messages.length === 0) {
 		throw createError("CONFIG_INVALID", "ModelRequest.messages 至少需要 1 条消息", {
 			provider,
@@ -146,18 +154,35 @@ export function validateModelRequest(request: ModelRequest, provider: string): v
 	}
 
 	validateReasoning(request.reasoning, provider);
+	const reasoning = request.reasoning;
+
+	if (reasoning) {
+		if (reasoning.ultracode != null || (reasoning.summaryMode && protocol !== "responses")) {
+			throw createError("CONFIG_INVALID", "该协议不支持请求的思考选项", { provider });
+		}
+
+		const effort = reasoning.effort ?? "";
+
+		if (["ultra", "persistent"].includes(effort) || (protocol === "gemini" && ["xhigh", "max"].includes(effort))) {
+			throw createError("CONFIG_INVALID", "该协议不支持请求的思考档位", { provider });
+		}
+	}
 }
 
 /**
  * 校验 reasoning 字段的公共约束，厂商自身的取值范围由厂商校验
  */
-function validateReasoning(reasoning: Reasoning | null | undefined, provider: string): void {
+export function validateReasoning(reasoning: Reasoning | null | undefined, provider: string): void {
 	if (reasoning === undefined || reasoning === null) {
 		return;
 	}
 
 	const hasEffort = reasoning.effort !== undefined && reasoning.effort !== null;
 	const hasBudgetTokens = reasoning.budgetTokens !== undefined && reasoning.budgetTokens !== null;
+
+	if (reasoning.summaryMode != null && (!["none", "auto", "concise", "detailed"].includes(reasoning.summaryMode) || reasoning.effort === "none")) {
+		throw createError("CONFIG_INVALID", "摘要参数无效", { provider });
+	}
 
 	if (hasEffort && !REASONING_EFFORTS.has(String(reasoning.effort))) {
 		throw createError("CONFIG_INVALID", `不支持的 reasoning.effort：${String(reasoning.effort)}`, {
@@ -171,8 +196,8 @@ function validateReasoning(reasoning: Reasoning | null | undefined, provider: st
 		});
 	}
 
-	if (hasBudgetTokens && (!Number.isInteger(reasoning.budgetTokens) || Number(reasoning.budgetTokens) < 0)) {
-		throw createError("CONFIG_INVALID", "reasoning.budgetTokens 必须是不小于 0 的整数", {
+	if (hasBudgetTokens && (!Number.isInteger(reasoning.budgetTokens) || Number(reasoning.budgetTokens) <= 0)) {
+		throw createError("CONFIG_INVALID", "reasoning.budgetTokens 必须是正整数", {
 			provider,
 		});
 	}
@@ -195,7 +220,7 @@ export function hasReasoningSettings(reasoning: Reasoning | null | undefined): r
 	const hasEffort = reasoning.effort !== undefined && reasoning.effort !== null;
 	const hasBudgetTokens = reasoning.budgetTokens !== undefined && reasoning.budgetTokens !== null;
 
-	return hasEffort || hasBudgetTokens || reasoning.includeContent === true;
+	return hasEffort || hasBudgetTokens || reasoning.summaryMode != null || reasoning.includeContent === true;
 }
 
 function validateMessage(message: Message, provider: string): void {

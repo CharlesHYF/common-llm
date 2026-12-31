@@ -1,9 +1,10 @@
 /**
  * 基于官方 Codex TypeScript SDK 实现 Codex AgentClient，SDK 无审批回调因此固定 approvalPolicy=never
  * 创建日期：2026-11-16
- * 修改日期：2026-12-17
+ * 修改日期：2026-12-31
  */
 
+import { validateAgentReasoning } from "../../core/agent-reasoning.js";
 import {
 	AgentEventChannel,
 	AgentEventFactory,
@@ -383,7 +384,20 @@ export class CodexAgentClient implements AgentClient {
 		}
 
 		const turnOptions: TurnOptions = {};
+		validateAgentReasoning(request, this.config.native_options);
 		this.applyNativeOptions(request, codexOptions, threadOptions, turnOptions);
+		const reasoning = request.reasoning;
+
+		if (reasoning?.effort) {
+			threadOptions.modelReasoningEffort = reasoning.effort as ThreadOptions["modelReasoningEffort"];
+		}
+
+		if (reasoning?.summaryMode || reasoning?.includeContent) {
+			codexOptions.config = {
+				...codexOptions.config,
+				model_reasoning_summary: reasoning.summaryMode ?? "auto",
+			};
+		}
 
 		return {
 			codexOptions,
