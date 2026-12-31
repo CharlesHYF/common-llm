@@ -6,6 +6,7 @@ package core
 
 import (
 	"encoding/json"
+	"strings"
 )
 
 // MessageRole 消息角色。
@@ -131,6 +132,7 @@ func (r *Reasoning) IsEmpty() bool {
 
 // Message 一条对话消息。
 type Message struct {
+	origin  *ModelOrigin
 	Role    MessageRole   `json:"role"`
 	Content []ContentPart `json:"content"`
 }
@@ -418,6 +420,8 @@ type Usage struct {
 
 // ModelResponse 统一的模型调用响应。
 type ModelResponse struct {
+	origin             *ModelOrigin
+	protocol           string
 	Provider           string          `json:"provider"`
 	Model              *string         `json:"model"`
 	ID                 *string         `json:"id"`
@@ -443,12 +447,37 @@ func (response *ModelResponse) GetReasoningParts(includeContent bool) []string {
 	return texts
 }
 
+func (response *ModelResponse) BindOrigin(origin *ModelOrigin, protocol string) {
+	response.origin, response.protocol = origin, protocol
+}
+
+func (request *ModelRequest) ValidateContinuation(origin *ModelOrigin) error {
+	for _, message := range request.Messages {
+		if message.origin != nil && message.origin != origin {
+			return NewError(CategoryConfigInvalid, "续传消息来自不同的配置实例", request.Provider)
+		}
+	}
+	return nil
+}
+
 // Continuation 校验原提供商并保留完整消息顺序。
 func (response *ModelResponse) Continuation(provider string) (Message, error) {
 	if response.Provider != provider {
 		return Message{}, NewError(CategoryConfigInvalid, "工具续传必须使用原提供商实例", provider)
 	}
-	return Message{Role: RoleAssistant, Content: append([]ContentPart(nil), response.ContentParts...)}, nil
+	protocol := FirstNonEmpty(response.protocol, provider)
+	for _, part := range response.ContentParts {
+		if part.Type != PartReasoning {
+			continue
+		}
+		if (protocol == "anthropic" || protocol == "gemini") && (part.Signature == nil || strings.TrimSpace(*part.Signature) == "") {
+			return Message{}, NewError(CategoryConfigInvalid, "思考片段缺少续传签名", provider)
+		}
+		if (protocol == "responses" || protocol == "openai") && strings.TrimSpace(part.ID) == "" {
+			return Message{}, NewError(CategoryConfigInvalid, "思考片段缺少续传标识", provider)
+		}
+	}
+	return Message{origin: response.origin, Role: RoleAssistant, Content: append([]ContentPart(nil), response.ContentParts...)}, nil
 }
 
 // BuildModelResponse 按内容片段汇总 text 与 toolCalls，组装完整响应。

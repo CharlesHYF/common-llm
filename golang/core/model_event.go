@@ -1,6 +1,6 @@
 // 模型流式事件结构与按序号递增的事件组装器
 // 创建日期：2026-11-16
-// 修改日期：2026-11-30
+// 修改日期：2026-12-31
 
 package core
 
@@ -76,9 +76,15 @@ func (e ModelEvent) MarshalJSON() ([]byte, error) {
 
 // ModelEventBuilder 为同一个流组装事件，统一填写 traceId、provider 与递增序号。
 type ModelEventBuilder struct {
+	origin       *ModelOrigin
+	protocol     string
 	provider     string
 	traceID      string
 	nextSequence int
+}
+
+func (b *ModelEventBuilder) BindOrigin(origin *ModelOrigin, protocol string) {
+	b.origin, b.protocol = origin, protocol
 }
 
 // NewModelEventBuilder 创建事件组装器，序号从 0 开始。
@@ -153,6 +159,9 @@ func (b *ModelEventBuilder) UsageEvent(usage Usage) ModelEvent {
 
 // Completed 组装 completed 终止事件。
 func (b *ModelEventBuilder) Completed(response *ModelResponse) ModelEvent {
+	if response != nil && b.origin != nil {
+		response.BindOrigin(b.origin, b.protocol)
+	}
 	event := b.newEvent(ModelEventCompleted)
 	event.Response = response
 

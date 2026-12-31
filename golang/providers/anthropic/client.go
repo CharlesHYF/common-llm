@@ -158,6 +158,7 @@ func (c *Client) Generate(ctx context.Context, request *core.ModelRequest) (*cor
 	}
 
 	callLogger.LogSuccess(ctx, usage)
+	response.BindOrigin(c.ModelOrigin(), "anthropic")
 	return response, nil
 }
 
@@ -170,6 +171,7 @@ func (c *Client) Stream(ctx context.Context, request *core.ModelRequest) iter.Se
 		}
 
 		builder := core.NewModelEventBuilder(c.config.Name, core.ResolveTraceID(traceID, c.ids))
+		builder.BindOrigin(c.ModelOrigin(), "anthropic")
 		prepared, err := c.prepare(request, builder.TraceID())
 
 		if err != nil {
@@ -399,6 +401,9 @@ func (c *Client) prepare(request *core.ModelRequest, traceID string) (*preparedR
 
 	model, err := providerkit.ResolveModel(request, c.config)
 	if err != nil {
+		return nil, err
+	}
+	if err := request.ValidateContinuation(c.ModelOrigin()); err != nil {
 		return nil, err
 	}
 	if err := request.ModelInfo.ValidateSelection(c.config.Name, "api", model, request.Reasoning, c.ModelOrigin()); err != nil {
