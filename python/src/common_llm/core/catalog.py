@@ -25,6 +25,7 @@ class CatalogOptions:
     max_pages: int = 64
     include_hidden: bool = False
     timeout_seconds: float | None = None
+    max_response_bytes: int | None = None
 
     def validate(self, kind: str, provider: str) -> None:
         source = "models"
@@ -33,6 +34,9 @@ class CatalogOptions:
 
         if self.source is not None and self.source != source:
             raise build_error(ErrorCategory.CONFIG_INVALID, "目录来源与提供商不符", provider=provider)
+
+        if self.max_response_bytes is not None and (kind != "api" or type(self.max_response_bytes) is not int or not 1 <= self.max_response_bytes <= 4194304):
+            raise build_error(ErrorCategory.CONFIG_INVALID, "目录响应字节上限无效", provider=provider)
 
         if self.limit is not None and (type(self.limit) is not int or not 1 <= self.limit <= 1000):
             raise build_error(ErrorCategory.CONFIG_INVALID, "目录单页数量无效", provider=provider)
@@ -131,6 +135,7 @@ class ModelCatalog(ContractModel):
     ultracode: bool | None = None
     next_cursor: str | None = None
     warnings: list[str] = Field(default_factory=list)
+    discarded_rows: int = Field(default=0, exclude_if=lambda value: value == 0)
 
     def get_model(self, name: str) -> ModelInfo | None:
         for model in self.models:

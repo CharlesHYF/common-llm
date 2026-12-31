@@ -298,6 +298,34 @@ def _read_model(row: dict[str, Any], provider_type: str) -> ModelInfo | None:
     return model
 
 
+def _has_invalid_declaration(row: dict[str, Any]) -> bool:
+    flags = row.get("capabilities", {})
+    if not isinstance(flags, dict):
+        return True
+
+    for key in ("tools", "reasoning"):
+        if "supports_" + key in row and not isinstance(row["supports_" + key], bool):
+            return True
+
+        value = flags.get(key, False)
+        if isinstance(value, dict):
+            value = value.get("supported")
+
+        if not isinstance(value, bool):
+            return True
+
+    if "reasoning_efforts" in row:
+        levels = row["reasoning_efforts"]
+        if not isinstance(levels, list):
+            return True
+
+        for level in levels:
+            if not isinstance(level, str) or not level.strip():
+                return True
+
+    return False
+
+
 class CatalogPages:
     """
     仅使用服务端返回的游标续页，遇到重复或缺失游标保留已读取的记录
@@ -334,8 +362,11 @@ class CatalogPages:
 
             model = _read_model(row, self.kind) if isinstance(row, dict) else None
             if model is None:
-                self.warn("invalid_model")
+                self.catalog.discarded_rows += 1
                 continue
+
+            if self.kind != "codex" and _has_invalid_declaration(row):
+                self.warn("invalid_capabilities")
 
             if model.methods and "generateContent" not in model.methods and "streamGenerateContent" not in model.methods:
                 continue
@@ -428,7 +459,7 @@ async def list_api_models(settings: ProviderSettings, scope: str, options: Catal
                 async with client.stream("GET", base + "/models", headers=headers, params=query) as response:
                     body = bytearray()
                     async for chunk in response.aiter_bytes():
-                        if len(body) + len(chunk) > _MAX_BYTES:
+                        if len(body) + len(chunk) > (options.max_response_bytes or _MAX_BYTES):
                             if response.status_code != 200:
                                 body.clear()
                                 break
