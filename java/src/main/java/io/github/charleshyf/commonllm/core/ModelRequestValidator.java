@@ -76,7 +76,7 @@ public final class ModelRequestValidator {
 			return;
 		}
 
-		if (reasoning.getUltracode() != null || (reasoning.getSummaryMode() != null && !"responses".equals(protocol))) {
+		if (reasoning.getUltracode() != null || "none".equals(reasoning.getSummaryMode()) || (reasoning.getSummaryMode() != null && !"responses".equals(protocol))) {
 			throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "该协议不支持请求的思考选项", provider);
 		}
 
