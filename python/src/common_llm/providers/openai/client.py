@@ -296,16 +296,27 @@ class OpenAiResponsesClient(OpenAiBaseClient):
         tool_indexes: dict[str, int] = {}
         pending: dict[str, tuple[str, str, str]] = {}
         snapshots: dict[str, str] = {}
+        closed: dict[str, dict[str, Any]] = {}
+        positions: dict[str, int] = {}
         invalid = build_error(ErrorCategory.PROVIDER_ERROR, "工具参数增量与终态不一致", provider=self.name, request_id=request_id)
         summary_indexes: set[tuple[str, int]] = set()
         terminal: ModelResponse | None = None
         try:
             async for raw_event in stream:
                 if terminal is not None:
-                    raise build_error(ErrorCategory.PROVIDER_ERROR, "终态之后仍有响应事件", provider=self.name, request_id=request_id)
+                    invalid.info.message = "终态之后仍有响应事件"
+                    raise invalid
 
                 event = dump_sdk_object(raw_event)
                 event_type = event.get("type")
+                if event_type in ("response.output_item.added", "response.output_item.done", "response.function_call_arguments.delta", "response.function_call_arguments.done"):
+                    item = read_mapping(event, "item")
+                    identity = item.get("id") or event.get("item_id")
+                    position = event.get("output_index")
+                    if position is not None and isinstance(identity, str) and (not item or item.get("type") == "function_call"):
+                        if type(position) is not int or position < 0 or positions.setdefault(identity, position) != position:
+                            positions[identity] = -1
+
                 if event_type == "response.created":
                     response = read_mapping(event, "response")
                     yield sequencer.started(response.get("model"), response.get("id"))
@@ -331,7 +342,7 @@ class OpenAiResponsesClient(OpenAiBaseClient):
                         yield delta_event
                 elif event_type == "response.function_call_arguments.delta":
                     identity = str(event.get("item_id"))
-                    if identity not in pending or identity in snapshots:
+                    if identity not in pending or identity in snapshots or identity in closed:
                         raise invalid
 
                     call_id, name, arguments = pending[identity]
@@ -349,36 +360,61 @@ class OpenAiResponsesClient(OpenAiBaseClient):
                     if event_type == "response.output_item.done" and item.get("type") != "function_call":
                         continue
 
-                    identity = str(item.get("id") or event.get("item_id"))
+                    identity = item.get("id") or event.get("item_id")
                     snapshot = item.get("arguments") if item else event.get("arguments")
-                    if not isinstance(snapshot, str) or (identity in snapshots and snapshots[identity] != snapshot):
+                    if not isinstance(identity, str) or not identity or not isinstance(snapshot, str) or not snapshot or len(snapshot) > 1048576:
                         raise invalid
 
-                    snapshots[identity] = snapshot
+                    if item:
+                        if identity in closed or len(closed) >= 1024:
+                            raise invalid
+
+                        closed[identity] = item
+                    else:
+                        if identity in snapshots or len(snapshots) >= 1024:
+                            raise invalid
+
+                        snapshots[identity] = snapshot
                 elif event_type in ("response.completed", "response.incomplete"):
                     final = read_mapping(event, "response")
+                    execution = invalid.info.execution
+                    execution.dispatch = "sent"
+                    execution.vendor_finish_reason = final.get("status")
+                    execution.record_tier(final.get("service_tier"))
+                    if final.get("usage") is not None:
+                        execution.usage = map_responses_usage(final["usage"])
+
                     if event_type != "response." + str(final.get("status")):
                         raise invalid
 
-                    if event_type == "response.completed" and (pending or snapshots):
-                        for row in final.get("output") or []:
+                    if event_type == "response.completed" and (pending or snapshots or closed):
+                        seen: set[str] = set()
+                        for position, row in enumerate(final.get("output") or []):
                             if row.get("type") != "function_call":
                                 continue
 
                             identity = str(row.get("id"))
+                            if identity in seen or positions.get(identity, position) != position:
+                                raise invalid
+
+                            seen.add(identity)
+                            done = closed.pop(identity, {})
+                            if done and (done.get("call_id") != row.get("call_id") or done.get("name") != row.get("name") or done.get("status") not in (None, "completed")):
+                                raise invalid
+
                             call_id, name, delta = pending.pop(identity, ("", "", ""))
                             if (call_id and call_id != row.get("call_id")) or (name and name != row.get("name")):
                                 raise invalid
 
                             try:
                                 actual = parse_tool_arguments(row.get("arguments") or "")
-                                for sample in (delta, snapshots.pop(identity, None)):
+                                for sample in (delta, snapshots.pop(identity, None), done.get("arguments")):
                                     if sample is not None and sample != "" and not _matches_json(parse_tool_arguments(sample), actual):
                                         raise invalid
                             except (ValueError, TypeError, RecursionError) as error:
                                 raise invalid from error
 
-                        if pending or snapshots:
+                        if pending or snapshots or closed:
                             raise invalid
 
                     mapped = map_responses_response(self.name, final, context.trace_id, request_id, include_raw)

@@ -304,7 +304,15 @@ def map_responses_response(
             content_parts.append(map_reasoning_item(output_item))
         elif item_type == "function_call":
             if output_item.get("status") not in (None, "completed") and response.get("status") == "completed":
-                raise build_error(ErrorCategory.PROVIDER_ERROR, "工具调用未完成", provider=provider, request_id=request_id)
+                failure = build_error(ErrorCategory.PROVIDER_ERROR, "工具调用未完成", provider=provider, request_id=request_id)
+                execution = failure.info.execution
+                execution.dispatch = "sent"
+                execution.vendor_finish_reason = response.get("status")
+                execution.record_tier(response.get("service_tier"))
+                if response.get("usage") is not None:
+                    execution.usage = map_responses_usage(response["usage"])
+
+                raise failure
 
             has_tool_call = True
             content_parts.append(
