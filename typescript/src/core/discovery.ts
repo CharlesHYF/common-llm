@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
+import { VERSION } from "../version.js";
 import { classifyHttpStatus, createError, isCommonLlmError, isQuotaError } from "./errors.js";
 import { isRecord, readRecord, readString } from "./json.js";
 import { resolveExecutable } from "./process.js";
@@ -481,7 +482,10 @@ export async function withCodexProbe<T>(config: AgentConfig, environment: NodeJS
 
 	try {
 		await call("initialize", {
-			clientInfo: { name: "common_llm", version: "1.0.0" },
+			clientInfo: {
+				name: "common_llm",
+				version: VERSION,
+			},
 			capabilities: { experimentalApi: true },
 		});
 		child.stdin.write('{"method":"initialized"}\n');

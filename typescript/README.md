@@ -3,7 +3,7 @@
 
 <div align="center">
 
-![Node.js](https://img.shields.io/badge/Node.js-22%2B-339933) ![TypeScript](https://img.shields.io/badge/TypeScript-7.0.2-3178C6) ![version](https://img.shields.io/badge/version-1.0.0-blue) ![module](https://img.shields.io/badge/module-ESM%20%7C%20CJS-informational) ![pnpm](https://img.shields.io/badge/pnpm-11-F69220) ![License](https://img.shields.io/badge/License-MIT-green)
+![Node.js](https://img.shields.io/badge/Node.js-22%2B-339933) ![TypeScript](https://img.shields.io/badge/TypeScript-7.0.2-3178C6) ![version](https://img.shields.io/badge/version-1.0.1-blue) ![module](https://img.shields.io/badge/module-ESM%20%7C%20CJS-informational) ![pnpm](https://img.shields.io/badge/pnpm-11-F69220) ![License](https://img.shields.io/badge/License-MIT-green)
 
 </div>
 
@@ -11,6 +11,9 @@
 `@charleshyf/common-llm` 用同一套请求、响应、事件与错误结构调用 OpenAI、Anthropic、Gemini 三家模型 API，以及 Claude Code、Codex 两个 Coding Agent，底层全部走官方 SDK。业务代码只依赖统一的 `ModelRequest` / `AgentRequest` 契约，切换厂商或实例只改配置。它是一个嵌入业务进程的库，不是 HTTP 网关，也不做自动模型路由、成本优化或 Agent 编排。
 
 ## 特性
+- [查询模型与可选档位](#查询模型与可选档位) 使用 `listModels` 获取 CLI 和 API 的模型版本、别名和默认项。
+- [思考参数与内容](#思考参数与内容) 按型号选择思考档位，单独读取公开思考片段。
+- [额度与恢复](#额度与恢复) 区分 5 小时限额、周额度、余额不足与普通限流。
 - 模型 API：OpenAI Responses 与 Chat Completions、Anthropic Messages、Gemini generateContent；支持非流式与流式、工具调用、结构化输出、图片输入、文件输入、思考（reasoning）参数与思考内容回传、Anthropic 显式缓存断点（prompt caching）。
 - 图片生成：OpenAI（Images API 或 Responses `image_generation` 工具，可配置）与 Gemini（generateContent 原生出图）；支持文生图、图生图、蒙版、流式部分图片与多张生成。
 - Embeddings：OpenAI（`embeddings.create`）与 Gemini（`embedContent`）的文本向量化，支持批量输入、输出维度与 Gemini 任务类型。
