@@ -509,6 +509,7 @@ export async function* executeRestricted(request: AgentRequest, config: AgentCon
 		child.stdin.on("error", abort);
 		try {
 			const packets = readPackets(child.stdout, config);
+			let isKeyLogin = false;
 
 			const read = async (): Promise<Packet> => {
 				const next = await packets.next();
@@ -520,8 +521,15 @@ export async function* executeRestricted(request: AgentRequest, config: AgentCon
 					denied();
 				}
 
-				if (config.auth_mode === "api_key" && next.value.method === "account/login/completed" && readRecord(next.value, "params").success !== true) {
-					throw createError("AUTH_FAILED", "Codex API 密钥登录失败", { provider: request.agent });
+				if (isKeyLogin) {
+					const params = readRecord(next.value, "params");
+					if (next.value.method === "account/login/completed" && (params.success !== true || params.error != null)) {
+						throw createError("AUTH_FAILED", "Codex API 密钥登录失败", { provider: request.agent });
+					}
+
+					if (next.value.method === "account/updated" && "authMode" in params && params.authMode !== "apikey" && params.authMode !== "apiKey") {
+						throw createError("AUTH_FAILED", "Codex 登录方式与指定密钥不一致", { provider: request.agent });
+					}
 				}
 
 				if (next.value.type === "rate_limit_event" || next.value.method === "account/rateLimits/updated") {
@@ -551,7 +559,12 @@ export async function* executeRestricted(request: AgentRequest, config: AgentCon
 						denied();
 					}
 
-					if (reply.id === id) {
+					if ("id" in reply) {
+						// 受限调用串行等待单个回复，其他编号可能是重复或错配的回执。
+						if (reply.id !== id) {
+							invalid();
+						}
+
 						if (method === "account/login/start" && isRecord(reply.error)) {
 							const info = failure(reply);
 							if (info.category === "PROVIDER_ERROR") {
@@ -567,7 +580,7 @@ export async function* executeRestricted(request: AgentRequest, config: AgentCon
 							throw new CommonLlmError(failure(reply));
 						}
 
-						if (reply.error || !reply.result) {
+						if (reply.error != null || !isRecord(reply.result)) {
 							invalid();
 						}
 
@@ -655,6 +668,7 @@ export async function* executeRestricted(request: AgentRequest, config: AgentCon
 						throw createError("AUTH_FAILED", "CLI 未登录");
 					}
 				} else if (config.auth_mode === "api_key") {
+					isKeyLogin = true;
 					const login = await call(2, "account/login/start", {
 						type: "apiKey",
 						apiKey: config.api_key,
