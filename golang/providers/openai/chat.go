@@ -472,6 +472,11 @@ func (c *Client) streamChat(ctx context.Context, request *core.ModelRequest, pre
 				continue
 			}
 
+			if finishReason != "" {
+				yield(builder.ErrorEvent(core.NewError(core.CategoryProviderError, "模型候选结束后仍有响应", c.config.Name)))
+				return
+			}
+
 			reasoningDelta := readExtraString(choice.Delta.JSON.ExtraFields, chatReasoningContentKey)
 
 			if reasoningDelta != "" {

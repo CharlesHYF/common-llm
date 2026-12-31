@@ -224,6 +224,11 @@ func (c *Client) stream(ctx context.Context, request *core.ModelRequest, prepare
 	for stream.Next() {
 		event := stream.Current()
 
+		if stopReason != "" && (event.Type == "message_start" || strings.HasPrefix(event.Type, "content_block_")) {
+			yield(builder.ErrorEvent(invalid))
+			return
+		}
+
 		switch event.Type {
 		case "message_start":
 			model = core.NonEmptyStringPtr(event.Message.Model)
@@ -351,7 +356,14 @@ func (c *Client) stream(ctx context.Context, request *core.ModelRequest, prepare
 				block.closed = true
 			}
 		case "message_delta":
-			stopReason = string(event.Delta.StopReason)
+			if event.Delta.StopReason != "" {
+				if stopReason != "" {
+					yield(builder.ErrorEvent(invalid))
+					return
+				}
+
+				stopReason = string(event.Delta.StopReason)
+			}
 			deltaUsage := event.Usage
 			counts.overrideWith(usageCounts{
 				input:         validCount(deltaUsage.JSON.InputTokens.Valid(), deltaUsage.InputTokens),
