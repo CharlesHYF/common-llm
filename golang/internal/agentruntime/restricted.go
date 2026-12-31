@@ -26,11 +26,13 @@ import (
 )
 
 var (
-	authCodes    = []string{"invalid_api_key", "authentication_error", "authentication_failed", "unauthorized", "authenticationFailed"}
-	billingCodes = []string{"insufficient_balance", "credit_balance_exhausted", "billing_error"}
-	quotaCodes   = []string{"insufficient_quota", "organization_spend_limit_exceeded", "organization_usage_limit_exceeded", "project_spend_limit_exceeded", "api_key_spend_limit_exceeded"}
-	usageCodes   = []string{"usageLimitExceeded", "usage_limit_reached"}
-	rateCodes    = []string{"rate_limit_exceeded", "rate_limit_error", "rateLimitExceeded", "rate_limit"}
+	permissionCodes  = []string{"oauth_org_not_allowed", "account_on_hold", "verification_required"}
+	otherClaudeCodes = []string{"overloaded", "invalid_request", "server_error", "max_output_tokens"}
+	authCodes        = []string{"invalid_api_key", "authentication_error", "authentication_failed", "cloud_credential_error", "unauthorized", "authenticationFailed"}
+	billingCodes     = []string{"insufficient_balance", "credit_balance_exhausted", "billing_error"}
+	quotaCodes       = []string{"insufficient_quota", "organization_spend_limit_exceeded", "organization_usage_limit_exceeded", "project_spend_limit_exceeded", "api_key_spend_limit_exceeded"}
+	usageCodes       = []string{"usageLimitExceeded", "usage_limit_reached"}
+	rateCodes        = []string{"rate_limit_exceeded", "rate_limit_error", "rateLimitExceeded", "rate_limit"}
 )
 
 type restrictedRun struct {
@@ -319,26 +321,30 @@ func readClaudeStatus(packet map[string]any) int {
 	return int(*status)
 }
 
-func isAccountError(code string) bool {
+func isSpecificError(code string) bool {
 	return slices.Contains(authCodes, code) || slices.Contains(billingCodes, code) ||
-		slices.Contains(quotaCodes, code) || slices.Contains(usageCodes, code)
+		slices.Contains(quotaCodes, code) || slices.Contains(usageCodes, code) ||
+		slices.Contains(permissionCodes, code) || code == "model_not_found"
 }
 
-func parseClaudeError(code, message string) string {
+func parseClaudeError(code, message, previous string) string {
 	text := strings.ToLower(message)
 	switch {
-	case isAccountError(code):
+	case isSpecificError(code):
 		return code
 	case core.IsLoginError(text), strings.Contains(text, "invalid api key"), strings.Contains(text, "invalid x-api-key"):
 		return "authentication_failed"
 	case strings.Contains(text, "credit balance is too low"), strings.Contains(text, "insufficient balance"):
 		return "insufficient_balance"
-	case strings.Contains(text, "hit your limit"), strings.Contains(text, "hit your usage limit"), strings.Contains(text, "usage limit reached"):
+	case isSpecificError(previous):
+		return previous
+	case strings.Contains(text, "hit your limit"), strings.Contains(text, "hit your usage limit"),
+		strings.Contains(text, "hit your session limit"), strings.Contains(text, "hit your weekly limit"), strings.Contains(text, "usage limit reached"):
 		return "usage_limit_reached"
-	case slices.Contains(rateCodes, code):
+	case slices.Contains(rateCodes, code), slices.Contains(otherClaudeCodes, code):
 		return code
 	}
-	return ""
+	return previous
 }
 
 func (run *restrictedRun) failure(packet map[string]any) *core.Error {
@@ -383,10 +389,7 @@ func (run *restrictedRun) failure(packet map[string]any) *core.Error {
 		if code == "" && hasDetail {
 			code, _ = detail["type"].(string)
 		}
-		code = parseClaudeError(code, message)
-		if code == "" {
-			code = run.claudeError
-		}
+		code = parseClaudeError(code, message, run.claudeError)
 	}
 	category := core.CategoryProviderError
 	description := "CLI 明确返回任务失败"
@@ -395,12 +398,18 @@ func (run *restrictedRun) failure(packet map[string]any) *core.Error {
 	case slices.Contains(authCodes, code), detail["code"] == float64(401), status == 401, core.IsLoginError(message):
 		category = core.CategoryAuthFailed
 		description = "CLI 登录失效或 API 密钥无效"
-	case slices.Contains(billingCodes, code):
+	case slices.Contains(billingCodes, code), status == 402:
 		category = core.CategoryQuotaExceeded
 		description = "CLI 账户余额不足或账单受限"
 	case slices.Contains(quotaCodes, code):
 		category = core.CategoryQuotaExceeded
 		description = "CLI 账户额度或预算耗尽"
+	case slices.Contains(permissionCodes, code), status == 403:
+		category = core.CategoryPermissionDenied
+		description = "CLI 账户无权执行本次请求"
+	case code == "model_not_found", status == 404:
+		category = core.CategoryModelUnavailable
+		description = "CLI 请求的模型不可用"
 	case availability.Status == "blocked", slices.Contains(usageCodes, code):
 		category = core.CategoryQuotaExceeded
 		description = "CLI 使用额度已达上限"
@@ -411,7 +420,7 @@ func (run *restrictedRun) failure(packet map[string]any) *core.Error {
 	}
 
 	failure := core.NewError(category, description, run.settings.Name)
-	if isAccountError(code) || slices.Contains(rateCodes, code) {
+	if isSpecificError(code) || slices.Contains(rateCodes, code) || slices.Contains(otherClaudeCodes, code) {
 		failure.WithVendorCode(code)
 	}
 	if status != 0 {
@@ -540,8 +549,11 @@ func (run *restrictedRun) claude() error {
 		}
 		if reply["type"] == "assistant" {
 			code, _ := reply["error"].(string)
-			run.claudeError = parseClaudeError(code, "")
-			run.claudeStatus = readClaudeStatus(reply)
+			// 同一回复的多个内容块可能只有一块携带失败原因。
+			run.claudeError = parseClaudeError(code, "", run.claudeError)
+			if status := readClaudeStatus(reply); status != 0 {
+				run.claudeStatus = status
+			}
 			continue
 		}
 		if reply["type"] != "result" {
