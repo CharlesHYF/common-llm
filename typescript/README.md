@@ -1111,7 +1111,7 @@ await llm.close();
 | `PERMISSION_DENIED` | HTTP 403 | 否 |
 | `MODEL_UNAVAILABLE` | HTTP 404 | 否 |
 | `RATE_LIMITED` | HTTP 429（非额度类）、Agent 并发上限 | 是 |
-| `QUOTA_EXCEEDED` | 429 且 OpenAI 错误码为 `insufficient_quota` | 否 |
+| `QUOTA_EXCEEDED` | HTTP 402 或 429，且厂商明确返回额度、余额、预算或账单错误 | 否 |
 | `TIMEOUT` | 请求或 run 超时、HTTP 408 | 是 |
 | `CANCELLED` | 调用方取消 | 否 |
 | `NETWORK_ERROR` | 连接失败 | 是 |
@@ -1124,6 +1124,8 @@ await llm.close();
 | `AGENT_APPROVAL_REQUIRED` | 预留，本实现当前不产生 | 否 |
 | `SANDBOX_DENIED` | 预留，本实现当前不产生 | 否 |
 | `INTERNAL_ERROR` | 本库自身缺陷 | 否 |
+
+OpenAI Responses 和 Chat Completions 会在 SDK 重试前检查错误体。`insufficient_quota`、`credit_balance_exhausted` 和组织、项目、密钥预算耗尽只请求一次，保留厂商错误码。普通 429 仍按 `max_retries` 处理。兼容端的 HTTP 402 与 `Insufficient Balance`、Anthropic 的 HTTP 402 与 `billing_error` 也会归入额度错误。仅凭 402 无法确定欠费原因，此时保留 `PROVIDER_ERROR`。
 
 ## 依赖版本
 所有依赖版本写死，与 `package.json` 和 `pnpm-lock.yaml` 一致。

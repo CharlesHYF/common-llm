@@ -1,7 +1,7 @@
 /**
  * 把 OpenAI SDK 抛出的异常转换为统一错误分类
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-12-31
  */
 
 import {
@@ -12,9 +12,75 @@ import {
 } from "openai";
 
 import { classifyHttpStatus, createError } from "../../core/errors.js";
-import { readString } from "../../core/json.js";
+import { isRecord, readString } from "../../core/json.js";
 
 import type { CommonLlmError } from "../../core/errors.js";
+
+const QUOTA_CODES = new Set([
+	"insufficient_quota",
+	"insufficient_balance",
+	"credit_balance_exhausted",
+	"organization_spend_limit_exceeded",
+	"organization_usage_limit_exceeded",
+	"project_spend_limit_exceeded",
+	"api_key_spend_limit_exceeded",
+]);
+
+/**
+ * 核对结构化额度错误，兼容服务仅在 HTTP 402 时匹配余额不足的固定文案
+ */
+function isQuotaError(status: number, body: unknown): boolean {
+	for (const key of ["code", "type"]) {
+		const value = readString(body, key);
+
+		if (value && QUOTA_CODES.has(value)) {
+			return true;
+		}
+	}
+
+	if (status === 402) {
+		for (const key of ["code", "type", "message"]) {
+			if (readString(body, key)?.trim().toLowerCase() === "insufficient balance") {
+				return true;
+			}
+		}
+	}
+
+	return false;
+}
+
+/**
+ * 在 SDK 决定是否重试前核对错误体，保留原始响应供异常映射使用
+ */
+export const fetchOpenAi: typeof fetch = async (input, init) => {
+	const response = await fetch(input, init);
+
+	if (response.status !== 402 && response.status !== 429) {
+		return response;
+	}
+
+	let payload: unknown;
+
+	try {
+		payload = await response.clone().json();
+	} catch {
+		return response;
+	}
+
+	const body = isRecord(payload) && isRecord(payload.error) ? payload.error : payload;
+
+	if (!isQuotaError(response.status, body)) {
+		return response;
+	}
+
+	const headers = new Headers(response.headers);
+	headers.set("x-should-retry", "false");
+	return new Response(response.body, {
+		status: response.status,
+		statusText: response.statusText,
+		headers,
+	});
+};
 
 /**
  * 按 SDK 异常类型与 HTTP 状态码映射错误，vendorCode 取 error.code，为空时取 error.type
@@ -46,7 +112,7 @@ export function convertOpenAiError(error: unknown, provider: string, secrets: re
 
 	if (error instanceof APIError && typeof error.status === "number") {
 		const vendorCode = error.code ?? error.type ?? readString(error.error, "code") ?? readString(error.error, "type");
-		const classification = classifyHttpStatus(error.status, error.code === "insufficient_quota", false);
+		const classification = classifyHttpStatus(error.status, isQuotaError(error.status, error.error ?? error), false);
 
 		return createError(classification.category, error.message, {
 			provider,

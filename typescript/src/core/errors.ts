@@ -1,7 +1,7 @@
 /**
  * 定义统一错误分类、ErrorInfo 结构与 CommonLlmError 异常
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-12-31
  */
 
 import { inspect } from "node:util";
@@ -205,7 +205,7 @@ export function classifyHttpStatus(statusCode: number, isQuotaExceeded: boolean,
 		};
 	}
 
-	if (statusCode === 429 && isQuotaExceeded) {
+	if ((statusCode === 402 || statusCode === 429) && isQuotaExceeded) {
 		return {
 			category: "QUOTA_EXCEEDED",
 			retriable: false,

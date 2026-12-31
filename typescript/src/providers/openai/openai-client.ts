@@ -1,7 +1,7 @@
 /**
  * 基于官方 OpenAI SDK 实现 Responses 与 Chat Completions 两种协议的 ModelClient
  * 创建日期：2026-11-16
- * 修改日期：2026-12-17
+ * 修改日期：2026-12-31
  */
 
 import OpenAI from "openai";
@@ -25,7 +25,7 @@ import {
 	convertChatCompletion,
 	convertChatStream,
 } from "./chat-mapper.js";
-import { convertOpenAiError } from "./openai-errors.js";
+import { convertOpenAiError, fetchOpenAi } from "./openai-errors.js";
 import {
 	buildResponsesBody,
 	convertResponsesResponse,
@@ -101,6 +101,7 @@ export class OpenAiModelClient implements ModelClient {
 			baseURL: this.config.base_url,
 			timeout: Math.round(this.config.timeout_seconds * 1000),
 			maxRetries: this.config.max_retries,
+			fetch: fetchOpenAi,
 			organization: null,
 			project: null,
 		});

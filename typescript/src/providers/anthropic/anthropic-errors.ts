@@ -1,7 +1,7 @@
 /**
  * 把 Anthropic SDK 抛出的异常转换为统一错误分类
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-12-31
  */
 
 import {
@@ -46,7 +46,7 @@ export function convertAnthropicError(error: unknown, provider: string, secrets:
 
 	if (error instanceof APIError && typeof error.status === "number") {
 		const vendorCode = readString(readRecord(error.error, "error"), "type") ?? error.type ?? null;
-		const classification = classifyHttpStatus(error.status, false, false);
+		const classification = classifyHttpStatus(error.status, vendorCode === "billing_error", false);
 
 		return createError(classification.category, error.message, {
 			provider,
