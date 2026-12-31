@@ -317,15 +317,15 @@ await llm.close();
 ```
 
 ### 思考（reasoning）
-`reasoning` 控制模型的思考强度与是否返回思考内容，三个字段都可选：`effort`（`none` / `minimal` / `low` / `medium` / `high`）、`budgetTokens`（思考 token 预算）、`includeContent`（要求厂商返回思考摘要或思考文本）。`effort` 与 `budgetTokens` 只能二选一；`effort: "none"` 不能与 `includeContent: true` 同时使用；`budgetTokens` 不能小于 0；以上情况报 `CONFIG_INVALID`。未设置任何字段时不发送思考参数，由厂商默认决定。
+`reasoning` 控制模型的思考强度与是否返回思考内容，基础字段包括 `effort`（`none` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max`）、`budgetTokens`（思考 token 预算）、`includeContent`（要求厂商返回思考摘要或思考文本）。`effort` 与 `budgetTokens` 只能二选一；`effort: "none"` 不能与 `includeContent: true` 同时使用；`budgetTokens` 必须为正整数；以上情况报 `CONFIG_INVALID`。未设置任何字段时不发送思考参数，由厂商默认决定。
 
 | 字段 | OpenAI Responses | OpenAI Chat Completions | Anthropic | Gemini |
 |---|---|---|---|---|
-| `effort` | `reasoning.effort` | `reasoning_effort` | `none` 为 `thinking.type=disabled`；`low` / `medium` / `high` 写入 `output_config.effort`；`minimal` 不支持 | `none` 为 `thinkingBudget=0`；其余为大写的 `thinkingLevel` |
+| `effort` | `reasoning.effort` | `reasoning_effort` | `none` 为 `thinking.type=disabled`；`low` / `medium` / `high` / `xhigh` / `max` 写入 `output_config.effort`；`minimal` 不支持 | `none` 为 `thinkingBudget=0`；`xhigh`、`max` 不支持，其余为大写的 `thinkingLevel` |
 | `budgetTokens` | 不支持 | 不支持 | `thinking.type=enabled` + `budget_tokens` | `thinkingConfig.thinkingBudget` |
 | `includeContent: true` | `reasoning.summary=auto` | 不支持 | `thinking.display=summarized`，没有 `thinking` 时使用 `adaptive` | `thinkingConfig.includeThoughts=true` |
 
-"不支持" 的组合报 `SDK_UNSUPPORTED_FEATURE`，不会就近替换为其他取值。`xhigh`、`max` 等其他档位不设置 `reasoning`，改用 `providerOptions` 传入（例如 OpenAI 的 `reasoning`、Anthropic 的 `output_config.effort`）。
+"不支持" 的组合报 `SDK_UNSUPPORTED_FEATURE`，不会就近替换为其他取值。OpenAI、Anthropic 还可通过 `effort` 传入 `xhigh`、`max`，可用性取决于实际模型。
 
 厂商返回的思考内容以 `reasoning` 片段出现在 `response.contentParts` 中，按厂商原始顺序排列，字段为 `id`（只有 OpenAI Responses 非空）、`text`（思考摘要或思考文本，厂商不返回时为 `null`）、`signature`（厂商签名或加密内容）、`redacted`（Anthropic 已脱敏的思考块为 `true`）。`response.text` 与 `response.toolCalls` 不包含思考内容；流式时思考文本以 `reasoning_delta` 事件发出，签名与 `id` 只在 `completed.response` 中。
 
@@ -1127,12 +1127,47 @@ await llm.close();
 
 OpenAI Responses 和 Chat Completions 会在 SDK 重试前检查错误体。`insufficient_quota`、`credit_balance_exhausted` 和组织、项目、密钥预算耗尽只请求一次，保留厂商错误码。普通 429 仍按 `max_retries` 处理。兼容端的 HTTP 402 与 `Insufficient Balance`、Anthropic 的 HTTP 402 与 `billing_error` 也会归入额度错误。仅凭 402 无法确定欠费原因，此时保留 `PROVIDER_ERROR`。
 
-## 查询 Claude Code 模型
+## 查询模型与可选档位
 启用 `agents.claude_code` 后可调用 `await llm.listModels("cli", "claude_code", "current_account")`。省略最后一个参数时使用隔离配置。只有显式指定 `current_account` 才读取本机 CLI 用户配置。探测在临时工作目录执行，仅发送模型列表、当前设置和初始化控制请求，不发送聊天消息。查询超时上限为 15 秒。
 
 结果按具体版本去重，包含 displayName、aliases、isDefault、declaredEfforts。档位未声明时返回空值，明确不支持时返回空列表。档位表示 CLI 声明，调用时仍需核验权限与适配器支持。旧版明确拒绝控制请求时优先读取当前设置，其次读取帮助示例。降级目录均标为 `partial`，示例不能证明调用权限。
 
 同一入口支持 CLI `codex` 和已启用的 API 实例。例如 `await llm.listModels("api", "openai")`。API 按配置地址和协议分页读取，拒绝重定向。Codex 通过 `model/list` 读取版本、默认档位、档位描述和服务等级。`listModelsAll` 分来源报告失败，遇到重复游标或后页异常时保留已读结果和原因。重载会使旧查询结果失效，刷新不改当前选择。
+
+`refreshModels` 对同一客户端、配置、来源和作用域的并发查询只发起一次探测。查询结束后不缓存结果。用 `getModel` 按具体 ID、别名或 `default` 选择模型。`getModelCapabilities` 额外接受宿主允许的档位列表，仅缩小可选范围。缺少能力声明时保留默认，不自行补全。以下片段只组装请求，`workspace` 为已有工作目录。
+
+```typescript
+const catalog = await llm.refreshModels("cli", "claude_code", "current_account");
+const model = getModelCapabilities(catalog, "opus", ["low", "medium", "high", "xhigh"]);
+
+if (model?.selectableEfforts?.includes("xhigh")) {
+	const request: AgentRequest = {
+		agent: "claude_code",
+		prompt: "检查当前目录中的测试覆盖范围",
+		workingDirectory: workspace,
+		model: model.id,
+		modelInfo: model,
+		reasoning: {
+			effort: "xhigh",
+			includeContent: true,
+		},
+	};
+}
+```
+
+### 思考参数与内容
+将 `modelInfo` 和请求一起传入可校验模型、声明档位和宿主限制。更换账号、模型或地址后重新查询。手填 ID 且没有目录信息时只做适配器校验。缺省档位不发送。只有模型与适配器都支持时，才能用 `none` 显式关闭。Claude Code 的 `ultracode` 单独传布尔值，开启要求 `xhigh`，退出传 false。Codex 支持声明中的 `ultra` 和 `persistent`。Codex 与 OpenAI Responses 的 `summaryMode` 可单独请求公开摘要。预算必须为正整数，不能和档位或同名原生参数同时传入。
+
+Agent 默认不返回思考内容。打开 `includeContent` 后按顺序消费 `reasoning_started`、`reasoning_delta` 和 `reasoning_completed`。用运行 ID 和段 ID 关联，正文与 `reasoningParts` 分开。父工具 ID 只标识调用关系。完整结果直接读取 `reasoningParts`，无需开启事件收集。
+
+API 响应仍保留原始协议片段。同一对话的工具续传使用 `continuation` 并传入原提供商实例名。展示只读 `getReasoningParts(response, true)`，其中不含签名和脱敏块。关闭展示时不要渲染思考增量、协议片段或原始事件。不要跨账号、地址或会话复用上下文。
+
+### 额度与恢复
+`await llm.getQuota("cli", "codex", "current_account")` 只在 CLI 已有会话模式下读取当前 Codex 账户。`refreshQuota` 重新查询，`listQuotas` 保留各来源的成功结果和错误。无查询协议时返回 `unknown`。余额为字符串，`credits` 不能换算为货币。
+
+每次运行创建一个 `watchQuota` 观察器。将 `rate_limit_event` 或 `account/rateLimits/updated` 原始事件的 payload 与当前模型传给 `observe`。返回值是去重后的变更名列表，`quota_updated`、`quota_warning`、`quota_exhausted`、`availability_changed` 独立于运行终态。Codex exec SDK 未提供账户更新通知时，主动调用 `refreshQuota`。读取观察器的 `snapshot` 后用 `getAvailability` 判断对应型号。5 小时为 300 分钟，周额度为 10080 分钟。时间使用 Unix 秒。多个阻塞取最晚恢复时间，有缺失时保持未知。预警允许继续，超额状态只读。
+
+错误保留原有分类和厂商码。`getRecovery(error.info, true)` 中的布尔参数表示已有输出或工具副作用，此时禁止自动重放。OpenAI 协议的普通 429 按 `max_retries` 有限重试，`Retry-After` 可用秒数或 HTTP 日期，超过 60 秒时直接交给调用方。登录失效、余额和预算问题分别按恢复动作处理。
 
 ## 依赖版本
 所有依赖版本写死，与 `package.json` 和 `pnpm-lock.yaml` 一致。
