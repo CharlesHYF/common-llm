@@ -1,6 +1,6 @@
 // ModelClient 与 AgentClient 接口、能力结构与 ID 生成器
 // 创建日期：2026-11-16
-// 修改日期：2026-11-30
+// 修改日期：2026-12-31
 
 package core
 
@@ -13,7 +13,7 @@ import (
 )
 
 // Version 本库版本号
-const Version = "1.0.0"
+const Version = "1.0.1"
 
 // 模型能力名称
 const (

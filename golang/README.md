@@ -3,7 +3,7 @@
 
 <div align="center">
 
-![Go](https://img.shields.io/badge/Go-1.26%2B-00ADD8) ![version](https://img.shields.io/badge/version-1.0.0-blue) ![License](https://img.shields.io/badge/License-MIT-green) ![module](https://img.shields.io/badge/module-github.com%2FCharlesHYF%2Fcommon--llm%2Fgolang-informational) ![OpenAI](https://img.shields.io/badge/openai--go-v3.99.0-lightgrey) ![Anthropic](https://img.shields.io/badge/anthropic--sdk--go-v2.9.0-lightgrey)
+![Go](https://img.shields.io/badge/Go-1.26%2B-00ADD8) ![version](https://img.shields.io/badge/version-1.0.1-blue) ![License](https://img.shields.io/badge/License-MIT-green) ![module](https://img.shields.io/badge/module-github.com%2FCharlesHYF%2Fcommon--llm%2Fgolang-informational) ![OpenAI](https://img.shields.io/badge/openai--go-v3.99.0-lightgrey) ![Anthropic](https://img.shields.io/badge/anthropic--sdk--go-v2.9.0-lightgrey)
 
 </div>
 
@@ -13,6 +13,9 @@ common-llm for Go 把三家模型 API 与两个 Coding Agent 封装成统一的 
 它不是 HTTP 网关，不做自动模型路由、成本优化、Agent 编排或 RAG，也不绕过厂商的登录、沙箱与审批。
 
 ## 特性
+- [查询模型与可选档位](#查询模型与可选档位) 使用 `ListModels` 获取 CLI 和 API 的模型版本、别名和默认项。
+- [思考参数与内容](#思考参数与内容) 按型号选择思考档位，单独读取公开思考片段。
+- [额度与恢复](#额度与恢复) 区分 5 小时限额、周额度、余额不足与普通限流。
 - 模型 API：OpenAI（Responses API 与 Chat Completions）、Anthropic（Messages API）、Gemini（generateContent），支持非流式、流式、工具调用、结构化输出、图片输入、文件输入、思考参数（reasoning）、Anthropic 缓存断点（prompt caching）与厂商原生参数透传。
 - 图片生成：OpenAI（Images API 与 Responses API `image_generation` 工具两条路径，可配置）与 Gemini（`generateContent` 原生出图），支持文生图、图生图、蒙版、流式部分图片与多张生成。
 - 文本向量化：OpenAI（`embeddings`）与 Gemini（`batchEmbedContents`），支持多条输入、指定维度与 Gemini 的任务类型。
@@ -30,17 +33,17 @@ common-llm for Go 把三家模型 API 与两个 Coding Agent 封装成统一的 
 - 未安装 CLI 时模型 API 照常可用，只有调用对应 Agent 时报 `CLI_NOT_FOUND`。
 
 ## 安装
-从 Git 仓库引用。本 module 位于仓库的 `golang/` 子目录，发布标签写作 `golang/v1.0.0`，`go get` 时版本仍写 `v1.0.0`。仓库为私有仓库时先设置 `GOPRIVATE`，并让 git 能访问该仓库（例如使用 SSH）：
+本模块位于仓库的 `golang/` 子目录。可通过 `@main` 获取主分支的当前提交。若需固定版本，发布 `golang/v1.0.1` 标签后可将 `@main` 替换为 `@v1.0.1`。私有仓库需要先设置 `GOPRIVATE` 并配置 Git 访问权限。
 ```bash
 go env -w GOPRIVATE=github.com/CharlesHYF/*
 git config --global url."git@github.com:".insteadOf "https://github.com/"
-go get github.com/CharlesHYF/common-llm/golang@v1.0.0
+go get github.com/CharlesHYF/common-llm/golang@main
 ```
 
 复制源码。把本目录整体复制到项目中，例如 `third_party/common-llm-go/`，再用 `replace` 指向它：
 ```bash
 cp -R common-llm/golang third_party/common-llm-go
-go mod edit -require=github.com/CharlesHYF/common-llm/golang@v1.0.0
+go mod edit -require=github.com/CharlesHYF/common-llm/golang@v1.0.1
 go mod edit -replace=github.com/CharlesHYF/common-llm/golang=./third_party/common-llm-go
 go mod tidy
 ```
