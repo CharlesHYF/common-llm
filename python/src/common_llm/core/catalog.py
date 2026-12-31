@@ -14,6 +14,15 @@ class ModelInfo(ContractModel):
     用具体版本标识模型，未知档位与明确不支持分别表示为 None 和空列表
     """
 
+    provider: str | None = None
+    source_type: str | None = None
+    source: str | None = None
+    requested_model: str | None = None
+    resolved_id: str | None = None
+    is_pinned: bool | None = None
+    lifecycle: str | None = None
+    version: str | None = None
+    capabilities: dict[str, bool] = Field(default_factory=dict)
     id: str
     display_name: str
     description: str | None = None
@@ -61,6 +70,10 @@ class ModelCatalog(ContractModel):
             return None
 
         result = model.model_copy(deep=True)
+        result.requested_model = name
+        if name != result.id:
+            result.is_pinned = False
+
         if allowed_efforts is not None and model.selectable_efforts is not None:
             result.selectable_efforts = []
             for level in model.selectable_efforts:
@@ -82,6 +95,14 @@ class ModelCatalog(ContractModel):
                 allowed.difference_update(("xhigh", "max"))
 
         for model in self.models:
+            model.provider = self.provider
+            model.source_type = self.source_type
+            model.source = self.source
+            model.resolved_id = model.id
+            model.requested_model = model.id
+            if self.source == "list_models" and model.aliases:
+                model.is_pinned = True
+
             if model.declared_efforts is None:
                 continue
 

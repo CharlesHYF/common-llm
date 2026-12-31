@@ -162,6 +162,8 @@ def _read_model(row: dict[str, Any], provider_type: str) -> ModelInfo | None:
         is_default=row.get("isDefault") is True,
         default_effort=_text(row.get("defaultReasoningEffort")),
         methods=methods,
+        version=_text(row.get("version")),
+        lifecycle=_text(row.get("lifecycle")),
         max_input_tokens=_limit(row.get("inputTokenLimit")) or _limit(row.get("max_input_tokens")),
         max_output_tokens=_limit(row.get("outputTokenLimit")) or _limit(row.get("max_tokens")),
     )
@@ -185,6 +187,29 @@ def _read_model(row: dict[str, Any], provider_type: str) -> ModelInfo | None:
 
             if description:
                 model.effort_descriptions[name] = description
+
+    capabilities = row.get("capabilities")
+    if isinstance(capabilities, dict):
+        for feature, detail in capabilities.items():
+            if isinstance(detail, dict) and isinstance(detail.get("supported"), bool):
+                model.capabilities[feature] = detail["supported"]
+
+        effort = capabilities.get("effort")
+        if provider_type == "anthropic" and isinstance(effort, dict):
+            if effort.get("supported") is False:
+                model.declared_efforts = []
+            else:
+                for level_name in ("low", "medium", "high", "xhigh", "max"):
+                    entry = effort.get(level_name)
+                    if isinstance(entry, dict) and isinstance(entry.get("supported"), bool):
+                        if model.declared_efforts is None:
+                            model.declared_efforts = []
+
+                        if entry["supported"] and level_name not in model.declared_efforts:
+                            model.declared_efforts.append(level_name)
+
+    if methods:
+        model.capabilities["embeddings"] = "embedContent" in methods or "batchEmbedContents" in methods
 
     tiers = row.get("serviceTiers")
     if isinstance(tiers, list):
@@ -223,7 +248,7 @@ class CatalogPages:
             raise ValueError("无效模型列表")
 
         for row in rows:
-            if isinstance(row, dict) and row.get("hidden") is True:
+            if isinstance(row, dict) and (row.get("hidden") is True or row.get("lifecycle") == "retired"):
                 continue
 
             model = _read_model(row, self.kind) if isinstance(row, dict) else None
