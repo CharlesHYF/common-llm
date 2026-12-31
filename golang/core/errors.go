@@ -1,6 +1,6 @@
 // 统一错误分类、ErrorInfo 结构与可被 errors.As 提取的错误类型
 // 创建日期：2026-11-16
-// 修改日期：2026-11-16
+// 修改日期：2026-12-31
 
 package core
 
@@ -170,7 +170,7 @@ func ClassifyHTTPStatus(statusCode int, isQuotaExceeded bool, isAuthFailure bool
 		return CategoryTimeout, true
 	}
 
-	if statusCode == 429 && isQuotaExceeded {
+	if (statusCode == 402 || statusCode == 429) && isQuotaExceeded {
 		return CategoryQuotaExceeded, false
 	}
 

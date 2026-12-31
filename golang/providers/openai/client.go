@@ -1,6 +1,6 @@
 // OpenAI Provider 适配器：按配置选择 Responses API 或 Chat Completions，经官方 openai-go SDK 调用
 // 创建日期：2026-11-16
-// 修改日期：2026-12-17
+// 修改日期：2026-12-31
 
 package openai
 
@@ -57,6 +57,7 @@ func New(options Options) *Client {
 	clientOptions := []option.RequestOption{
 		option.WithAPIKey(providerConfig.APIKey),
 		option.WithMaxRetries(providerConfig.MaxRetries),
+		option.WithMiddleware(preventQuotaRetry),
 		option.WithRequestTimeout(providerkit.RequestTimeout(&core.ModelRequest{}, providerConfig)),
 		option.WithHTTPClient(providerkit.NewHTTPClient(providerConfig.ConnectTimeoutSeconds)),
 	}
@@ -275,7 +276,7 @@ func (c *Client) mapError(ctx context.Context, err error) *core.Error {
 	var apiErr *sdk.Error
 	if errors.As(err, &apiErr) {
 		vendorCode := core.FirstNonEmpty(apiErr.Code, apiErr.Type)
-		category, isRetriable := core.ClassifyHTTPStatus(apiErr.StatusCode, apiErr.Code == "insufficient_quota", false)
+		category, isRetriable := core.ClassifyHTTPStatus(apiErr.StatusCode, isQuotaError(apiErr.StatusCode, apiErr.Code, apiErr.Type, apiErr.Message), false)
 		requestID := ""
 
 		if apiErr.Response != nil {

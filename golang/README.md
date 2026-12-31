@@ -839,7 +839,7 @@ if errors.As(err, &commonErr) {
 | `PERMISSION_DENIED` | HTTP 403 | 否 |
 | `MODEL_UNAVAILABLE` | HTTP 404 | 否 |
 | `RATE_LIMITED` | HTTP 429（非额度类）、本地并发上限 | 是 |
-| `QUOTA_EXCEEDED` | 429 且 OpenAI `error.code = insufficient_quota` | 否 |
+| `QUOTA_EXCEEDED` | HTTP 402 或 429，且厂商明确返回额度、余额、预算或账单错误 | 否 |
 | `TIMEOUT` | HTTP 408、请求或 run 超时 | 是 |
 | `CANCELLED` | 调用方取消 | 否 |
 | `NETWORK_ERROR` | 连接失败、DNS、连接中断 | 是 |
@@ -852,6 +852,8 @@ if errors.As(err, &commonErr) {
 | `AGENT_APPROVAL_REQUIRED` | 操作需要审批但被拒绝导致 run 失败 | 否 |
 | `SANDBOX_DENIED` | 沙箱拒绝的操作导致 run 失败 | 否 |
 | `INTERNAL_ERROR` | 本库自身缺陷 | 否 |
+
+OpenAI Responses 和 Chat Completions 会在 SDK 重试前检查错误体。`insufficient_quota`、`credit_balance_exhausted` 和组织、项目、密钥预算耗尽只请求一次，保留厂商错误码。普通 429 仍按 `max_retries` 处理。兼容端的 HTTP 402 与 `Insufficient Balance`、Anthropic 的 HTTP 402 与 `billing_error` 也会归入额度错误。仅凭 402 无法确定欠费原因，此时保留 `PROVIDER_ERROR`。
 
 图片生成补充：OpenAI 内容审核拒绝（如 `moderation_blocked`）为 `PROVIDER_ERROR`，不可重试，`vendorCode` 为厂商错误码；Gemini 响应中没有图片（如 `finishReason` 为 `IMAGE_SAFETY`）为 `PROVIDER_ERROR`，`vendorCode` 为 finishReason；对 Anthropic 调用图片生成或请求了路径不支持的字段为 `SDK_UNSUPPORTED_FEATURE`；输入图片无法识别 MIME 类型为 `CONFIG_INVALID`。
 

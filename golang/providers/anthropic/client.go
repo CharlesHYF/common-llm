@@ -1,6 +1,6 @@
 // Anthropic Provider 适配器：经官方 anthropic-sdk-go 的 Messages API 调用
 // 创建日期：2026-11-16
-// 修改日期：2026-12-17
+// 修改日期：2026-12-31
 
 package anthropic
 
@@ -539,7 +539,7 @@ func (p *preparedRequest) requestID() *string {
 func (c *Client) mapError(ctx context.Context, err error) *core.Error {
 	var apiErr *sdk.Error
 	if errors.As(err, &apiErr) {
-		category, isRetriable := core.ClassifyHTTPStatus(apiErr.StatusCode, false, false)
+		category, isRetriable := core.ClassifyHTTPStatus(apiErr.StatusCode, apiErr.Type() == "billing_error", false)
 		message := core.FirstNonEmpty(apiErr.Message, apiErr.Error())
 
 		return core.WrapError(category, message, c.config.Name, err).
