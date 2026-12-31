@@ -274,6 +274,7 @@ class Usage(ContractModel):
     input_tokens: int | None = None
     output_tokens: int | None = None
     cached_input_tokens: int | None = None
+    cache_write_tokens: int | None = Field(default=None, exclude=True)
     reasoning_tokens: int | None = None
     total_tokens: int | None = None
 
@@ -434,6 +435,7 @@ class AgentUsage(ContractModel):
     input_tokens: int | None = None
     output_tokens: int | None = None
     cached_input_tokens: int | None = None
+    cache_write_tokens: int | None = Field(default=None, exclude=True)
     reasoning_tokens: int | None = None
     total_tokens: int | None = None
     cost_usd: float | None = None
@@ -493,6 +495,9 @@ class AgentResult(ContractModel):
     session_id: str | None = None
     status: AgentStatus
     final_text: str
+    first_text_ms: int | None = Field(default=None, exclude_if=lambda value: value is None)
+    reasoning_ms: int | None = Field(default=None, exclude_if=lambda value: value is None)
+    elapsed_ms: int | None = Field(default=None, exclude_if=lambda value: value is None)
     reasoning_parts: list[AgentReasoningPart] = Field(default_factory=list, exclude_if=lambda parts: not parts)
     events: list[SerializeAsAny[AgentEvent]] | None = None
     usage: AgentUsage | None = None

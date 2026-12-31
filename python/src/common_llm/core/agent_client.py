@@ -269,6 +269,11 @@ class BaseAgentClient(AgentClient):
         return merged
 
     async def run(self, request: AgentRequest, *, approval_handler: ApprovalHandler | None = None) -> AgentResult:
+        started_at = time.monotonic_ns()
+        first_text_ms: int | None = None
+        active_segments: set[str] = set()
+        thinking_at = 0
+        thinking_ns: int | None = None
         collected: list[AgentEvent] = []
         parts: dict[str, AgentReasoningPart] = {}
         pending_text = ""
@@ -276,6 +281,21 @@ class BaseAgentClient(AgentClient):
         last_usage: AgentUsage | None = None
         final_text = ""
         async for event in self.run_stream(request, approval_handler=approval_handler):
+            now = time.monotonic_ns()
+            if isinstance(event, AgentMessageEvent) and event.role == "assistant" and event.text and first_text_ms is None:
+                first_text_ms = (now - started_at) // 1_000_000
+
+            if isinstance(event, AgentReasoningEvent):
+                if event.type == "reasoning_started":
+                    if not active_segments:
+                        thinking_at = now
+
+                    active_segments.add(event.segment_id)
+                elif event.type == "reasoning_completed" and event.segment_id in active_segments:
+                    active_segments.remove(event.segment_id)
+                    if not active_segments:
+                        thinking_ns = (thinking_ns or 0) + now - thinking_at
+
             if self.settings.collect_events:
                 collected.append(event)
 
@@ -318,7 +338,9 @@ class BaseAgentClient(AgentClient):
         if self.settings.collect_events:
             result = result.model_copy(update={"events": collected})
 
-        return result
+        elapsed_ms = (time.monotonic_ns() - started_at) // 1_000_000
+        reasoning_ms = None if thinking_ns is None or active_segments else thinking_ns // 1_000_000
+        return result.model_copy(update={"elapsed_ms": elapsed_ms, "first_text_ms": first_text_ms, "reasoning_ms": reasoning_ms})
 
     async def resume(self, session_id: str, request: AgentRequest, *, approval_handler: ApprovalHandler | None = None) -> AgentResult:
         resumed_request = request.model_copy(update={"session_id": session_id})

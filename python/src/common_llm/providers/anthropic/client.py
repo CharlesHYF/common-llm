@@ -103,6 +103,7 @@ def map_anthropic_usage(usage: dict[str, Any] | None) -> Usage:
         input_tokens=total_input,
         output_tokens=output_tokens,
         cached_input_tokens=raw_usage.get("cache_read_input_tokens"),
+        cache_write_tokens=raw_usage.get("cache_creation_input_tokens"),
         reasoning_tokens=read_mapping(raw_usage, "output_tokens_details").get("thinking_tokens"),
         total_tokens=sum_counts(total_input, output_tokens),
     )

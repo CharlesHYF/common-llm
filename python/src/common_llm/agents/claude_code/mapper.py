@@ -96,6 +96,7 @@ def build_claude_usage(message: ResultMessage) -> AgentUsage:
         input_tokens=total_input,
         output_tokens=output_tokens,
         cached_input_tokens=read_int(usage, "cache_read_input_tokens"),
+        cache_write_tokens=read_int(usage, "cache_creation_input_tokens"),
         reasoning_tokens=reasoning_tokens,
         total_tokens=total_tokens,
         cost_usd=message.total_cost_usd,
