@@ -379,6 +379,10 @@ func (run *restrictedRun) claude() error {
 			run.text, _ = reply["result"].(string)
 			return run.finish(reason, true)
 		}
+		if reply["is_error"] != true || !strings.HasPrefix(reason, "error_") {
+			return run.invalid()
+		}
+
 		return run.finish(reason, false)
 	}
 }
@@ -482,6 +486,15 @@ func (run *restrictedRun) readTurn(threadID, turnID string) error {
 			}
 			tier, _ := turn["serviceTier"].(string)
 			run.builder.Execution.RecordTier(tier)
+			if status == "interrupted" {
+				run.builder.Execution.VendorFinishReason = core.StringPtr(status)
+				return context.Canceled
+			}
+
+			if status != "completed" && status != "failed" {
+				return run.invalid()
+			}
+
 			if status == "completed" && run.output != "" {
 				if image == nil {
 					return run.invalid()
@@ -617,11 +630,11 @@ func RunRestricted(ctx context.Context, settings config.AgentConfig, request *co
 		defer limiter.Release()
 		defer run.events.Close()
 		err := run.execute()
-		if runCtx.Err() != nil {
+		if runCtx.Err() != nil || err == context.Canceled {
 			for _, artifact := range run.artifacts {
 				_ = os.Remove(artifact.Path)
 			}
-			if runCtx.Err() == context.Canceled {
+			if runCtx.Err() == context.Canceled || err == context.Canceled {
 				run.events.Push(TerminalCancelled(builder, "", run.usage, nil, settings.Name))
 				return
 			}
