@@ -183,8 +183,12 @@ final class OpenAiResponsesApi {
 					contentParts.add(ContentPart.reasoning(JsonSupport.textOrNull(outputItem, "id"), joinSummary(outputItem), JsonSupport.textOrNull(outputItem, "encrypted_content"), false));
 				} else if ("function_call".equals(itemType)) {
 					hasToolCall = true;
-					String arguments = JsonSupport.textOrNull(outputItem, "arguments");
-					contentParts.add(ContentPart.toolCall(JsonSupport.textOrNull(outputItem, "call_id"), JsonSupport.textOrNull(outputItem, "name"), arguments == null ? "" : arguments));
+					String arguments = outputItem.path("arguments").textValue();
+					if (outputItem.hasNonNull("status") && !"completed".equals(outputItem.path("status").textValue())) {
+						arguments = null;
+					}
+
+					contentParts.add(ContentPart.toolCall(outputItem.path("call_id").textValue(), outputItem.path("name").textValue(), arguments == null ? "" : arguments));
 				}
 			}
 		}
@@ -193,7 +197,7 @@ final class OpenAiResponsesApi {
 		String vendorFinishReason = status;
 		FinishReason finishReason = FinishReason.OTHER;
 
-		if (hasToolCall) {
+		if (hasToolCall && "completed".equals(status) && !responseNode.hasNonNull("error") && !responseNode.path("incomplete_details").hasNonNull("reason")) {
 			finishReason = FinishReason.TOOL_CALLS;
 		} else if ("completed".equals(status)) {
 			finishReason = FinishReason.STOP;

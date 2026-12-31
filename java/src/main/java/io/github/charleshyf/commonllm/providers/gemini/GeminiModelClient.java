@@ -665,7 +665,7 @@ public final class GeminiModelClient implements ModelClient {
 	}
 
 	static FinishReason mapFinishReason(String vendorFinishReason, boolean hasToolCall) {
-		if (hasToolCall) {
+		if (hasToolCall && "STOP".equals(vendorFinishReason)) {
 			return FinishReason.TOOL_CALLS;
 		}
 

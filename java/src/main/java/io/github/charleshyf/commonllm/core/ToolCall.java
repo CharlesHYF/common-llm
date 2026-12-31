@@ -1,5 +1,10 @@
 package io.github.charleshyf.commonllm.core;
 
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
+
+import java.io.IOException;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.regex.Pattern;
@@ -7,7 +12,7 @@ import java.util.regex.Pattern;
 /**
  * 模型响应中的一次工具调用
  * 创建日期：2026-11-16
- * 修改日期：2026-12-17
+ * 修改日期：2026-12-31
  */
 public final class ToolCall {
 
@@ -16,6 +21,35 @@ public final class ToolCall {
 	private final String id;
 	private final String name;
 	private final String arguments;
+
+	public static boolean isValidArguments(String arguments) {
+		if (arguments == null || arguments.length() > 1048576) {
+			return false;
+		}
+
+		try {
+			JsonNode values = JsonSupport.mapper().readerFor(JsonNode.class)
+				.with(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+				.with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readValue(arguments);
+			return values != null && values.isObject() && hasFiniteValues(values);
+		} catch (IOException invalid) {
+			return false;
+		}
+	}
+
+	private static boolean hasFiniteValues(JsonNode node) {
+		if (node.isFloatingPointNumber()) {
+			return Double.isFinite(node.doubleValue());
+		}
+
+		for (JsonNode child : node) {
+			if (!hasFiniteValues(child)) {
+				return false;
+			}
+		}
+
+		return true;
+	}
 
 	public ToolCall(String id, String name, String arguments) {
 		this.id = id;

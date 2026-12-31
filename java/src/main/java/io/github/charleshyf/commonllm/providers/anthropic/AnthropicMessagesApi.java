@@ -159,7 +159,7 @@ final class AnthropicMessagesApi {
 					contentParts.add(ContentPart.reasoning(null, null, JsonSupport.textOrNull(blockNode, "data"), true));
 				} else if ("tool_use".equals(blockType)) {
 					JsonNode inputNode = JsonSupport.fieldOrNull(blockNode, "input");
-					String arguments = inputNode == null ? "{}" : JsonSupport.toJson(inputNode);
+					String arguments = inputNode == null ? "" : JsonSupport.toJson(inputNode);
 					contentParts.add(ContentPart.toolCall(JsonSupport.textOrNull(blockNode, "id"), JsonSupport.textOrNull(blockNode, "name"), arguments));
 				}
 			}

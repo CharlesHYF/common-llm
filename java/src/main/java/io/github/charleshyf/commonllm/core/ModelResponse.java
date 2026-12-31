@@ -3,6 +3,7 @@ package io.github.charleshyf.commonllm.core;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 
@@ -33,7 +34,7 @@ public final class ModelResponse {
 		this.provider = provider;
 		this.model = model;
 		this.id = id;
-		this.contentParts = Collections.unmodifiableList(new ArrayList<>(contentParts));
+		this.contentParts = validateParts(contentParts, finishReason, provider);
 		this.finishReason = finishReason;
 		this.vendorFinishReason = vendorFinishReason;
 		this.usage = usage;
@@ -44,7 +45,7 @@ public final class ModelResponse {
 		StringBuilder textBuilder = new StringBuilder();
 		List<ToolCall> collectedToolCalls = new ArrayList<>();
 
-		for (ContentPart contentPart : contentParts) {
+		for (ContentPart contentPart : this.contentParts) {
 			if (contentPart.getType() == ContentPartType.TEXT) {
 				textBuilder.append(contentPart.getText());
 				continue;
@@ -57,6 +58,30 @@ public final class ModelResponse {
 
 		this.text = textBuilder.toString();
 		this.toolCalls = Collections.unmodifiableList(collectedToolCalls);
+	}
+
+	private static List<ContentPart> validateParts(List<ContentPart> parts, FinishReason finish, String provider) {
+		List<ContentPart> accepted = new ArrayList<>();
+		var identifiers = new HashSet<String>();
+		for (ContentPart part : parts) {
+			if (part.getType() == ContentPartType.TOOL_CALL) {
+				if (finish == FinishReason.LENGTH || finish == FinishReason.CONTENT_FILTER) {
+					continue;
+				}
+
+				if (finish != FinishReason.TOOL_CALLS || ToolCall.isBlankField(part.getId()) || ToolCall.isBlankField(part.getName()) || !identifiers.add(part.getId()) || !ToolCall.isValidArguments(part.getArguments())) {
+					throw CommonLlmException.of(ErrorCategory.PROVIDER_ERROR, "工具调用标识、名称、参数或终止状态无效", provider);
+				}
+			}
+
+			accepted.add(part);
+		}
+
+		if (finish == FinishReason.TOOL_CALLS && (identifiers.isEmpty() || identifiers.size() > 1024)) {
+			throw CommonLlmException.of(ErrorCategory.PROVIDER_ERROR, "工具调用数量无效", provider);
+		}
+
+		return Collections.unmodifiableList(accepted);
 	}
 
 	public List<String> getReasoningParts(boolean includeContent) {
