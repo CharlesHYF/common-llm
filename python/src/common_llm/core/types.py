@@ -263,6 +263,21 @@ class ModelResponse(ContractModel):
     raw_response: dict[str, Any] | None = None
 
 
+    def get_reasoning_parts(self, include_content: bool = False) -> list[str]:
+        texts: list[str] = []
+        for part in self.content_parts:
+            if include_content and isinstance(part, ReasoningPart) and not part.redacted and part.text:
+                texts.append(part.text)
+
+        return texts
+
+    def continuation(self, provider: str) -> Message:
+        if self.provider != provider:
+            raise build_error(ErrorCategory.CONFIG_INVALID, "工具续传必须使用原提供商实例", provider=provider)
+
+        return Message(role="assistant", content=list(self.content_parts)).model_copy(deep=True)
+
+
 class ModelEvent(ContractModel):
     """
     流式模型事件基类

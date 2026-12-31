@@ -2,7 +2,7 @@
 """
 基于官方 google-genai SDK 的 Gemini generateContent 适配器
 创建日期：2026-11-16
-修改日期：2026-12-17
+修改日期：2026-12-31
 """
 import base64
 import json
@@ -168,7 +168,10 @@ def decode_thought_signature(signature: str | None) -> bytes | None:
     if not signature:
         return None
 
-    return base64.b64decode(signature)
+    try:
+        return base64.b64decode(signature, validate=True)
+    except ValueError as error:
+        raise build_error(ErrorCategory.CONFIG_INVALID, "Gemini 思考签名不是有效的 base64") from error
 
 
 def encode_arguments(value: Any) -> str:
