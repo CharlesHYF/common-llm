@@ -356,6 +356,21 @@ def build_model_response(
     """
     组装 ModelResponse，text 与 toolCalls 由内容片段计算
     """
+    execution = ExecutionInfo(
+        dispatch="sent",
+        failure_confirmed=None,
+        vendor_finish_reason=vendor_finish_reason,
+        truncated=finish_reason == "length",
+        filtered=finish_reason == "content_filter",
+        usage=usage,
+    )
+    execution.record_tier(effective_tier)
+
+    def invalid_call(message: str) -> CommonLlmError:
+        failure = build_error(ErrorCategory.PROVIDER_ERROR, message, provider=provider, request_id=request_id)
+        failure.info.execution = execution
+        return failure
+
     parts: list[ResponseContentPart] = []
     identifiers: set[str] = set()
     for part in content_parts:
@@ -364,30 +379,22 @@ def build_model_response(
                 continue
 
             if finish_reason != "tool_calls" or is_blank_tool_field(part.id) or is_blank_tool_field(part.name) or part.id in identifiers:
-                raise build_error(ErrorCategory.PROVIDER_ERROR, "工具调用标识、名称或终止状态无效", provider=provider, request_id=request_id)
+                raise invalid_call("工具调用标识、名称或终止状态无效")
 
             try:
                 parse_tool_arguments(part.arguments)
             except (ValueError, RecursionError) as error:
-                raise build_error(ErrorCategory.PROVIDER_ERROR, "工具调用参数无效", provider=provider, request_id=request_id) from error
+                raise invalid_call("工具调用参数无效") from error
 
             identifiers.add(part.id)
 
         parts.append(part)
 
     if finish_reason == "tool_calls" and (not identifiers or len(identifiers) > 1024):
-        raise build_error(ErrorCategory.PROVIDER_ERROR, "工具调用数量无效", provider=provider, request_id=request_id)
+        raise invalid_call("工具调用数量无效")
 
     content_parts = parts
-    execution = ExecutionInfo(
-        dispatch="sent",
-        failure_confirmed=False,
-        vendor_finish_reason=vendor_finish_reason,
-        truncated=finish_reason == "length",
-        filtered=finish_reason == "content_filter",
-        usage=usage,
-    )
-    execution.record_tier(effective_tier)
+    execution.failure_confirmed = False
     return ModelResponse(
         execution=execution,
         provider=provider,
@@ -495,7 +502,9 @@ class ModelEventSequencer:
         if self._next_sequence or self.execution.has_output or self.execution.usage is not None:
             info.execution.dispatch = "sent"
 
-        info.execution.usage = self.execution.usage
+        if info.execution.usage is None:
+            info.execution.usage = self.execution.usage
+
         info.execution.has_output = self.execution.has_output
         info.execution.requested_service_tier = self.execution.requested_service_tier
         return ModelErrorEvent(trace_id=self.trace_id, sequence=self._take_sequence(), provider=self.provider, error=info)
