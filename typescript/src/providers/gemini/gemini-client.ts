@@ -4,6 +4,7 @@
  * 修改日期：2026-12-31
  */
 
+import { validateSelection } from "../../core/catalog.js";
 import { GoogleGenAI } from "@google/genai";
 
 import { createError } from "../../core/errors.js";
@@ -166,6 +167,7 @@ export class GeminiModelClient implements ModelClient {
 		}
 
 		validateModelRequest(request, this.provider, "gemini");
+		validateSelection(request.modelInfo, this.provider, "api", request.model ?? this.config.default_model, request.reasoning?.effort, this);
 		assertRequestFeatures(request, GEMINI_FEATURES, this.provider);
 		const model = resolveModelName(request, this.config.default_model, this.provider);
 		const extraBody = mergeProviderOptions(this.config.native_options, request.providerOptions, GEMINI_MAPPED_KEYS, this.provider);

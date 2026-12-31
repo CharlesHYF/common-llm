@@ -4,6 +4,7 @@
  * 修改日期：2026-12-31
  */
 
+import { bindCatalog, originOf } from "./core/catalog.js";
 import { listClaudeModels } from "./agents/claude-code/claude-code-catalog.js";
 import { ClaudeCodeAgentClient } from "./agents/claude-code/claude-code-client.js";
 import { CodexAgentClient } from "./agents/codex/codex-client.js";
@@ -231,10 +232,17 @@ export class CommonLlm {
 				throw createError("CONFIG_INVALID", "模型查询期间配置已失效", { provider });
 			}
 
+			bindCatalog(result, sourceType === "api" ? this.model(provider) : this.agent(provider as AgentName));
 			return resolveEfforts(result, sourceType === "api" ? generation.config.providers[provider].type : "");
 		} finally {
 			this.finishCall(generation);
 		}
+	}
+
+	isCatalogCurrent(catalog: ModelCatalog): boolean {
+		const generation = this.generation;
+		const client = catalog.sourceType === "api" ? generation.models.get(catalog.provider) : generation.agents.get(catalog.provider as AgentName);
+		return !generation.isClosed && !generation.isRetired && !!client && !!catalog.observedAt && originOf(catalog) === originOf(client);
 	}
 
 	async refreshModels(sourceType: string, provider: string, scope: ModelCatalog["scope"] = "isolated"): Promise<ModelCatalog> {
@@ -256,7 +264,7 @@ export class CommonLlm {
 				throw createError("CONFIG_INVALID", "模型刷新配置已失效", { provider });
 			}
 
-			return structuredClone(result);
+			return bindCatalog(structuredClone(result), sourceType === "api" ? this.model(provider) : this.agent(provider as AgentName), result.observedAt);
 		} finally {
 			if (pending.get(key) === query) {
 				pending.delete(key);

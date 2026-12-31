@@ -330,7 +330,7 @@ export class ClaudeCodeAgentClient implements AgentClient {
 			authEnvironment.ANTHROPIC_API_KEY = this.config.api_key;
 		}
 
-		validateAgentReasoning(request, this.config.native_options);
+		validateAgentReasoning(request, this.config.native_options, this);
 		const sdkOptions: Options = {
 			...this.buildNativeOptions(request, runtime),
 			cwd: workingDirectory,

@@ -4,7 +4,50 @@
  * 修改日期：2026-12-31
  */
 
+import { createError } from "./errors.js";
+
+const origins = new WeakMap<object, symbol>();
+
+export function originOf(client: object): symbol {
+	const value = origins.get(client) ?? Symbol();
+	origins.set(client, value);
+	return value;
+}
+
+export function bindCatalog(catalog: ModelCatalog, client: object, observedAt = Math.floor(Date.now() / 1000)): ModelCatalog {
+	Object.defineProperty(catalog, "observedAt", { value: observedAt, enumerable: false });
+	origins.set(catalog, originOf(client));
+
+	for (const model of catalog.models) {
+		origins.set(model, originOf(client));
+	}
+
+	return catalog;
+}
+
+export function validateSelection(model: ModelInfo | null | undefined, provider: string, kind: string, name: string | null | undefined, effort: string | null | undefined, client: object): void {
+	if (!model) {
+		return;
+	}
+
+	if ((model.provider && model.provider !== provider) || (model.sourceType && model.sourceType !== kind)
+		|| ((model.source || origins.has(model)) && origins.get(model) !== originOf(client))) {
+		throw createError("CONFIG_INVALID", "模型能力来源或配置已失效", { provider });
+	}
+
+	if (name !== model.id && !model.aliases.includes(name ?? "") && !(name === "default" && model.isDefault)) {
+		throw createError("CONFIG_INVALID", "目录模型与请求不一致", { provider });
+	}
+
+	for (const levels of [model.declaredEfforts, model.selectableEfforts, model.allowedEfforts]) {
+		if (levels && effort && !levels.includes(effort)) {
+			throw createError("CONFIG_INVALID", "模型不支持请求的思考档位", { provider });
+		}
+	}
+}
+
 export interface ModelInfo {
+	allowedEfforts?: string[];
 	provider?: string | null;
 	sourceType?: string | null;
 	source?: string | null;
@@ -32,6 +75,7 @@ export interface ModelInfo {
 }
 
 export interface ModelCatalog {
+	readonly observedAt?: number;
 	provider: string;
 	sourceType: string;
 	source: string;
@@ -63,6 +107,14 @@ export function getModelCapabilities(catalog: ModelCatalog, name: string, allowe
 	}
 
 	const result = structuredClone(model);
+	if (origins.has(model)) {
+		origins.set(result, originOf(model));
+	}
+
+	if (allowedEfforts) {
+		result.allowedEfforts = [...allowedEfforts];
+	}
+
 	result.requestedModel = name;
 
 	if (name !== result.id) {

@@ -116,6 +116,7 @@ export interface Reasoning {
 }
 
 export interface ModelRequest {
+	modelInfo?: import("./catalog.js").ModelInfo | null;
 	provider: string;
 	model?: string | null;
 	messages: Message[];

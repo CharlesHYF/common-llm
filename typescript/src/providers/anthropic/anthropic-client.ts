@@ -4,6 +4,7 @@
  * 修改日期：2026-12-31
  */
 
+import { validateSelection } from "../../core/catalog.js";
 import Anthropic from "@anthropic-ai/sdk";
 
 import { hasFeature } from "../../core/capabilities.js";
@@ -160,6 +161,7 @@ export class AnthropicModelClient implements ModelClient {
 		}
 
 		validateModelRequest(request, this.provider, "anthropic");
+		validateSelection(request.modelInfo, this.provider, "api", request.model ?? this.config.default_model, request.reasoning?.effort, this);
 		assertRequestFeatures(request, ANTHROPIC_FEATURES, this.provider);
 
 		// @anthropic-ai/sdk 1.8.0 的 Messages 参数已移除 temperature，需要时通过 providerOptions 透传

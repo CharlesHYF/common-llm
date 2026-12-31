@@ -4,6 +4,7 @@
  * 修改日期：2026-12-31
  */
 
+import { validateSelection } from "../../core/catalog.js";
 import OpenAI from "openai";
 
 import { createError } from "../../core/errors.js";
@@ -213,6 +214,7 @@ export class OpenAiModelClient implements ModelClient {
 		}
 
 		validateModelRequest(request, this.provider, this.config.api);
+		validateSelection(request.modelInfo, this.provider, "api", request.model ?? this.config.default_model, request.reasoning?.effort, this);
 		assertRequestFeatures(request, this.features, this.provider);
 		const mappedKeys = this.selectMappedKeys(request);
 

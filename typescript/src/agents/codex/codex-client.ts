@@ -390,7 +390,7 @@ export class CodexAgentClient implements AgentClient {
 		}
 
 		const turnOptions: TurnOptions = {};
-		validateAgentReasoning(request, this.config.native_options);
+		validateAgentReasoning(request, this.config.native_options, this);
 		this.applyNativeOptions(request, codexOptions, threadOptions, turnOptions);
 		const reasoning = request.reasoning;
 

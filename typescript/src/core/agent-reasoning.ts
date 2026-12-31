@@ -4,13 +4,15 @@
  * 修改日期：2026-12-31
  */
 
+import { validateSelection } from "./catalog.js";
 import { createError } from "./errors.js";
 import { validateReasoning } from "./model-support.js";
 
 import type { AgentRequest } from "./types.js";
 
-export function validateAgentReasoning(request: AgentRequest, config: Record<string, unknown>): void {
+export function validateAgentReasoning(request: AgentRequest, config: Record<string, unknown>, client: object = request): void {
 	const reasoning = request.reasoning;
+	validateSelection(request.modelInfo, request.agent, "cli", request.model, reasoning?.effort, client);
 
 	if (!reasoning) {
 		return;
@@ -23,20 +25,7 @@ export function validateAgentReasoning(request: AgentRequest, config: Record<str
 
 	validateReasoning(reasoning, provider);
 	const { effort, ultracode, summaryMode, budgetTokens } = reasoning;
-	const model = request.modelInfo;
 	const isClaude = provider === "claude_code";
-
-	if (model) {
-		if (request.model !== model.id && !model.aliases.includes(request.model ?? "")) {
-			invalid("目录模型与请求不一致");
-		}
-
-		for (const levels of [model.declaredEfforts, model.selectableEfforts]) {
-			if (levels && effort && !levels.includes(effort)) {
-				invalid("模型不支持请求的思考档位");
-			}
-		}
-	}
 
 	if (isClaude) {
 		if (summaryMode || ["none", "minimal", "ultra", "persistent"].includes(effort ?? "") || (ultracode && effort !== "xhigh")) {
