@@ -143,6 +143,7 @@ export interface ToolCall {
 }
 
 export interface Usage {
+	cacheWriteTokens?: number | null;
 	inputTokens: number | null;
 	outputTokens: number | null;
 	cachedInputTokens: number | null;
@@ -280,6 +281,9 @@ export interface AgentReasoningEvent extends AgentEventBase {
 }
 
 export interface AgentResult {
+	firstTextMs?: number;
+	reasoningMs?: number;
+	elapsedMs?: number;
 	reasoningParts?: AgentReasoningPart[];
 	runId: string;
 	sessionId: string | null;

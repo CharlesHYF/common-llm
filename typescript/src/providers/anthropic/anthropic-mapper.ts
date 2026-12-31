@@ -1,7 +1,7 @@
 /**
  * 在统一契约与 Anthropic Messages API 的请求、响应、流式事件之间转换
  * 创建日期：2026-11-16
- * 修改日期：2026-11-30
+ * 修改日期：2026-12-31
  */
 
 import { createError } from "../../core/errors.js";
@@ -492,13 +492,18 @@ export function convertAnthropicUsage(rawUsage: unknown): Usage {
 		totalInput = inputTokens + (readNumber(rawUsage, "cache_creation_input_tokens") ?? 0) + (readNumber(rawUsage, "cache_read_input_tokens") ?? 0);
 	}
 
-	return {
+	const result: Usage = {
 		inputTokens: totalInput,
 		outputTokens,
 		cachedInputTokens: readNumber(rawUsage, "cache_read_input_tokens"),
 		reasoningTokens: readNumber(readRecord(rawUsage, "output_tokens_details"), "thinking_tokens"),
 		totalTokens: sumNullableCounts(totalInput, outputTokens),
 	};
+	Object.defineProperty(result, "cacheWriteTokens", {
+		value: readNumber(rawUsage, "cache_creation_input_tokens"),
+		enumerable: false,
+	});
+	return result;
 }
 
 /**

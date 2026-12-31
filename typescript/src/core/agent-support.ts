@@ -506,6 +506,11 @@ export function selectList(requested: readonly string[] | null | undefined, conf
  * 消费 runStream 的事件并汇总为 AgentResult，collectEvents 为 true 时附带全部事件
  */
 export async function collectAgentResult(events: AsyncIterable<AgentEvent>, collectEvents: boolean, exitCodeOf: () => number | null): Promise<AgentResult> {
+	const startedAt = performance.now();
+	const activeSegments = new Set<string>();
+	let thinkingAt = 0;
+	let thinkingMs: number | undefined;
+	let firstTextMs: number | undefined;
 	const collected: AgentEvent[] = [];
 	const parts = new Map<string, AgentReasoningPart>();
 	let pendingText = "";
@@ -516,6 +521,22 @@ export async function collectAgentResult(events: AsyncIterable<AgentEvent>, coll
 	let terminal: AgentEvent | null = null;
 
 	for await (const event of events) {
+		const now = performance.now();
+
+		if (event.type === "message" && event.role === "assistant" && event.text && firstTextMs === undefined) {
+			firstTextMs = Math.floor(now - startedAt);
+		}
+
+		if (event.type === "reasoning_started") {
+			if (!activeSegments.size) {
+				thinkingAt = now;
+			}
+
+			activeSegments.add(event.segmentId);
+		} else if (event.type === "reasoning_completed" && activeSegments.delete(event.segmentId) && !activeSegments.size) {
+			thinkingMs = (thinkingMs ?? 0) + (now - thinkingAt);
+		}
+
 		if (collectEvents) {
 			collected.push(event);
 		}
@@ -583,6 +604,16 @@ export async function collectAgentResult(events: AsyncIterable<AgentEvent>, coll
 
 	if (collectEvents) {
 		result.events = collected;
+	}
+
+	result.elapsedMs = Math.floor(performance.now() - startedAt);
+
+	if (firstTextMs !== undefined) {
+		result.firstTextMs = firstTextMs;
+	}
+
+	if (thinkingMs !== undefined && !activeSegments.size) {
+		result.reasoningMs = Math.floor(thinkingMs);
 	}
 
 	return result;

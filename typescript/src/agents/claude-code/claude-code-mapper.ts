@@ -269,7 +269,7 @@ function buildClaudeUsage(result: unknown): AgentUsage {
 		totalTokens = totalInput + outputTokens;
 	}
 
-	return {
+	const counts: AgentUsage = {
 		inputTokens: totalInput,
 		outputTokens,
 		cachedInputTokens: readNumber(usage, "cache_read_input_tokens"),
@@ -278,6 +278,11 @@ function buildClaudeUsage(result: unknown): AgentUsage {
 		costUsd: readNumber(result, "total_cost_usd"),
 		numTurns: readNumber(result, "num_turns"),
 	};
+	Object.defineProperty(counts, "cacheWriteTokens", {
+		value: readNumber(usage, "cache_creation_input_tokens"),
+		enumerable: false,
+	});
+	return counts;
 }
 
 function buildClaudeResultError(result: unknown): ErrorInfo {
