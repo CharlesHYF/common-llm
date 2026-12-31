@@ -71,6 +71,7 @@ public final class OpenAiModelClient implements ModelClient {
 		ModelRequestValidator.validateCacheControlUnsupported(request, provider);
 		String traceId = ModelRequestValidator.resolveTraceId(request, idGenerator.newTraceId());
 		Map<String, Object> extraBody = ProviderOptionsMerger.merge(config.getNativeOptions(), request.getProviderOptions(), isChatCompletions ? OpenAiChatApi.resolveMappedFields(request) : OpenAiResponsesApi.resolveMappedFields(request), provider);
+		applyServiceTier(request, extraBody);
 		RequestOptions requestOptions = buildRequestOptions(request);
 		long startNanos = System.nanoTime();
 
@@ -108,6 +109,7 @@ public final class OpenAiModelClient implements ModelClient {
 			ModelRequestValidator.validateProtocolReasoning(request.getReasoning(), provider, isChatCompletions ? "chat" : "responses");
 			ModelRequestValidator.validateCacheControlUnsupported(request, provider);
 			Map<String, Object> extraBody = ProviderOptionsMerger.merge(config.getNativeOptions(), request.getProviderOptions(), isChatCompletions ? OpenAiChatApi.resolveMappedFields(request) : OpenAiResponsesApi.resolveMappedFields(request), provider);
+			applyServiceTier(request, extraBody);
 			RequestOptions requestOptions = buildRequestOptions(request);
 			ModelStreamSource source;
 
@@ -170,5 +172,20 @@ public final class OpenAiModelClient implements ModelClient {
 
 	private static long elapsedMillis(long startNanos) {
 		return Duration.ofNanos(System.nanoTime() - startNanos).toMillis();
+	}
+
+	private void applyServiceTier(ModelRequest request, Map<String, Object> extraBody) {
+		String provider = config.getInstanceName();
+		if (request.getReasoning() == null) {
+			return;
+		}
+
+		String tier = request.getReasoning().resolveTier("openai", request.getModelInfo(), provider);
+		if (tier != null) {
+			if (extraBody.containsKey("service_tier") || extraBody.containsKey("serviceTier")) {
+				throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "服务等级与原生选项冲突", provider);
+			}
+			extraBody.put("service_tier", tier);
+		}
 	}
 }

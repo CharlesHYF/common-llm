@@ -227,6 +227,13 @@ final class CodexRun {
 
 		var reasoning = request.getReasoning();
 
+		if (reasoning != null) {
+			String tier = reasoning.resolveTier("codex", request.getModelInfo(), "codex");
+			if (tier != null) {
+				params.put("serviceTierForTurn", tier);
+			}
+		}
+
 		if (reasoning != null && (reasoning.getSummaryMode() != null || reasoning.shouldIncludeContent())) {
 			params.put("summary", reasoning.getSummaryMode() == null ? "auto" : reasoning.getSummaryMode());
 		}

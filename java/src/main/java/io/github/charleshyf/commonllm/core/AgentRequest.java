@@ -81,7 +81,12 @@ public final class AgentRequest {
 			throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "Codex 不支持该思考参数", agent);
 		}
 
+		reasoning.resolveTier(agent, modelInfo, agent);
 		List<String> reserved = new ArrayList<>();
+
+		if (reasoning.getFast() != null || reasoning.getServiceTier() != null) {
+			reserved.addAll(List.of("service_tier", "serviceTier", "serviceTierForTurn", "fastMode", "fast_mode", "settings"));
+		}
 
 		if (!effort.isEmpty() || reasoning.getBudgetTokens() != null) {
 			reserved.addAll(List.of("effort", "effortLevel", "modelReasoningEffort", "model_reasoning_effort", "thinking", "max_thinking_tokens"));

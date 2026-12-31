@@ -7,6 +7,8 @@ package io.github.charleshyf.commonllm.core;
  */
 public final class Reasoning {
 
+	private final Boolean fast;
+	private final String serviceTier;
 	private final String summaryMode;
 	private final Boolean ultracode;
 	private final ReasoningEffort effort;
@@ -14,11 +16,48 @@ public final class Reasoning {
 	private final boolean shouldIncludeContent;
 
 	private Reasoning(Builder builder) {
+		this.fast = builder.fast;
+		this.serviceTier = builder.serviceTier;
 		this.summaryMode = builder.summaryMode;
 		this.ultracode = builder.ultracode;
 		this.effort = builder.effort;
 		this.budgetTokens = builder.budgetTokens;
 		this.shouldIncludeContent = builder.shouldIncludeContent;
+	}
+
+	public Boolean getFast() {
+		return fast;
+	}
+
+	public String getServiceTier() {
+		return serviceTier;
+	}
+
+	public String resolveTier(String protocol, ModelInfo model, String provider) {
+		if (fast == null && serviceTier == null) {
+			return null;
+		}
+
+		if (fast != null && (serviceTier != null || (fast && model != null && Boolean.FALSE.equals(model.supportsFastMode())))) {
+			throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "快速模式不可用或与服务等级冲突", provider);
+		}
+
+		if ("claude_code".equals(protocol) && fast != null) {
+			return null;
+		}
+		if (!"codex".equals(protocol) && !"openai".equals(protocol)) {
+			throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "当前协议不支持该服务等级", provider);
+		}
+
+		var tiers = model == null ? java.util.List.<String>of() : model.serviceTiers();
+		String fastTier = tiers.contains("fast") || ("codex".equals(protocol) && !tiers.contains("priority")) ? "fast" : "priority";
+		String tier = fast == null ? serviceTier : fast ? fastTier : "default";
+		var supported = "codex".equals(protocol) ? java.util.List.of("default", "fast", "priority") : java.util.List.of("default", "auto", "fast", "priority", "flex", "scale");
+
+		if (!supported.contains(tier) || (!"default".equals(tier) && !tiers.isEmpty() && !tiers.contains(tier))) {
+			throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "模型不支持请求的服务等级", provider);
+		}
+		return tier;
 	}
 
 	public Boolean getUltracode() {
@@ -60,6 +99,19 @@ public final class Reasoning {
 		private ReasoningEffort effort;
 		private Long budgetTokens;
 		private boolean shouldIncludeContent;
+
+		private Boolean fast;
+		private String serviceTier;
+
+		public Builder fast(Boolean fast) {
+			this.fast = fast;
+			return this;
+		}
+
+		public Builder serviceTier(String serviceTier) {
+			this.serviceTier = serviceTier;
+			return this;
+		}
 
 		private Boolean ultracode;
 

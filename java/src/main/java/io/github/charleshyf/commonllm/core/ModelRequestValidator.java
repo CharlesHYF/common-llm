@@ -76,6 +76,10 @@ public final class ModelRequestValidator {
 			return;
 		}
 
+		if ((reasoning.getFast() != null || reasoning.getServiceTier() != null) && !"responses".equals(protocol) && !"chat".equals(protocol)) {
+			throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "当前协议不支持该服务等级", provider);
+		}
+
 		if (reasoning.getUltracode() != null || "none".equals(reasoning.getSummaryMode()) || (reasoning.getSummaryMode() != null && !"responses".equals(protocol))) {
 			throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "该协议不支持请求的思考选项", provider);
 		}

@@ -302,9 +302,16 @@ public final class ClaudeCodeAgentClient implements AgentClient {
 				command.add(reasoning.getEffort().getValue());
 			}
 
-			if (reasoning.getUltracode() != null) {
+			if (reasoning.getUltracode() != null || reasoning.getFast() != null) {
+				var flags = io.github.charleshyf.commonllm.core.JsonSupport.newObject();
+				if (reasoning.getUltracode() != null) {
+					flags.put("ultracode", reasoning.getUltracode());
+				}
+				if (reasoning.getFast() != null) {
+					flags.put("fastMode", reasoning.getFast());
+				}
 				command.add("--settings");
-				command.add("{\"ultracode\":" + reasoning.getUltracode() + "}");
+				command.add(flags.toString());
 			}
 
 			if (reasoning.getBudgetTokens() != null) {
