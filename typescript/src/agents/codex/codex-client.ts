@@ -297,7 +297,7 @@ export class CodexAgentClient implements AgentClient {
 	}
 
 	private async *executeRun(request: AgentRequest, options: AgentRunOptions, state: CodexRunState): AsyncGenerator<AgentEvent> {
-		if ((request.executionMode ?? "standard") !== "standard" || request.outputDirectory != null || (request.scope ?? "isolated") !== "isolated") {
+		if ((request.executionMode ?? "standard") !== "standard" || request.tools?.length || request.images?.length || request.outputDirectory != null || (request.scope ?? "isolated") !== "isolated") {
 			let release: (() => void) | undefined;
 			let acquired = false;
 			try {

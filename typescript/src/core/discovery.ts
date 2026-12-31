@@ -200,6 +200,10 @@ export function readModel(row: JsonRecord, kind: string): ModelInfo | null {
 		}
 	}
 
+	if (kind === "codex" && Array.isArray(row.inputModalities)) {
+		capabilities.vision = row.inputModalities.includes("image") && capabilities.vision !== false;
+	}
+
 	if (methods.length) {
 		capabilities.embeddings = methods.includes("embedContent") || methods.includes("batchEmbedContents");
 	}

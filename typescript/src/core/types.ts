@@ -239,6 +239,8 @@ export interface AgentArtifact {
 }
 
 export interface AgentRequest {
+	tools?: ToolDefinition[];
+	images?: ImagePart[];
 	executionMode?: "standard" | "ephemeral" | "ephemeral_image";
 	scope?: "isolated" | "current_account";
 	outputDirectory?: string;

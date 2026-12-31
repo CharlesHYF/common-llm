@@ -267,7 +267,7 @@ export class ClaudeCodeAgentClient implements AgentClient {
 	 * 执行一次 run：预检失败直接发 failed，运行中的事件经队列按顺序交给调用方
 	 */
 	private async *executeRun(request: AgentRequest, options: AgentRunOptions, state: ClaudeRunState): AsyncGenerator<AgentEvent> {
-		if ((request.executionMode ?? "standard") !== "standard" || request.outputDirectory != null || (request.scope ?? "isolated") !== "isolated") {
+		if ((request.executionMode ?? "standard") !== "standard" || request.tools?.length || request.images?.length || request.outputDirectory != null || (request.scope ?? "isolated") !== "isolated") {
 			let release: (() => void) | undefined;
 			let acquired = false;
 			try {

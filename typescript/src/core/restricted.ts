@@ -14,12 +14,13 @@ import { isDeepStrictEqual } from "node:util";
 
 import { resolveTier } from "./catalog.js";
 import { createError, isCommonLlmError, recordTier } from "./errors.js";
-import { readRecord, readString } from "./json.js";
+import { isRecord, readRecord, readString } from "./json.js";
 import { buildIsolatedEnvironment, checkIdentity, readProbe, verifyProgram } from "./login.js";
+import { parseArgumentObject } from "./model-support.js";
 
 import type { AgentConfig } from "../config/types.js";
 import type { AgentEventFactory } from "./agent-support.js";
-import type { AgentArtifact, AgentEvent, AgentRequest, AgentUsage } from "./types.js";
+import type { AgentArtifact, AgentEvent, AgentRequest, AgentUsage, ToolCall } from "./types.js";
 
 type Packet = Record<string, unknown>;
 
@@ -67,6 +68,97 @@ function validateConfig(packet: Packet, options: Packet): void {
 				denied();
 			}
 		}
+	}
+}
+
+function buildTurn(request: AgentRequest): { input: Packet[]; outputSchema?: Packet; names: string[] } {
+	const flags = request.modelInfo?.capabilities;
+	const conflict = createError("CONFIG_INVALID", "工具定义或图片输入不符合受限模式要求");
+	if ((request.tools?.length || request.images?.length) && (request.agent !== "codex" || request.executionMode !== "ephemeral")
+		|| (request.tools?.length && flags?.tools === false) || (request.images?.length && flags?.vision !== true)) {
+		throw createError("SDK_UNSUPPORTED_FEATURE", "当前模式或模型未开放所选能力");
+	}
+
+	const input: Packet[] = [{ type: "text", text: request.prompt, text_elements: [] }];
+	let remaining = 4194304;
+	for (const image of request.images ?? []) {
+		if (image.type !== "image" || image.url != null || !["image/png", "image/jpeg"].includes(image.mimeType ?? "") || !image.base64 || image.base64.length > 5592408) {
+			throw conflict;
+		}
+
+		const bytes = Buffer.from(image.base64, "base64");
+		remaining -= bytes.length;
+		if (remaining < 0 || bytes.toString("base64") !== image.base64) {
+			throw conflict;
+		}
+
+		input.push({
+			type: "image",
+			url: "data:" + image.mimeType + ";base64," + image.base64,
+		});
+	}
+
+	const names: string[] = [];
+	for (const tool of request.tools ?? []) {
+		if (!tool.name?.trim() || names.includes(tool.name) || tool.parameters?.type !== "object" || tool.cacheControl) {
+			throw conflict;
+		}
+
+		names.push(tool.name);
+	}
+
+	if (!names.length) {
+		return { input, names };
+	}
+
+	const outputSchema = {
+		type: "object",
+		additionalProperties: false,
+		required: ["text", "proposals"],
+		properties: {
+			text: { type: "string" },
+			proposals: {
+				type: "array",
+				description: "仅提议调用，直接回答时返回空数组。可选工具 " + JSON.stringify(request.tools),
+				items: {
+					type: "object",
+					additionalProperties: false,
+					required: ["name", "arguments"],
+					properties: {
+						name: { type: "string", enum: names },
+						arguments: { type: "string", description: "符合工具参数定义的 JSON 对象字符串" },
+					},
+				},
+			},
+		},
+	};
+	return { input, outputSchema, names };
+}
+
+function parseProposals(text: string, names: string[], turnId: string): { text: string; calls: ToolCall[] } {
+	try {
+		const reply = parseArgumentObject(text);
+		if (Object.keys(reply).length !== 2 || typeof reply.text !== "string" || !Array.isArray(reply.proposals) || reply.proposals.length > 1024) {
+			invalid();
+		}
+
+		const calls: ToolCall[] = [];
+		for (const proposal of reply.proposals) {
+			if (!isRecord(proposal) || Object.keys(proposal).length !== 2 || typeof proposal.name !== "string" || !names.includes(proposal.name) || typeof proposal.arguments !== "string") {
+				invalid();
+			}
+
+			parseArgumentObject(proposal.arguments);
+			calls.push(Object.defineProperty({
+				id: turnId + "-" + calls.length,
+				name: proposal.name,
+				arguments: proposal.arguments,
+			}, "idSource", { value: "local" }));
+		}
+
+		return { text: reply.text, calls };
+	} catch {
+		invalid();
 	}
 }
 
@@ -243,6 +335,7 @@ export async function* executeRestricted(request: AgentRequest, config: AgentCon
 	const home = await realpath(await mkdtemp(join(tmpdir(), "common-llm-")));
 	const execution = factory.execution;
 	try {
+		const task = buildTurn(request);
 		const output = await validateLimits(request, config);
 		const isClaude = request.agent === "claude_code";
 		const env = buildIsolatedEnvironment(home);
@@ -327,6 +420,7 @@ export async function* executeRestricted(request: AgentRequest, config: AgentCon
 			let usage: AgentUsage | null = null;
 			let artifacts: AgentArtifact[] | undefined;
 			let success = false;
+			let calls: ToolCall[] | undefined;
 			if (isClaude) {
 				await send({
 					type: "control_request",
@@ -424,7 +518,8 @@ export async function* executeRestricted(request: AgentRequest, config: AgentCon
 
 				const result = await call(4, "turn/start", {
 					threadId,
-					input: [{ type: "text", text: request.prompt, text_elements: [] }],
+					input: task.input,
+					outputSchema: task.outputSchema,
 					serviceTierForTurn: execution.requestedServiceTier,
 					effort: request.reasoning?.effort,
 				});
@@ -470,6 +565,10 @@ export async function* executeRestricted(request: AgentRequest, config: AgentCon
 						success = turn.status === "completed";
 						execution.vendorFinishReason = readString(turn, "status");
 						recordTier(execution, turn.serviceTier);
+						if (success && task.outputSchema) {
+							({ text, calls } = parseProposals(text, task.names, turnId));
+						}
+
 						if (success && output) {
 							if (!image) {
 								invalid();
@@ -526,6 +625,10 @@ export async function* executeRestricted(request: AgentRequest, config: AgentCon
 				exitCode: null,
 				error: null,
 			});
+			if (calls) {
+				result.toolCalls = calls;
+			}
+
 			if (artifacts) {
 				result.artifacts = artifacts;
 			}
