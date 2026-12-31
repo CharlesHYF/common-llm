@@ -1,3 +1,7 @@
+# 锁定 TypeScript 工具使用的依赖版本与完整性校验值
+# 创建日期：2026-11-16
+# 修改日期：2026-12-31
+
 lockfileVersion: '9.0'
 
 settings:
