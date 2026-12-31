@@ -43,6 +43,7 @@ public record Recovery(String reason, String action, Long availableAt, boolean a
 		Map.entry("usage_limit_reached", "wait_for_reset"),
 		Map.entry("five_hour", "wait_for_reset"),
 		Map.entry("seven_day", "wait_for_reset"),
+		Map.entry("seven_day_overage_included", "wait_for_reset"),
 		Map.entry("seven_day_opus", "wait_for_reset"),
 		Map.entry("seven_day_sonnet", "wait_for_reset")
 	);

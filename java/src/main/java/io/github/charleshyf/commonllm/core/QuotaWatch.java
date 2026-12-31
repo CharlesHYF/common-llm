@@ -92,7 +92,7 @@ public final class QuotaWatch {
 			windows.put(window.name(), window);
 		}
 
-		for (String name : List.of("five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet", "overage")) {
+		for (String name : List.of("five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet", "seven_day_overage_included", "overage")) {
 			JsonNode row = info.path("unifiedWindows").path(name);
 			if (name.equals(info.path("rateLimitType").asText())) {
 				var merged = JsonSupport.mapper().createObjectNode();
@@ -120,7 +120,7 @@ public final class QuotaWatch {
 				default -> "unknown";
 			};
 			Double used = row.path("utilization").isNumber() ? row.path("utilization").asDouble() * 100 : null;
-			windows.put(name, new QuotaWindow(name, name.equals("five_hour") ? 300 : 10080, name.startsWith("seven_day_") ? name.substring(10) : "account", state, used, reset(row)));
+			windows.put(name, new QuotaWindow(name, name.equals("five_hour") ? 300 : 10080, ("seven_day_opus".equals(name) || "seven_day_sonnet".equals(name)) ? name.substring(10) : "account", state, used, reset(row)));
 		}
 
 		String status = windows.isEmpty() && overage == null ? "unknown" : "known";
