@@ -80,6 +80,9 @@ OPTION_FLAG_REQUIREMENTS = {
     "disallowed_tools": "--disallowed-tools",
 }
 EVENT_TYPES = [
+    "reasoning_started",
+    "reasoning_delta",
+    "reasoning_completed",
     "started",
     "message",
     "tool_started",

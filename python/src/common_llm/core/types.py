@@ -428,6 +428,7 @@ class AgentReasoningEvent(AgentEvent):
     只在增量事件中传递公开文本
     """
 
+    interrupted: bool = Field(default=False, exclude_if=lambda value: not value)
     type: Literal["reasoning_started", "reasoning_delta", "reasoning_completed"]
     segment_id: str
     parent_tool_use_id: str | None = None

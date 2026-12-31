@@ -58,6 +58,9 @@ WIRE_DECISIONS: dict[str, str] = {
     "cancel": "cancel",
 }
 EVENT_TYPES = [
+    "reasoning_started",
+    "reasoning_delta",
+    "reasoning_completed",
     "started",
     "message",
     "tool_started",

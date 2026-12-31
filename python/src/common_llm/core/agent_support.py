@@ -331,6 +331,22 @@ class AgentEventFactory:
 
         return events
 
+    def finish_reasoning(self, terminal: AgentEvent) -> list[AgentReasoningEvent]:
+        endings: list[AgentReasoningEvent] = []
+        for key, part in self._parts.items():
+            if key in self._completed:
+                continue
+
+            fields = self._common_fields()
+            terminal.sequence, fields["sequence"] = fields["sequence"], terminal.sequence
+            self._completed.add(key)
+            endings.append(AgentReasoningEvent(
+                type="reasoning_completed", segment_id=key, parent_tool_use_id=part.parent_tool_use_id,
+                interrupted=True, **fields,
+            ))
+
+        return endings
+
     def _common_fields(self) -> dict[str, Any]:
         sequence = self._next_sequence
         self._next_sequence += 1

@@ -91,6 +91,9 @@ class AgentRunState:
             self.last_usage = event.usage
 
         if event.type in AGENT_TERMINAL_EVENT_TYPES:
+            for ending in self.factory.finish_reasoning(event):
+                self.channel.put(ending)
+
             self.is_terminated = True
             self.terminal_status = event.type
 
