@@ -8,7 +8,8 @@ import { listClaudeModels } from "./agents/claude-code/claude-code-catalog.js";
 import { ClaudeCodeAgentClient } from "./agents/claude-code/claude-code-client.js";
 import { CodexAgentClient } from "./agents/codex/codex-client.js";
 import { ConfigResolver } from "./config/resolver.js";
-import { listApiModels, listCodexModels, resolveEfforts } from "./core/discovery.js";
+import { emptyQuota, QuotaWatch } from "./core/quota.js";
+import { listApiModels, listCodexModels, resolveEfforts, withCodexProbe } from "./core/discovery.js";
 import { createError, isCommonLlmError } from "./core/errors.js";
 import { createLeveledLogger, SILENT_LOGGER } from "./observability/logger.js";
 import { UUID_ID_GENERATOR } from "./observability/ids.js";
@@ -22,6 +23,7 @@ import { OpenAiImageClient } from "./providers/openai/openai-image-client.js";
 
 import type { ConfigProvider } from "./config/config-provider.js";
 import type { CommonLlmConfig, CommonLlmConfigInput } from "./config/types.js";
+import type { QuotaSnapshot } from "./core/quota.js";
 import type { ModelCatalog } from "./core/catalog.js";
 import type { AgentClient, EmbeddingClient, ImageClient, ModelClient } from "./core/clients.js";
 import type {
@@ -232,6 +234,68 @@ export class CommonLlm {
 		} finally {
 			this.finishCall(generation);
 		}
+	}
+
+	watchQuota(provider: AgentName): QuotaWatch {
+		this.agent(provider);
+		const generation = this.generation;
+		return new QuotaWatch(provider, () => {
+			return this.generation === generation && !generation.isRetired && !generation.isClosed;
+		});
+	}
+
+	async getQuota(sourceType: string, provider: string, scope: ModelCatalog["scope"] = "isolated"): Promise<QuotaSnapshot> {
+		const generation = this.generation;
+
+		if (generation.isClosed || (scope !== "isolated" && scope !== "current_account")) {
+			throw createError("CONFIG_INVALID", "客户端已关闭或额度作用域无效", { provider });
+		}
+
+		if (sourceType === "api") {
+			this.model(provider);
+			return emptyQuota(provider, sourceType);
+		}
+
+		if (sourceType !== "cli" || (provider !== "claude_code" && provider !== "codex")) {
+			throw createError("CONFIG_INVALID", "额度来源无效", { provider });
+		}
+
+		const watch = this.watchQuota(provider);
+		const config = generation.config.agents[provider];
+
+		if (scope === "current_account" && provider === "codex" && config.auth_mode === "cli_existing_session") {
+			const limits = await withCodexProbe(config, this.options.environment ?? process.env, scope, (call) => {
+				return call("account/rateLimits/read", {});
+			});
+			watch.observe(limits);
+		}
+
+		return watch.snapshot;
+	}
+
+	refreshQuota(sourceType: string, provider: string, scope: ModelCatalog["scope"] = "isolated"): Promise<QuotaSnapshot> {
+		return this.getQuota(sourceType, provider, scope);
+	}
+
+	async listQuotas(scope: ModelCatalog["scope"] = "isolated"): Promise<QuotaSnapshot[]> {
+		const generation = this.generation;
+		const results: QuotaSnapshot[] = [];
+
+		for (const [kind, clients] of [["api", generation.models], ["cli", generation.agents]] as const) {
+			for (const name of clients.keys()) {
+				try {
+					results.push(await this.getQuota(kind, name, scope));
+				} catch (error) {
+					results.push(emptyQuota(name, kind, isCommonLlmError(error) ? error.info.category : "PROVIDER_ERROR"));
+				}
+			}
+		}
+
+		if (generation !== this.generation || generation.isRetired || generation.isClosed) {
+			throw createError("CONFIG_INVALID", "额度查询配置已失效");
+		}
+
+		return results;
 	}
 
 	async listModelsAll(scope: ModelCatalog["scope"] = "isolated"): Promise<ModelCatalog[]> {

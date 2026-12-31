@@ -7,6 +7,7 @@
 export { ClaudeCodeAgentClient, MIN_CLAUDE_CODE_VERSION } from "./agents/claude-code/index.js";
 export { CodexAgentClient, MIN_CODEX_VERSION } from "./agents/codex/index.js";
 export { continuation, getReasoningParts } from "./core/continuation.js";
+export { QuotaWatch, getAvailability } from "./core/quota.js";
 export { CommonLlm } from "./common-llm.js";
 export {
 	applyConfigDefaults,
@@ -53,3 +54,5 @@ export type * from "./config/index.js";
 export type * from "./core/index.js";
 export type * from "./observability/index.js";
 export type { AgentClientOptions, EmbeddingClient, ImageClient, ProviderClientOptions } from "./core/clients.js";
+
+export type { QuotaSnapshot, QuotaWindow, Availability } from "./core/quota.js";
