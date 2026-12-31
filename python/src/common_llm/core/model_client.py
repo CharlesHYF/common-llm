@@ -2,7 +2,7 @@
 """
 ModelClient 抽象接口与各 Provider 共用的调用流程
 创建日期：2026-11-16
-修改日期：2026-12-17
+修改日期：2026-12-31
 """
 import asyncio
 import time
@@ -174,6 +174,17 @@ class BaseModelClient(ModelClient):
             raise build_error(ErrorCategory.CONFIG_INVALID, f"provider {self.name} 已关闭", provider=self.name)
 
         validate_model_request(request, self.name)
+        reasoning = request.reasoning
+        if reasoning is not None:
+            is_responses = self.settings.provider_type == "openai" and self.settings.api == "responses"
+            if reasoning.ultracode is not None or (reasoning.summary_mode and not is_responses):
+                raise build_error(ErrorCategory.CONFIG_INVALID, "该协议不支持请求的思考选项", provider=self.name)
+
+            if reasoning.effort in ("ultra", "persistent") or (
+                self.settings.provider_type == "gemini" and reasoning.effort in ("xhigh", "max")
+            ):
+                raise build_error(ErrorCategory.CONFIG_INVALID, "该协议不支持请求的思考档位", provider=self.name)
+
         model = resolve_model_name(request, self.settings.default_model, self.name)
         extra_body = self.merge_options(request)
         # 公共校验之后、Provider 映射之前拦截未声明 prompt_caching 能力的 Provider

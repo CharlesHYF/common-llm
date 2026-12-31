@@ -2,7 +2,7 @@
 """
 模型调用与 Agent 调用的请求、响应、事件与能力契约类型
 创建日期：2026-11-16
-修改日期：2026-12-17
+修改日期：2026-12-31
 """
 import base64 as base64_module
 import mimetypes
@@ -15,6 +15,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import Field, SerializeAsAny, field_serializer
 
+from common_llm.core.catalog import ModelInfo
 from common_llm.core.contract import ContractModel
 from common_llm.core.errors import ErrorCategory, ErrorInfo, build_error
 
@@ -26,7 +27,7 @@ SandboxMode = Literal["read-only", "workspace-write", "danger-full-access"]
 ApprovalKind = Literal["command", "file_change", "tool"]
 ApprovalDecision = Literal["approve", "approve_for_session", "decline", "cancel"]
 FileChangeKind = Literal["add", "update", "delete"]
-ReasoningEffort = Literal["none", "minimal", "low", "medium", "high"]
+ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"]
 
 FEATURE_STREAMING = "streaming"
 FEATURE_TOOL_CALLS = "tool_calls"
@@ -192,6 +193,8 @@ class Reasoning(ContractModel):
     思考参数，三个字段都缺省时不发送任何思考参数
     """
 
+    summary_mode: Literal["auto", "concise", "detailed", "none"] | None = Field(default=None, exclude_if=lambda value: value is None)
+    ultracode: bool | None = Field(default=None, exclude_if=lambda value: value is None)
     effort: ReasoningEffort | None = None
     budget_tokens: int | None = None
     include_content: bool | None = None
@@ -345,6 +348,8 @@ class AgentRequest(ContractModel):
 
     agent: AgentName
     prompt: str
+    reasoning: Reasoning | None = Field(default=None, exclude_if=lambda value: value is None)
+    model_info: ModelInfo | None = Field(default=None, exclude=True)
     working_directory: str | None = None
     session_id: str | None = None
     model: str | None = None

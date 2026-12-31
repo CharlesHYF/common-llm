@@ -2,7 +2,7 @@
 """
 基于 openai-codex SDK 的 Codex Agent 适配器，经由 codex app-server 执行 run
 创建日期：2026-11-16
-修改日期：2026-11-30
+修改日期：2026-12-31
 """
 import asyncio
 import contextlib
@@ -274,6 +274,14 @@ class CodexAgentClient(BaseAgentClient):
         }
         if run.request.model:
             params["model"] = run.request.model
+
+        reasoning = run.request.reasoning
+        if reasoning is not None:
+            if reasoning.effort is not None:
+                params["effort"] = reasoning.effort
+
+            if reasoning.summary_mode or reasoning.include_content:
+                params["summary"] = reasoning.summary_mode or "auto"
 
         turn_options = native_options.get(TURN_NATIVE_OPTION_KEY)
         if turn_options is None:

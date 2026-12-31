@@ -2,7 +2,7 @@
 """
 AgentClient 抽象接口与 Claude Code、Codex 共用的 run 生命周期管理
 创建日期：2026-11-16
-修改日期：2026-12-17
+修改日期：2026-12-31
 """
 import asyncio
 import contextlib
@@ -230,6 +230,9 @@ class BaseAgentClient(AgentClient):
         if not request.prompt:
             raise build_error(ErrorCategory.CONFIG_INVALID, "prompt 不能为空", provider=self.agent_name)
 
+        from common_llm.core.agent_reasoning import validate_agent_reasoning
+
+        validate_agent_reasoning(request, self.merge_native_options(request))
         if request.timeout_seconds is not None and request.timeout_seconds <= 0:
             raise build_error(ErrorCategory.CONFIG_INVALID, "timeoutSeconds 必须大于 0", provider=self.agent_name)
 

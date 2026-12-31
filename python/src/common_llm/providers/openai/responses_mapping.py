@@ -2,7 +2,7 @@
 """
 统一请求与 OpenAI Responses API 参数、响应之间的映射
 创建日期：2026-11-16
-修改日期：2026-11-30
+修改日期：2026-12-31
 """
 from typing import Any
 
@@ -140,8 +140,8 @@ def build_responses_reasoning(reasoning: Reasoning | None, provider: str) -> dic
     if reasoning.effort is not None:
         reasoning_param["effort"] = reasoning.effort
 
-    if reasoning.include_content is True:
-        reasoning_param["summary"] = "auto"
+    if reasoning.summary_mode or reasoning.include_content:
+        reasoning_param["summary"] = reasoning.summary_mode or "auto"
 
     if not reasoning_param:
         return None

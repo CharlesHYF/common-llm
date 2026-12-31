@@ -2,7 +2,7 @@
 """
 模型适配层共用的请求校验、原生参数合并、响应组装与流式事件编号工具
 创建日期：2026-11-16
-修改日期：2026-12-17
+修改日期：2026-12-31
 """
 import json
 from collections.abc import Iterable, Mapping
@@ -118,7 +118,7 @@ def has_reasoning_options(reasoning: Reasoning | None) -> bool:
     if reasoning is None:
         return False
 
-    return reasoning.effort is not None or reasoning.budget_tokens is not None or reasoning.include_content is True
+    return reasoning.summary_mode is not None or reasoning.effort is not None or reasoning.budget_tokens is not None or reasoning.include_content is True
 
 
 def validate_reasoning(reasoning: Reasoning | None, provider: str) -> None:
@@ -131,11 +131,11 @@ def validate_reasoning(reasoning: Reasoning | None, provider: str) -> None:
     if reasoning.effort is not None and reasoning.budget_tokens is not None:
         raise build_error(ErrorCategory.CONFIG_INVALID, "reasoning.effort 与 reasoning.budgetTokens 不能同时设置", provider=provider)
 
-    if reasoning.effort == "none" and reasoning.include_content is True:
+    if reasoning.effort == "none" and (reasoning.include_content or reasoning.summary_mode):
         raise build_error(ErrorCategory.CONFIG_INVALID, "reasoning.effort 为 none 时不能设置 includeContent 为 true", provider=provider)
 
-    if reasoning.budget_tokens is not None and reasoning.budget_tokens < 0:
-        raise build_error(ErrorCategory.CONFIG_INVALID, "reasoning.budgetTokens 不能小于 0", provider=provider)
+    if reasoning.budget_tokens is not None and reasoning.budget_tokens <= 0:
+        raise build_error(ErrorCategory.CONFIG_INVALID, "reasoning.budgetTokens 必须大于 0", provider=provider)
 
 
 def build_unsupported_reasoning_error(provider: str, field_description: str) -> CommonLlmError:

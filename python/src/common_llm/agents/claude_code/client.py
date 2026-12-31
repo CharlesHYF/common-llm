@@ -2,7 +2,7 @@
 """
 基于 claude-agent-sdk 的 Claude Code Agent 适配器
 创建日期：2026-11-16
-修改日期：2026-12-17
+修改日期：2026-12-31
 """
 import asyncio
 import dataclasses
@@ -345,6 +345,17 @@ class ClaudeCodeAgentClient(BaseAgentClient):
 
         if run.request.session_id:
             option_values["resume"] = run.request.session_id
+
+        reasoning = run.request.reasoning
+        if reasoning is not None:
+            if reasoning.effort is not None:
+                option_values["effort"] = reasoning.effort
+
+            if reasoning.ultracode is not None:
+                option_values["settings"] = json.dumps({"ultracode": reasoning.ultracode})
+
+            if reasoning.budget_tokens is not None:
+                option_values["thinking"] = {"type": "enabled", "budget_tokens": reasoning.budget_tokens}
 
         for key, value in self.build_native_option_values(run, probe).items():
             option_values[key] = value
