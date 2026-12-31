@@ -538,12 +538,15 @@ export class ClaudeCodeAgentClient implements AgentClient {
 
 		try {
 			const sdk = await import("@anthropic-ai/claude-agent-sdk");
+			state.factory.execution.requestedServiceTier = request.reasoning?.fast == null ? undefined : (request.reasoning?.fast ? "fast" : "standard");
+			state.factory.execution.dispatch = "unknown";
 			state.query = sdk.query({
 				prompt: request.prompt,
 				options: prepared.options,
 			});
 
 			for await (const message of state.query) {
+				state.factory.execution.dispatch = "sent";
 				if (state.limitError !== null) {
 					break;
 				}

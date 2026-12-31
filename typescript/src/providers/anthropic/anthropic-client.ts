@@ -89,6 +89,7 @@ export class AnthropicModelClient implements ModelClient {
 		const traceId = request.traceId ?? this.idGenerator.createTraceId();
 
 		return runModelCall({
+			request,
 			client: this,
 			protocol: "anthropic",
 			provider: this.provider,
@@ -113,6 +114,7 @@ export class AnthropicModelClient implements ModelClient {
 		const traceId = request.traceId ?? this.idGenerator.createTraceId();
 
 		return runModelStream({
+			request,
 			client: this,
 			protocol: "anthropic",
 			provider: this.provider,

@@ -4,11 +4,12 @@
  * 修改日期：2026-12-31
  */
 
+import { resolveTier } from "./catalog.js";
 import { bindResponse } from "./continuation.js";
-import { createError, isCommonLlmError } from "./errors.js";
+import { createError, isCommonLlmError, recordExecution, recordTier } from "./errors.js";
 
 import type { CommonLlmLogger } from "../observability/logger.js";
-import type { CommonLlmError, ErrorInfo } from "./errors.js";
+import type { CommonLlmError, ErrorInfo, ExecutionInfo } from "./errors.js";
 import type {
 	CacheControl,
 	ContentPart,
@@ -33,6 +34,7 @@ import type {
 } from "./types.js";
 
 export interface ModelResponseFields {
+	effectiveTier?: string | null;
 	provider: string;
 	model: string | null;
 	id: string | null;
@@ -46,6 +48,7 @@ export interface ModelResponseFields {
 }
 
 export interface ModelStreamRun {
+	request?: ModelRequest;
 	client?: object;
 	protocol?: string;
 	provider: string;
@@ -658,6 +661,17 @@ export function buildModelResponse(fields: ModelResponseFields): ModelResponse {
 		requestId: fields.requestId,
 	};
 
+	const execution: ExecutionInfo = {
+		dispatch: "sent",
+		failureConfirmed: false,
+		vendorFinishReason: fields.vendorFinishReason,
+		truncated: fields.finishReason === "length",
+		filtered: fields.finishReason === "content_filter",
+		usage: fields.usage,
+	};
+	recordTier(execution, fields.effectiveTier);
+	recordExecution(response, execution);
+
 	if (fields.rawResponse !== undefined && fields.rawResponse !== null) {
 		response.rawResponse = fields.rawResponse;
 	}
@@ -669,6 +683,10 @@ export function buildModelResponse(fields: ModelResponseFields): ModelResponse {
  * 为单个流生成带递增 sequence 的 ModelEvent
  */
 export class ModelEventSequencer {
+	readonly execution: ExecutionInfo = {
+		dispatch: "unknown",
+		failureConfirmed: null,
+	};
 	private nextSequence = 0;
 	private startedEmitted = false;
 
@@ -728,6 +746,7 @@ export class ModelEventSequencer {
 	}
 
 	usage(usage: Usage): ModelUsageEvent {
+		this.execution.usage = usage;
 		return {
 			type: "usage",
 			traceId: this.traceId,
@@ -748,6 +767,15 @@ export class ModelEventSequencer {
 	}
 
 	error(error: ErrorInfo): ModelErrorEvent {
+		const execution = error.execution ?? this.execution;
+		if (this.nextSequence || this.execution.usage) {
+			execution.dispatch = "sent";
+		}
+
+		execution.usage ??= this.execution.usage;
+		execution.hasOutput = this.execution.hasOutput;
+		execution.requestedServiceTier = this.execution.requestedServiceTier;
+		recordExecution(error, execution);
 		return {
 			type: "error",
 			traceId: this.traceId,
@@ -792,6 +820,7 @@ export function createLinkedAbortController(parent?: AbortSignal): AbortControll
  */
 export async function* runModelStream(run: ModelStreamRun): AsyncGenerator<ModelEvent> {
 	const sequencer = new ModelEventSequencer(run.provider, run.traceId);
+	sequencer.execution.requestedServiceTier = requestedTier(run);
 	const controller = createLinkedAbortController(run.signal);
 	const startedAt = Date.now();
 	let hasTerminal = false;
@@ -800,6 +829,14 @@ export async function* runModelStream(run: ModelStreamRun): AsyncGenerator<Model
 		for await (const event of run.produce(sequencer, controller.signal)) {
 			if (hasTerminal) {
 				break;
+			}
+
+			if (event.type === "text_delta" || event.type === "reasoning_delta" || event.type === "tool_call_delta") {
+				sequencer.execution.hasOutput = true;
+			}
+
+			if (event.type === "completed" && event.response.execution) {
+				event.response.execution.requestedServiceTier = sequencer.execution.requestedServiceTier;
 			}
 
 			if (event.type === "completed" && run.client && run.protocol) {
@@ -852,6 +889,7 @@ export async function* runModelStream(run: ModelStreamRun): AsyncGenerator<Model
 }
 
 export interface ModelCallRun {
+	request?: ModelRequest;
 	client?: object;
 	protocol?: string;
 	provider: string;
@@ -872,6 +910,10 @@ export async function runModelCall(run: ModelCallRun): Promise<ModelResponse> {
 
 	try {
 		const response = await run.call(controller.signal);
+		if (response.execution) {
+			response.execution.requestedServiceTier = requestedTier(run);
+		}
+
 		if (run.client && run.protocol) {
 			bindResponse(response, run.client, run.protocol);
 		}
@@ -897,6 +939,10 @@ export async function runModelCall(run: ModelCallRun): Promise<ModelResponse> {
 			error = caught;
 		} else {
 			error = run.convertError(caught, false);
+		}
+
+		if (error.info.execution) {
+			error.info.execution.requestedServiceTier = requestedTier(run);
 		}
 
 		run.logger.warn("模型调用失败", {
@@ -989,4 +1035,13 @@ function logModelCall(run: ModelStreamRun, startedAt: number, event: ModelComple
  */
 export function isBlankToolField(value: string): boolean {
 	return /^[\p{White_Space}\uFEFF]*$/u.test(value);
+}
+
+function requestedTier(run: ModelCallRun | ModelStreamRun): string | undefined {
+	const protocol = run.protocol === "anthropic" || run.protocol === "gemini" ? run.protocol : "openai";
+	try {
+		return resolveTier(run.request?.reasoning, run.request?.modelInfo, protocol, run.provider);
+	} catch {
+		return undefined;
+	}
 }

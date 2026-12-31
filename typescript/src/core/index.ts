@@ -21,7 +21,7 @@ export {
 export { redactObject, redactText, REDACTED_VALUE } from "./redaction.js";
 
 export type { AgentClient, EmbeddingClient, ImageClient, ModelClient } from "./clients.js";
-export type { ErrorCategory, ErrorInfo, ErrorOptions } from "./errors.js";
+export type { ErrorCategory, ErrorInfo, ErrorOptions, ExecutionInfo } from "./errors.js";
 export type {
 	AgentCapability,
 	AgentEvent,

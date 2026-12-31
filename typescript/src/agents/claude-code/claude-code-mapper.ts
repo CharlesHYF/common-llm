@@ -185,6 +185,7 @@ export class ClaudeCodeEventConverter {
 	}
 
 	private convertResult(message: unknown, isCancelRequested: boolean): AgentEvent[] {
+		this.factory.execution.vendorFinishReason = readString(message, "subtype");
 		const usage = buildClaudeUsage(message);
 		const events: AgentEvent[] = [
 			this.factory.usage(usage),
@@ -221,6 +222,7 @@ export class ClaudeCodeEventConverter {
 			})?.name;
 		}
 
+		this.factory.execution.failureConfirmed = true;
 		events.push(this.factory.failed(failure));
 		return events;
 	}

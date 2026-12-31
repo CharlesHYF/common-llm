@@ -4,7 +4,7 @@
  * 修改日期：2026-12-31
  */
 
-import type { ErrorInfo } from "./errors.js";
+import type { ErrorInfo, ExecutionInfo } from "./errors.js";
 
 export type MessageRole = "system" | "user" | "assistant" | "tool";
 
@@ -157,6 +157,7 @@ export interface Usage {
 export type FinishReason = "stop" | "length" | "tool_calls" | "content_filter" | "other";
 
 export interface ModelResponse {
+	execution?: ExecutionInfo;
 	provider: string;
 	model: string | null;
 	id: string | null;
@@ -284,6 +285,7 @@ export interface AgentReasoningEvent extends AgentEventBase {
 }
 
 export interface AgentResult {
+	execution?: ExecutionInfo;
 	firstTextMs?: number;
 	reasoningMs?: number;
 	elapsedMs?: number;
@@ -370,6 +372,7 @@ export interface AgentFailedEvent extends AgentEventBase {
 }
 
 export interface AgentCancelledEvent extends AgentEventBase {
+	execution?: ExecutionInfo;
 	type: "cancelled";
 }
 

@@ -449,6 +449,7 @@ export function convertResponsesResponse(response: unknown, context: ResponseCon
 		contentParts,
 		finishReason,
 		vendorFinishReason,
+		effectiveTier: readString(response, "service_tier"),
 		usage: convertResponsesUsage(readRecord(response, "usage")),
 		traceId: context.traceId,
 		requestId: context.requestId,
@@ -654,12 +655,23 @@ export async function* convertResponsesStream(
 		}
 
 		if (eventType === "response.failed" || eventType === "error") {
-			throw buildStreamFailure(event, context.provider, context.requestId);
+			const failure = buildStreamFailure(event, context.provider, context.requestId);
+			const response = readRecord(event, "response");
+			if (failure.info.execution) {
+				failure.info.execution.dispatch = "sent";
+				failure.info.execution.failureConfirmed = true;
+				failure.info.execution.vendorFinishReason = readString(response, "status");
+				if (response.usage) {
+					failure.info.execution.usage = convertResponsesUsage(response.usage);
+				}
+			}
+
+			throw failure;
 		}
 	}
 }
 
-function buildStreamFailure(event: unknown, provider: string, requestId: string | null): Error {
+function buildStreamFailure(event: unknown, provider: string, requestId: string | null): ReturnType<typeof createError> {
 	const response = readRecord(event, "response");
 	const failure = response.error ?? (isRecord(event) ? event.error ?? event : event);
 	const code = readString(failure, "code") ?? readString(failure, "type");

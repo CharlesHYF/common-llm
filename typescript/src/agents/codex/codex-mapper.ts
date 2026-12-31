@@ -92,10 +92,13 @@ export class CodexExecEventConverter {
 		}
 
 		if (eventType === "turn.completed") {
+			this.factory.execution.vendorFinishReason = eventType;
 			return this.convertTurnCompleted(readRecord(event, "usage"));
 		}
 
 		if (eventType === "turn.failed" || eventType === "error") {
+			this.factory.execution.vendorFinishReason = eventType;
+			this.factory.execution.failureConfirmed = eventType === "turn.failed" ? true : null;
 			const message = readString(readRecord(event, "error"), "message") ?? readString(event, "message") ?? "Codex exec 执行失败";
 
 			if (!isLoginError(message) && /you['\u2019]ve hit your usage limit|usage limit exceeded|usage_limit_reached/i.test(message)) {

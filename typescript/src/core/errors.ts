@@ -10,6 +10,53 @@ import { readString } from "./json.js";
 import { retryAfter } from "./recovery.js";
 import { redactText } from "./redaction.js";
 
+import type { AgentUsage, Usage } from "./types.js";
+
+export interface ExecutionInfo {
+	dispatch: "not_sent" | "sent" | "unknown";
+	failureConfirmed: boolean | null;
+	usage?: Usage | AgentUsage | null;
+	vendorFinishReason?: string | null;
+	truncated?: boolean;
+	filtered?: boolean;
+	requestedServiceTier?: string | null;
+	effectiveServiceTier?: string | null;
+	effectiveFast?: boolean | null;
+	hasOutput?: boolean;
+}
+
+export function recordExecution(target: object, execution: ExecutionInfo): void {
+	if (!Object.hasOwn(execution, "toJSON")) {
+		Object.defineProperty(execution, "toJSON", {
+			value: () => {
+				const result = { ...execution };
+				if (execution.usage) {
+					result.usage = {
+						...execution.usage,
+						cacheWriteTokens: execution.usage.cacheWriteTokens ?? null,
+					};
+				}
+
+				return result;
+			},
+		});
+	}
+
+	Object.defineProperty(target, "execution", {
+		value: execution,
+		configurable: true,
+	});
+}
+
+export function recordTier(execution: ExecutionInfo, value: unknown): void {
+	if (typeof value === "string" && ["fast", "priority", "standard", "default", "auto", "flex", "scale"].includes(value)) {
+		execution.effectiveServiceTier = value;
+		if (!["auto", "scale"].includes(value)) {
+			execution.effectiveFast = value === "fast" || value === "priority";
+		}
+	}
+}
+
 export type ErrorCategory =
 	| "CONFIG_INVALID"
 	| "AUTH_MISSING"
@@ -32,6 +79,7 @@ export type ErrorCategory =
 	| "INTERNAL_ERROR";
 
 export interface ErrorInfo {
+	execution?: ExecutionInfo;
 	availableAt?: number;
 	limit?: string;
 	category: ErrorCategory;
@@ -115,6 +163,20 @@ export class CommonLlmError extends Error {
 		super(info.message);
 		this.name = "CommonLlmError";
 		this.info = info;
+		if (!info.execution) {
+			const isLocal = ["CONFIG_INVALID", "AUTH_MISSING", "CLI_NOT_FOUND", "CLI_VERSION_UNSUPPORTED", "SDK_UNSUPPORTED_FEATURE"].includes(info.category);
+			const execution: ExecutionInfo = {
+				dispatch: isLocal ? "not_sent" : "unknown",
+				failureConfirmed: isLocal ? true : null,
+			};
+
+			if (info.statusCode) {
+				execution.dispatch = "sent";
+				execution.failureConfirmed = true;
+			}
+
+			recordExecution(info, execution);
+		}
 	}
 
 	get category(): ErrorCategory {

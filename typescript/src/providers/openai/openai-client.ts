@@ -113,6 +113,7 @@ export class OpenAiModelClient implements ModelClient {
 		const traceId = request.traceId ?? this.idGenerator.createTraceId();
 
 		return runModelCall({
+			request,
 			client: this,
 			protocol: this.config.api,
 			provider: this.provider,
@@ -147,6 +148,7 @@ export class OpenAiModelClient implements ModelClient {
 		const traceId = request.traceId ?? this.idGenerator.createTraceId();
 
 		return runModelStream({
+			request,
 			client: this,
 			protocol: this.config.api,
 			provider: this.provider,

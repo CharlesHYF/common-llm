@@ -558,6 +558,7 @@ export function convertAnthropicMessage(message: unknown, context: AnthropicConv
 		id: readString(message, "id"),
 		contentParts,
 		finishReason: convertAnthropicFinishReason(stopReason),
+		effectiveTier: readString(readRecord(message, "usage"), "speed"),
 		vendorFinishReason: stopReason,
 		usage: convertAnthropicUsage(readRecord(message, "usage")),
 		traceId: context.traceId,
@@ -610,6 +611,7 @@ export async function* convertAnthropicStream(
 		if (eventType === "message_start") {
 			message = readRecord(event, "message");
 			copyUsage(readRecord(message, "usage"), rawUsage);
+			sequencer.execution.usage = convertAnthropicUsage(rawUsage);
 			yield sequencer.started(readString(message, "model"), readString(message, "id"));
 			continue;
 		}
@@ -733,6 +735,7 @@ export async function* convertAnthropicStream(
 		if (eventType === "message_delta") {
 			stopReason = readString(readRecord(event, "delta"), "stop_reason");
 			copyUsage(readRecord(event, "usage"), rawUsage);
+			sequencer.execution.usage = convertAnthropicUsage(rawUsage);
 			continue;
 		}
 
@@ -777,6 +780,7 @@ export async function* convertAnthropicStream(
 				id: readString(message, "id"),
 				contentParts,
 				finishReason: convertAnthropicFinishReason(stopReason),
+				effectiveTier: readString(rawUsage, "speed"),
 				vendorFinishReason: stopReason,
 				usage,
 				traceId: context.traceId,

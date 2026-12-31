@@ -7,9 +7,9 @@
 import { realpath, stat } from "node:fs/promises";
 import path from "node:path";
 
-import { createError } from "./errors.js";
+import { createError, recordExecution } from "./errors.js";
 
-import type { ErrorInfo } from "./errors.js";
+import type { ErrorInfo, ExecutionInfo } from "./errors.js";
 import type {
 	AgentApprovalRequestedEvent,
 	AgentCancelledEvent,
@@ -86,6 +86,11 @@ export const BASE_ENVIRONMENT_NAMES: readonly string[] = [
  * 为单次 run 生成带公共字段与递增 sequence 的 AgentEvent
  */
 export class AgentEventFactory {
+	readonly execution: ExecutionInfo = {
+		dispatch: "not_sent",
+		failureConfirmed: null,
+	};
+
 	sessionId: string | null = null;
 	private nextSequence = 0;
 	private readonly parts = new Map<string, AgentReasoningPart>();
@@ -238,6 +243,7 @@ export class AgentEventFactory {
 	}
 
 	usage(usage: AgentUsage): AgentUsageEvent {
+		this.execution.usage = usage;
 		return {
 			...this.buildBase(),
 			type: "usage",
@@ -246,6 +252,10 @@ export class AgentEventFactory {
 	}
 
 	completed(result: AgentResult): AgentCompletedEvent {
+		this.execution.dispatch = "sent";
+		this.execution.failureConfirmed = false;
+		this.execution.usage = result.usage ?? this.execution.usage;
+		recordExecution(result, this.execution);
 		return {
 			...this.buildBase(),
 			type: "completed",
@@ -254,6 +264,11 @@ export class AgentEventFactory {
 	}
 
 	failed(error: ErrorInfo): AgentFailedEvent {
+		if (this.execution.dispatch === "not_sent") {
+			this.execution.failureConfirmed = true;
+		}
+
+		recordExecution(error, this.execution);
 		return {
 			...this.buildBase(),
 			type: "failed",
@@ -262,10 +277,12 @@ export class AgentEventFactory {
 	}
 
 	cancelled(): AgentCancelledEvent {
-		return {
+		const event: AgentCancelledEvent = {
 			...this.buildBase(),
 			type: "cancelled",
 		};
+		recordExecution(event, this.execution);
+		return event;
 	}
 
 	rawVendorEvent(vendorType: string, payload: Record<string, unknown>): AgentRawVendorEvent {
@@ -614,6 +631,17 @@ export async function collectAgentResult(events: AsyncIterable<AgentEvent>, coll
 
 	if (thinkingMs !== undefined && !activeSegments.size) {
 		result.reasoningMs = Math.floor(thinkingMs);
+	}
+
+	let execution = result.error?.execution;
+	if (terminal?.type === "completed") {
+		execution = terminal.result.execution;
+	} else if (terminal?.type === "cancelled") {
+		execution = terminal.execution;
+	}
+
+	if (execution) {
+		recordExecution(result, execution);
 	}
 
 	return result;

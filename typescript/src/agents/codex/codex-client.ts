@@ -479,12 +479,15 @@ export class CodexAgentClient implements AgentClient {
 			const thread = request.sessionId
 				? codex.resumeThread(request.sessionId, prepared.threadOptions)
 				: codex.startThread(prepared.threadOptions);
+			state.factory.execution.requestedServiceTier = resolveTier(request.reasoning, request.modelInfo, "codex", request.agent);
+			state.factory.execution.dispatch = "unknown";
 			const streamed = await thread.runStreamed(request.prompt, {
 				...prepared.turnOptions,
 				signal: state.abortController.signal,
 			});
 
 			for await (const event of streamed.events) {
+				state.factory.execution.dispatch = "sent";
 				this.checkOutputLimits(event, state);
 
 				for (const agentEvent of converter.convert(event)) {

@@ -91,6 +91,7 @@ export class GeminiModelClient implements ModelClient {
 		const traceId = request.traceId ?? this.idGenerator.createTraceId();
 
 		return runModelCall({
+			request,
 			client: this,
 			protocol: "gemini",
 			provider: this.provider,
@@ -111,6 +112,7 @@ export class GeminiModelClient implements ModelClient {
 		const traceId = request.traceId ?? this.idGenerator.createTraceId();
 
 		return runModelStream({
+			request,
 			client: this,
 			protocol: "gemini",
 			provider: this.provider,

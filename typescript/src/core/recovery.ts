@@ -101,7 +101,7 @@ export function getRecovery(info: ErrorInfo, hasOutput = false): Recovery {
 		reason,
 		action,
 		availableAt: info.availableAt ?? null,
-		autoRetryAllowed: !hasOutput && info.retriable && info.category === "RATE_LIMITED"
+		autoRetryAllowed: !hasOutput && !info.execution?.hasOutput && !info.execution?.usage && info.retriable && info.category === "RATE_LIMITED"
 			&& (info.availableAt == null || info.availableAt <= Date.now() / 1000 + 60),
 	};
 }

@@ -1,7 +1,7 @@
 /**
  * 在统一契约与 OpenAI Chat Completions 的请求、响应、流式分片之间转换
  * 创建日期：2026-11-16
- * 修改日期：2026-12-17
+ * 修改日期：2026-12-31
  */
 
 import { createError } from "../../core/errors.js";
@@ -531,6 +531,7 @@ export function convertChatCompletion(completion: unknown, context: ResponseConv
 		contentParts,
 		finishReason: convertChatFinishReason(finishReason),
 		vendorFinishReason: finishReason,
+		effectiveTier: readString(completion, "service_tier"),
 		usage: convertChatUsage(readRecord(completion, "usage")),
 		traceId: context.traceId,
 		requestId: context.requestId,
@@ -556,7 +557,9 @@ export async function* convertChatStream(
 	const toolIndexes: Map<number, number> = new Map();
 	const assignedIds = new Set<string>();
 
+	let effectiveTier: string | null = null;
 	for await (const chunk of chunks) {
+		effectiveTier = readString(chunk, "service_tier") ?? effectiveTier;
 		validateChatHeader(chunk, context.provider);
 		if (!sequencer.hasStarted) {
 			model = readString(chunk, "model");
@@ -566,6 +569,7 @@ export async function* convertChatStream(
 
 		if (isRecord(chunk) && isRecord(chunk.usage)) {
 			usage = convertChatUsage(chunk.usage);
+			sequencer.execution.usage = usage;
 		}
 
 		const choices = readArray(chunk, "choices");
@@ -730,6 +734,7 @@ export async function* convertChatStream(
 		contentParts,
 		finishReason: convertChatFinishReason(finishReason),
 		vendorFinishReason: finishReason,
+		effectiveTier,
 		usage: usage ?? convertChatUsage(null),
 		traceId: context.traceId,
 		requestId: context.requestId,
