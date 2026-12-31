@@ -208,7 +208,7 @@ export function readModel(row: JsonRecord, kind: string): ModelInfo | null {
 		capabilities.embeddings = methods.includes("embedContent") || methods.includes("batchEmbedContents");
 	}
 
-	for (const key of ["tools", "reasoning"]) {
+	for (const key of ["tools", "reasoning", "vision", "file_input"]) {
 		for (const value of [row["supports_" + key], features[key]]) {
 			if (typeof value === "boolean") {
 				capabilities[key] = value && capabilities[key] !== false;
@@ -312,7 +312,7 @@ function hasInvalidDeclaration(row: JsonRecord): boolean {
 		return true;
 	}
 
-	for (const key of ["tools", "reasoning"]) {
+	for (const key of ["tools", "reasoning", "vision", "file_input"]) {
 		if ("supports_" + key in row && typeof row["supports_" + key] !== "boolean") {
 			return true;
 		}

@@ -113,6 +113,13 @@ export function validateModelRequest(request: ModelRequest, provider: string, pr
 	}
 
 	const invalid = createError("CONFIG_INVALID", "工具调用与结果不匹配", { provider });
+	const capabilities = request.modelInfo?.capabilities;
+	if (request.tools?.length && capabilities?.tools === false) {
+		throw createError("SDK_UNSUPPORTED_FEATURE", "所选模型不支持工具调用", {
+			provider,
+		});
+	}
+
 	const pending = new Set<string>();
 	for (const message of request.messages) {
 		validateMessage(message, provider);
@@ -121,6 +128,18 @@ export function validateModelRequest(request: ModelRequest, provider: string, pr
 		}
 
 		for (const part of message.content) {
+			if (part.type === "image" && capabilities?.vision === false) {
+				throw createError("SDK_UNSUPPORTED_FEATURE", "所选模型不支持图片输入", {
+					provider,
+				});
+			}
+
+			if (part.type === "file" && capabilities?.file_input === false) {
+				throw createError("SDK_UNSUPPORTED_FEATURE", "所选模型不支持文件输入", {
+					provider,
+				});
+			}
+
 			if (part.type === "tool_result") {
 				if (message.role !== "tool" || !pending.delete(part.toolCallId)) {
 					throw invalid;
