@@ -12,12 +12,15 @@ import { tmpdir } from "node:os";
 import { dirname, extname, isAbsolute, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
+import { getAvailability, QuotaWatch } from "./quota.js";
+import { isLoginError } from "./recovery.js";
 import { resolveTier } from "./catalog.js";
-import { createError, isCommonLlmError, recordTier } from "./errors.js";
+import { CommonLlmError, createError, isCommonLlmError, recordTier } from "./errors.js";
 import { isRecord, readRecord, readString } from "./json.js";
 import { buildIsolatedEnvironment, checkIdentity, readProbe, verifyProgram } from "./login.js";
 import { parseArgumentObject } from "./model-support.js";
 
+import type { ErrorCategory, ErrorInfo } from "./errors.js";
 import type { AgentConfig } from "../config/types.js";
 import type { AgentEventFactory } from "./agent-support.js";
 import type { AgentArtifact, AgentEvent, AgentRequest, AgentUsage, ToolCall } from "./types.js";
@@ -342,6 +345,45 @@ export async function* executeRestricted(request: AgentRequest, config: AgentCon
 	const signal = AbortSignal.any([cancel, AbortSignal.timeout(Math.min(2147483647, Math.ceil(seconds * 1000)))]);
 	const home = await realpath(await mkdtemp(join(tmpdir(), "common-llm-")));
 	const execution = factory.execution;
+	const quota = new QuotaWatch(request.agent, () => true);
+	const failure = (packet: Packet): ErrorInfo => {
+		const detail = isRecord(packet.error) ? packet.error : packet;
+		const raw = detail.codexErrorInfo ?? detail.code ?? detail.error;
+		const code = String(isRecord(raw) ? Object.keys(raw)[0] : raw ?? "");
+		const model = request.model ?? "";
+		const snapshot = quota.snapshot;
+		const availability = getAvailability(snapshot, model);
+		const message = String(detail.message || packet.errors || packet.result || "");
+		let category: ErrorCategory = "PROVIDER_ERROR";
+		let hasWindow = false;
+		if (["invalid_api_key", "authentication_error", "unauthorized", "authenticationFailed", "401"].includes(code) || isLoginError(message)) {
+			category = "AUTH_FAILED";
+		} else if (["insufficient_quota", "insufficient_balance", "credit_balance_exhausted", "billing_error", "organization_spend_limit_exceeded", "organization_usage_limit_exceeded", "project_spend_limit_exceeded", "api_key_spend_limit_exceeded"].includes(code)) {
+			category = "QUOTA_EXCEEDED";
+		} else if (availability.status === "blocked" || ["usageLimitExceeded", "usage_limit_reached"].includes(code)) {
+			category = "QUOTA_EXCEEDED";
+			hasWindow = availability.status === "blocked";
+		} else if (["rate_limit_exceeded", "rate_limit_error", "rateLimitExceeded", "rate_limit", "429"].includes(code)) {
+			category = "RATE_LIMITED";
+		}
+
+		const info = createError(category, "CLI 明确返回任务失败", {
+			provider: request.agent,
+			vendorCode: category !== "PROVIDER_ERROR" && /^[A-Za-z_]{1,64}$/.test(code) ? code : null,
+			retriable: false,
+		}).info;
+		if (hasWindow) {
+			info.availableAt = availability.availableAt ?? undefined;
+			for (const window of snapshot.windows) {
+				if (window.status === "blocked" && window.resetAt === availability.availableAt && (["account", "model:" + model].includes(window.scope) || model.toLowerCase().split(/[.-]/).includes(window.scope))) {
+					info.limit = window.name;
+					break;
+				}
+			}
+		}
+
+		return info;
+	};
 	try {
 		const task = buildTurn(request);
 		const output = await validateLimits(request, config);
@@ -394,6 +436,10 @@ export async function* executeRestricted(request: AgentRequest, config: AgentCon
 					denied();
 				}
 
+				if (next.value.type === "rate_limit_event" || next.value.method === "account/rateLimits/updated") {
+					quota.observe(next.value, request.model ?? "");
+				}
+
 				return next.value;
 			};
 
@@ -418,6 +464,12 @@ export async function* executeRestricted(request: AgentRequest, config: AgentCon
 					}
 
 					if (reply.id === id) {
+						if (method === "turn/start" && isRecord(reply.error)) {
+							execution.failureConfirmed = true;
+							execution.vendorFinishReason = "error";
+							throw new CommonLlmError(failure(reply));
+						}
+
 						if (reply.error || !reply.result) {
 							invalid();
 						}
@@ -432,6 +484,7 @@ export async function* executeRestricted(request: AgentRequest, config: AgentCon
 			let usage: AgentUsage | null = null;
 			let artifacts: AgentArtifact[] | undefined;
 			let success = false;
+			let terminal: Packet = {};
 			let calls: ToolCall[] | undefined;
 			if (isClaude) {
 				await send({
@@ -484,6 +537,7 @@ export async function* executeRestricted(request: AgentRequest, config: AgentCon
 						}
 
 						execution.vendorFinishReason = readString(packet, "subtype");
+						terminal = packet;
 						success = packet.subtype === "success" && packet.is_error === false;
 						text = readString(packet, "result") ?? "";
 						break;
@@ -579,6 +633,7 @@ export async function* executeRestricted(request: AgentRequest, config: AgentCon
 							invalid();
 						}
 
+						terminal = turn;
 						success = turn.status === "completed";
 						execution.vendorFinishReason = readString(turn, "status");
 						recordTier(execution, turn.serviceTier);
@@ -631,7 +686,7 @@ export async function* executeRestricted(request: AgentRequest, config: AgentCon
 
 			if (!success) {
 				execution.failureConfirmed = true;
-				yield factory.failed(createError("PROVIDER_ERROR", "CLI 明确返回任务失败", { provider: request.agent }).info);
+				yield factory.failed(failure(terminal));
 				return;
 			}
 
