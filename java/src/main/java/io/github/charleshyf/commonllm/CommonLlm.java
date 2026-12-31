@@ -35,6 +35,7 @@ import io.github.charleshyf.commonllm.core.ImageClient;
 import io.github.charleshyf.commonllm.core.ImageRequest;
 import io.github.charleshyf.commonllm.core.ImageResponse;
 import io.github.charleshyf.commonllm.core.ImageStream;
+import io.github.charleshyf.commonllm.core.CatalogOptions;
 import io.github.charleshyf.commonllm.core.ModelCatalog;
 import io.github.charleshyf.commonllm.core.ModelClient;
 import io.github.charleshyf.commonllm.core.ModelRequest;
@@ -299,6 +300,11 @@ public final class CommonLlm implements AutoCloseable {
 	 * 查询指定来源的模型，只有显式选择 current_account 才读取用户配置
 	 */
 	public ModelCatalog listModels(String sourceType, String provider, String scope) {
+		return listModels(sourceType, provider, scope, new CatalogOptions());
+	}
+
+	public ModelCatalog listModels(String sourceType, String provider, String scope, CatalogOptions queryOptions) {
+		queryOptions.validate(sourceType, provider);
 		ClientGeneration generation = acquireGeneration();
 
 		try {
@@ -310,19 +316,23 @@ public final class CommonLlm implements AutoCloseable {
 
 			if ("api".equals(sourceType)) {
 				generation.getModelClient(provider);
-				result = CatalogPages.listApiModels(generation.config.getProviders().get(provider), scope);
+				result = CatalogPages.listApiModels(generation.config.getProviders().get(provider), scope, queryOptions);
 			} else if ("cli".equals(sourceType) && (AgentConfig.AGENT_CLAUDE_CODE.equals(provider) || AgentConfig.AGENT_CODEX.equals(provider))) {
 				generation.getAgentClient(provider);
 				AgentConfig config = generation.config.getAgents().get(provider);
 				result = AgentConfig.AGENT_CLAUDE_CODE.equals(provider)
-					? ClaudeModelCatalog.listModels(config, options.getEnvironment(), scope)
-					: CodexProbe.listModels(config, options.getEnvironment(), scope);
+					? ClaudeModelCatalog.listModels(config, options.getEnvironment(), scope, queryOptions)
+					: CodexProbe.listModels(config, options.getEnvironment(), scope, queryOptions);
 			} else {
 				throw CommonLlmException.of(ErrorCategory.SDK_UNSUPPORTED_FEATURE, "当前来源不支持模型目录查询", provider);
 			}
 
 			if (generation != currentGeneration()) {
 				throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "模型查询期间配置已失效", provider);
+			}
+
+			if (queryOptions.source() != null && !queryOptions.source().equals(result.source())) {
+				throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "未取得指定目录来源", provider);
 			}
 
 			return result.bind("api".equals(sourceType) ? generation.getModelClient(provider) : generation.getAgentClient(provider));
@@ -365,14 +375,19 @@ public final class CommonLlm implements AutoCloseable {
 	}
 
 	public ModelCatalog refreshModels(String sourceType, String provider, String scope) {
+		return refreshModels(sourceType, provider, scope, new CatalogOptions());
+	}
+
+	public ModelCatalog refreshModels(String sourceType, String provider, String scope, CatalogOptions queryOptions) {
+		queryOptions.validate(sourceType, provider);
 		ClientGeneration generation = currentGeneration();
-		List<String> key = java.util.Arrays.asList(sourceType, provider, scope);
+		List<Object> key = java.util.Arrays.asList(sourceType, provider, scope, queryOptions);
 		CompletableFuture<ModelCatalog> query = new CompletableFuture<>();
 		CompletableFuture<ModelCatalog> pending = generation.refreshes.putIfAbsent(key, query);
 
 		if (pending == null) {
 			try {
-				ModelCatalog catalog = listModels(sourceType, provider, scope);
+				ModelCatalog catalog = listModels(sourceType, provider, scope, queryOptions);
 
 				if (generation != currentGeneration()) {
 					throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "模型刷新配置已失效", provider);
@@ -604,7 +619,7 @@ public final class CommonLlm implements AutoCloseable {
 	private static final class ClientGeneration {
 
 		private final CommonLlmConfig config;
-		private final Map<List<String>, CompletableFuture<ModelCatalog>> refreshes = new ConcurrentHashMap<>();
+		private final Map<List<Object>, CompletableFuture<ModelCatalog>> refreshes = new ConcurrentHashMap<>();
 		private final Map<String, ModelClient> modelClients = new LinkedHashMap<>();
 		private final Map<String, ImageClient> imageClients = new LinkedHashMap<>();
 		private final Map<String, EmbeddingClient> embeddingClients = new LinkedHashMap<>();

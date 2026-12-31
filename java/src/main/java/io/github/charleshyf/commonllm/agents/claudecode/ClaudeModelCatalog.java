@@ -7,6 +7,7 @@ import io.github.charleshyf.commonllm.core.CommonLlmException;
 import io.github.charleshyf.commonllm.core.ErrorCategory;
 import io.github.charleshyf.commonllm.core.ErrorInfo;
 import io.github.charleshyf.commonllm.core.JsonSupport;
+import io.github.charleshyf.commonllm.core.CatalogOptions;
 import io.github.charleshyf.commonllm.core.ModelCatalog;
 import io.github.charleshyf.commonllm.core.ModelInfo;
 import io.github.charleshyf.commonllm.core.process.CommandRunner;
@@ -48,6 +49,10 @@ public final class ClaudeModelCatalog implements ProcessOutputHandler {
 	}
 
 	public static ModelCatalog listModels(AgentConfig config, Map<String, String> environment, String scope) {
+		return listModels(config, environment, scope, new CatalogOptions());
+	}
+
+	public static ModelCatalog listModels(AgentConfig config, Map<String, String> environment, String scope, CatalogOptions options) {
 		Path executable = ExecutableResolver.resolve(config.getExecutablePath(), environment.get("PATH"), AGENT);
 		List<String> command = List.of(
 			executable.toString(), "-p", "--verbose", "--no-session-persistence", "--strict-mcp-config",
@@ -77,7 +82,7 @@ public final class ClaudeModelCatalog implements ProcessOutputHandler {
 
 				ManagedProcess process = ManagedProcess.start(command, directory, child, limits, probe, AGENT);
 				try {
-					return probe.queryModels(process, scope, config.getTimeoutSeconds());
+					return probe.queryModels(process, scope, options.timeout(config.getTimeoutSeconds()));
 				} catch (CommonLlmException failure) {
 					if (!probe.isLegacy || probe.replies.containsKey("list_models") || failure.getCategory() != ErrorCategory.CLI_PROTOCOL_ERROR) {
 						throw failure;

@@ -7,6 +7,7 @@ import io.github.charleshyf.commonllm.core.CommonLlmException;
 import io.github.charleshyf.commonllm.core.ErrorCategory;
 import io.github.charleshyf.commonllm.core.ErrorInfo;
 import io.github.charleshyf.commonllm.core.JsonSupport;
+import io.github.charleshyf.commonllm.core.CatalogOptions;
 import io.github.charleshyf.commonllm.core.ModelCatalog;
 import io.github.charleshyf.commonllm.core.process.ExecutableResolver;
 import io.github.charleshyf.commonllm.core.process.ManagedProcess;
@@ -43,8 +44,15 @@ public final class CodexProbe implements ProcessOutputHandler {
 	}
 
 	public static ModelCatalog listModels(AgentConfig config, Map<String, String> environment, String scope) {
-		return query(config, environment, scope, probe -> CatalogPages.read(AGENT, AGENT, scope, null, cursor -> {
-			var params = JsonSupport.newObject().put("includeHidden", false);
+		return listModels(config, environment, scope, new CatalogOptions());
+	}
+
+	public static ModelCatalog listModels(AgentConfig config, Map<String, String> environment, String scope, CatalogOptions options) {
+		return query(config, environment, scope, options, probe -> CatalogPages.read(AGENT, AGENT, scope, null, options, cursor -> {
+			var params = JsonSupport.newObject().put("includeHidden", options.includeHidden());
+			if (options.limit() != null) {
+				params.put("limit", options.limit());
+			}
 
 			if (cursor != null) {
 				params.put("cursor", cursor);
@@ -55,13 +63,13 @@ public final class CodexProbe implements ProcessOutputHandler {
 	}
 
 	public static JsonNode readLimits(AgentConfig config, Map<String, String> environment) {
-		return query(config, environment, "current_account", probe -> probe.call("account/rateLimits/read", JsonSupport.newObject()));
+		return query(config, environment, "current_account", new CatalogOptions(), probe -> probe.call("account/rateLimits/read", JsonSupport.newObject()));
 	}
 
-	private static <T> T query(AgentConfig config, Map<String, String> environment, String scope, Function<CodexProbe, T> query) {
+	private static <T> T query(AgentConfig config, Map<String, String> environment, String scope, CatalogOptions options, Function<CodexProbe, T> query) {
 		Path executable = ExecutableResolver.resolve(config.getExecutablePath(), environment.get("PATH"), AGENT);
 		ProcessLimits limits = new ProcessLimits(config.getMaxOutputBytes(), config.getMaxLineBytes(), config.getMaxStderrBytes(), Duration.ofMillis((long) (config.getKillGraceSeconds() * 1000)));
-		CodexProbe probe = new CodexProbe(config.getTimeoutSeconds());
+		CodexProbe probe = new CodexProbe(options.timeout(config.getTimeoutSeconds()));
 
 		try {
 			Path directory = Files.createTempDirectory("common-llm-");

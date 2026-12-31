@@ -32,6 +32,10 @@ public final class CatalogPages {
 	}
 
 	public static ModelCatalog listApiModels(ProviderConfig config, String scope) {
+		return listApiModels(config, scope, new CatalogOptions());
+	}
+
+	public static ModelCatalog listApiModels(ProviderConfig config, String scope, CatalogOptions options) {
 		String kind = config.getType();
 		String base = config.getBaseUrl();
 
@@ -50,11 +54,11 @@ public final class CatalogPages {
 		}
 
 		String endpoint = base + "/models";
-		long deadline = System.nanoTime() + (long) (config.getTimeoutSeconds() * 1e9);
-		return read(config.getInstanceName(), kind, scope, config.getDefaultModel(), cursor -> requestPage(config, endpoint, cursor, deadline));
+		long deadline = System.nanoTime() + (long) (options.timeout(config.getTimeoutSeconds()) * 1e9);
+		return read(config.getInstanceName(), kind, scope, config.getDefaultModel(), options, cursor -> requestPage(config, endpoint, cursor, deadline, options));
 	}
 
-	private static JsonNode requestPage(ProviderConfig config, String endpoint, String cursor, long deadline) {
+	private static JsonNode requestPage(ProviderConfig config, String endpoint, String cursor, long deadline, CatalogOptions options) {
 		Request.Builder request = new Request.Builder();
 		String param = "after";
 
@@ -72,6 +76,10 @@ public final class CatalogPages {
 
 		if (cursor != null) {
 			endpoint += "?" + param + "=" + URLEncoder.encode(cursor, StandardCharsets.UTF_8);
+		}
+
+		if (options.limit() != null) {
+			endpoint += (cursor == null ? "?" : "&") + ("gemini".equals(config.getType()) ? "pageSize=" : "limit=") + options.limit();
 		}
 
 		String provider = config.getInstanceName();
@@ -110,15 +118,18 @@ public final class CatalogPages {
 		}
 	}
 
-	public static ModelCatalog read(String provider, String kind, String scope, String current, Function<String, JsonNode> read) {
+	public static ModelCatalog read(String provider, String kind, String scope, String current, CatalogOptions options, Function<String, JsonNode> read) {
 		boolean isCodex = "codex".equals(kind);
 		boolean isGemini = "gemini".equals(kind);
-		String cursor = null;
+		String cursor = options.cursor();
 		Set<String> seen = new HashSet<>();
+		if (cursor != null) {
+			seen.add(cursor);
+		}
 		List<String> warnings = new ArrayList<>();
 		Map<String, ModelInfo> models = new LinkedHashMap<>();
 
-		while (true) {
+		for (int count = 1; ; count++) {
 			JsonNode page;
 			JsonNode rows;
 
@@ -130,7 +141,7 @@ public final class CatalogPages {
 					throw CommonLlmException.of(isCodex ? ErrorCategory.CLI_PROTOCOL_ERROR : ErrorCategory.PROVIDER_ERROR, "无效的模型目录响应", provider);
 				}
 			} catch (CommonLlmException failure) {
-				if (cursor == null || failure.getCategory() == ErrorCategory.CANCELLED) {
+				if (count == 1 || failure.getCategory() == ErrorCategory.CANCELLED) {
 					throw failure;
 				}
 
@@ -139,7 +150,7 @@ public final class CatalogPages {
 			}
 
 			for (JsonNode row : rows) {
-				if (row.path("hidden").asBoolean(false) || "retired".equals(text(row, "lifecycle"))) {
+				if ((row.path("hidden").asBoolean(false) && !options.includeHidden()) || "retired".equals(text(row, "lifecycle"))) {
 					continue;
 				}
 
@@ -178,7 +189,8 @@ public final class CatalogPages {
 				warnings.add("missing_cursor");
 			} else if (seen.contains(next)) {
 				warnings.add("repeated_cursor");
-			} else if (seen.size() >= 63) {
+			} else if (count >= options.maxPages()) {
+				cursor = next;
 				warnings.add("page_limit");
 			} else {
 				seen.add(next);
