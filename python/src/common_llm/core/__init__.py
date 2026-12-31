@@ -12,6 +12,7 @@ from common_llm.core.model_client import ModelClient
 from common_llm.core.settings import AgentSettings, ProviderSettings
 from common_llm.core.types import (
     AgentApprovalRequestedEvent,
+    AgentArtifact,
     AgentCancelledEvent,
     AgentCapability,
     AgentCompletedEvent,
@@ -81,6 +82,7 @@ from common_llm.core.types import (
 __all__ = [
     "AgentApprovalRequestedEvent",
     "AgentCancelledEvent",
+    "AgentArtifact",
     "AgentCapability",
     "AgentClient",
     "AgentCompletedEvent",

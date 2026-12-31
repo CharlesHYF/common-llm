@@ -7,6 +7,7 @@ common-llm 包入口，导出 CommonLlm 门面与契约类型
 from common_llm.config import CommonLlmConfig, ConfigProvider, FileConfigProvider
 from common_llm.core import (
     AgentApprovalRequestedEvent,
+    AgentArtifact,
     AgentCancelledEvent,
     AgentCapability,
     AgentClient,
@@ -95,6 +96,7 @@ __all__ = [
     "discover_cli",
     "AgentApprovalRequestedEvent",
     "AgentCancelledEvent",
+    "AgentArtifact",
     "AgentCapability",
     "AgentClient",
     "AgentCompletedEvent",

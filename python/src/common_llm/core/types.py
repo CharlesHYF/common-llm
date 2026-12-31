@@ -421,6 +421,18 @@ class ModelErrorEvent(ModelEvent):
     error: ErrorInfo
 
 
+class AgentArtifact(ContractModel):
+    """
+    指向宿主核准目录中的本轮图片
+    """
+
+    thread_id: str
+    turn_id: str
+    item_id: str
+    media_type: str
+    path: str
+
+
 class AgentRequest(ContractModel):
     """
     统一的 Coding Agent 调用请求
@@ -428,6 +440,9 @@ class AgentRequest(ContractModel):
 
     agent: AgentName
     prompt: str
+    execution_mode: str = Field(default="standard", exclude_if=lambda value: value == "standard")
+    scope: str = Field(default="isolated", exclude_if=lambda value: value == "isolated")
+    output_directory: str | None = Field(default=None, exclude_if=lambda value: value is None)
     reasoning: Reasoning | None = Field(default=None, exclude_if=lambda value: value is None)
     model_info: ModelInfo | None = Field(default=None, exclude=True)
     working_directory: str | None = None
@@ -510,6 +525,8 @@ class AgentResult(ContractModel):
     session_id: str | None = None
     execution: ExecutionInfo = Field(default_factory=ExecutionInfo, exclude=True)
     status: AgentStatus
+    artifacts: list[AgentArtifact] | None = Field(default=None, exclude_if=lambda value: value is None)
+    tool_calls: list[ToolCall] | None = Field(default=None, exclude_if=lambda value: value is None)
     final_text: str
     first_text_ms: int | None = Field(default=None, exclude_if=lambda value: value is None)
     reasoning_ms: int | None = Field(default=None, exclude_if=lambda value: value is None)

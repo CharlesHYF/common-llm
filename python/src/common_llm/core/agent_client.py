@@ -21,6 +21,7 @@ from common_llm.core.agent_support import (
 from common_llm.core.errors import CommonLlmError, ErrorCategory, ErrorInfo, build_error, build_error_info
 from common_llm.core.ids import IdFactory, generate_uuid, resolve_trace_id
 from common_llm.core.login import LoginStatus, login_status
+from common_llm.core.restricted import execute_restricted
 from common_llm.core.settings import AgentSettings
 from common_llm.core.types import (
     AGENT_TERMINAL_EVENT_TYPES,
@@ -421,7 +422,8 @@ class BaseAgentClient(AgentClient):
                         tier = "fast" if reasoning.fast else "standard"
 
                     run.factory.execution.requested_service_tier = tier
-                run.working_directory = resolve_working_directory(run.request.working_directory, self.settings.working_directory, self.agent_name)
+                if run.request.execution_mode == "standard":
+                    run.working_directory = resolve_working_directory(run.request.working_directory, self.settings.working_directory, self.agent_name)
                 self._limiter.acquire(run.run_id)
                 is_acquired = True
             except CommonLlmError as error:
@@ -453,7 +455,12 @@ class BaseAgentClient(AgentClient):
     async def _execute_with_timeout(self, run: AgentRunState) -> None:
         try:
             async with asyncio.timeout(run.timeout_seconds):
-                await self.execute_run(run)
+                if run.request.execution_mode != "standard":
+                    await execute_restricted(run, self.settings)
+                elif run.request.scope != "isolated" or run.request.output_directory is not None:
+                    raise build_error(ErrorCategory.CONFIG_INVALID, "普通模式不能指定临时任务选项", provider=self.agent_name)
+                else:
+                    await self.execute_run(run)
         except TimeoutError as error:
             run.fail(build_error_info(ErrorCategory.TIMEOUT, f"{self.agent_name} run 超过 {run.timeout_seconds} 秒未结束", provider=self.agent_name, cause=error))
         except CommonLlmError as error:

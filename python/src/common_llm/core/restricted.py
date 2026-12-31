@@ -1,0 +1,398 @@
+# -*- coding: utf-8 -*-
+"""
+在独立进程运行受限单轮 CLI 请求并校验线程、用量与图片来源
+创建日期：2026-12-31
+修改日期：2026-12-31
+"""
+import asyncio
+import json
+import os
+import re
+import stat
+import tempfile
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from common_llm.core.errors import CommonLlmError, ErrorCategory, build_error, build_error_info
+from common_llm.core.login import build_environment, check_identity, read_probe, verify_program
+from common_llm.core.settings import AgentSettings
+from common_llm.core.types import AgentArtifact, AgentRequest, AgentUsage
+
+if TYPE_CHECKING:
+    from common_llm.core.agent_client import AgentRunState
+
+_DISABLED = (
+    "shell_tool", "unified_exec", "goals", "multi_agent", "multi_agent_v2", "view_image", "apps", "plugins",
+    "tool_suggest", "apply_patch_freeform", "js_repl", "web_search_request", "request_rule", "memories",
+)
+_MAX_IMAGE = 10 * 1024 * 1024
+
+
+def validate_limits(request: AgentRequest, settings: AgentSettings) -> Path | None:
+    invalid = build_error(ErrorCategory.CONFIG_INVALID, "受限模式与请求或配置冲突", provider=settings.name)
+    if request.execution_mode not in ("ephemeral", "ephemeral_image") or request.scope not in ("isolated", "current_account"):
+        raise invalid
+
+    if (request.session_id is not None or request.permission_mode is not None or request.sandbox_mode not in (None, "read-only")
+            or request.working_directory or request.allowed_tools or request.env_allowlist or request.native_options
+            or settings.native_options or settings.allowed_tools or settings.env_allowlist or not request.prompt.strip()):
+        raise invalid
+
+    if request.reasoning and (request.reasoning.ultracode or request.reasoning.budget_tokens or request.reasoning.summary_mode or request.reasoning.include_content):
+        raise build_error(ErrorCategory.SDK_UNSUPPORTED_FEATURE, "受限模式仅支持速度和思考档位", provider=settings.name)
+
+    if request.execution_mode == "ephemeral_image":
+        folder = Path(request.output_directory or "")
+        if request.agent != "codex" or not folder.is_absolute() or folder.is_symlink() or not folder.is_dir():
+            raise invalid
+
+        return folder.resolve(strict=True)
+
+    if request.output_directory is not None:
+        raise invalid
+
+    return None
+
+
+def _save_image(home: Path, output: Path, thread: str, turn: str, block: dict[str, Any]) -> AgentArtifact:
+    denied = build_error(ErrorCategory.SANDBOX_DENIED, "图片不属于当前任务或文件不符合限制", provider="codex")
+    path = Path(str(block.get("savedPath", "")))
+    folder = home / "generated_images" / thread
+    if not re.fullmatch(r"[\w-]+", thread) or path.parent != folder or path.suffix != ".png" or folder.resolve() != folder:
+        raise denied
+
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not 8 < info.st_size <= _MAX_IMAGE:
+        raise denied
+
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as source:
+        if not os.path.samestat(info, os.fstat(source.fileno())):
+            raise denied
+
+        content = source.read(_MAX_IMAGE + 1)
+
+    if len(content) != info.st_size or not content.startswith(b"\x89PNG\r\n\x1a\n") or output.resolve() != output:
+        raise denied
+
+    descriptor, filename = tempfile.mkstemp(dir=output, suffix=".png")
+    try:
+        with os.fdopen(descriptor, "wb") as target:
+            target.write(content)
+    except OSError:
+        Path(filename).unlink(missing_ok=True)
+        raise
+
+    return AgentArtifact(thread_id=thread, turn_id=turn, item_id=block["id"], path=filename, media_type="image/png")
+
+
+def _count(row: dict[str, Any], key: str) -> int | None:
+    value = row.get(key)
+    return value if type(value) is int and value >= 0 else None
+
+
+class _Conversation:
+    """
+    每个任务只处理本轮协议信息，拒绝交互式授权和跨线程事件
+    """
+
+    def __init__(self, run: "AgentRunState", settings: AgentSettings, process: asyncio.subprocess.Process) -> None:
+        self.run = run
+        self.settings = settings
+        self.process = process
+        self.factory = run.factory
+        self.execution = run.factory.execution
+        self.remaining = settings.max_output_bytes
+        self.invalid = build_error(ErrorCategory.CLI_PROTOCOL_ERROR, "受限 CLI 响应不完整", provider=settings.name)
+        self.denied = build_error(ErrorCategory.SANDBOX_DENIED, "CLI 未满足受限执行要求", provider=settings.name)
+
+    async def send(self, packet: dict[str, Any], *, is_task: bool = False) -> None:
+        if self.run.is_interrupt_requested:
+            raise self.invalid
+
+        assert self.process.stdin is not None
+        if is_task:
+            self.execution.dispatch = "unknown"
+
+        self.process.stdin.write(json.dumps(packet, ensure_ascii=False).encode() + b"\n")
+        await self.process.stdin.drain()
+        if is_task:
+            self.execution.dispatch = "sent"
+
+    async def read(self) -> dict[str, Any]:
+        assert self.process.stdout is not None
+        raw = await self.process.stdout.readline()
+        self.remaining -= len(raw)
+        if not raw or self.remaining < 0 or len(raw) > self.settings.max_line_bytes:
+            raise self.invalid
+
+        packet = json.loads(raw)
+        if not isinstance(packet, dict):
+            raise self.invalid
+
+        return packet
+
+    def finish(self, reason: str, success: bool, text: str, artifacts: list[AgentArtifact] | None = None) -> None:
+        self.execution.vendor_finish_reason = reason
+        if not success:
+            info = build_error_info(ErrorCategory.PROVIDER_ERROR, "CLI 明确返回任务失败", provider=self.settings.name)
+            self.run.emit(self.factory.failed(info, is_terminal=True))
+            return
+
+        result = self.factory.build_result("completed", text, self.run.last_usage, None)
+        result.artifacts = artifacts
+        self.run.emit(self.factory.completed(result))
+
+    async def claude(self) -> None:
+        await self.send({
+            "type": "control_request",
+            "request_id": "init",
+            "request": {"subtype": "initialize"},
+        })
+        while True:
+            reply = await self.read()
+            if reply.get("type") == "system":
+                continue
+
+            response = reply.get("response") or {}
+            if reply.get("type") != "control_response" or response.get("request_id") != "init" or response.get("subtype") != "success":
+                raise self.denied
+
+            break
+
+        await self.send({
+            "type": "user",
+            "message": {
+                "role": "user",
+                "content": self.run.request.prompt,
+            },
+            "parent_tool_use_id": None,
+            "session_id": "",
+        }, is_task=True)
+        while True:
+            packet = await self.read()
+            if packet.get("type") == "control_request" or packet.get("tools"):
+                raise self.denied
+
+            if packet.get("type") != "result":
+                continue
+
+            usage = packet.get("usage")
+            if isinstance(usage, dict):
+                inputs = _count(usage, "input_tokens")
+                cached = _count(usage, "cache_read_input_tokens")
+                written = _count(usage, "cache_creation_input_tokens")
+                outputs = _count(usage, "output_tokens")
+                if inputs is not None:
+                    inputs += (cached or 0) + (written or 0)
+
+                self.execution.record_tier(usage.get("speed"))
+                self.run.emit(self.factory.usage(AgentUsage(
+                    input_tokens=inputs,
+                    output_tokens=outputs,
+                    cached_input_tokens=cached,
+                    cache_write_tokens=written,
+                    total_tokens=inputs + outputs if inputs is not None and outputs is not None else None,
+                )))
+
+            reason = str(packet.get("subtype") or "")
+            self.finish(reason, reason == "success" and packet.get("is_error") is False, str(packet.get("result") or ""))
+            return
+
+    async def call(self, index: int, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        await self.send({"id": index, "method": method, "params": params}, is_task=method == "turn/start")
+        while True:
+            packet = await self.read()
+            if packet.get("method") and "id" in packet:
+                raise self.denied
+
+            if packet.get("id") == index:
+                if packet.get("error") or not isinstance(packet.get("result"), dict):
+                    raise self.invalid
+
+                return dict(packet["result"])
+
+    async def codex(self, home: Path, output: Path | None) -> None:
+        request = self.run.request
+        await self.call(1, "initialize", {"clientInfo": {"name": "common-llm", "version": "1"}})
+        await self.send({"method": "initialized"})
+        if request.scope == "current_account":
+            account = await self.call(2, "account/read", {"refreshToken": False})
+            if account.get("requiresOpenaiAuth") and not account.get("account"):
+                raise build_error(ErrorCategory.AUTH_FAILED, "CLI 未登录", provider="codex")
+
+        options: dict[str, Any] = {
+            "features.image_generation": output is not None,
+            "tools.experimental_request_user_input.enabled": False,
+            "tools.update_plan.enabled": False,
+            "web_search": "disabled",
+            "mcp_servers": {},
+        }
+        for feature in _DISABLED:
+            options["features." + feature] = False
+
+        start = await self.call(3, "thread/start", {
+            "model": request.model,
+            "ephemeral": True,
+            "sandbox": "read-only",
+            "approvalPolicy": "never",
+            "config": options,
+        })
+        thread = start.get("thread") or {}
+        thread_id = thread.get("id")
+        sandbox = start.get("sandbox") or {}
+        if (not isinstance(thread_id, str) or not thread_id or thread.get("ephemeral") is not True or sandbox.get("type") != "readOnly"
+                or sandbox.get("networkAccess") is not False or start.get("approvalPolicy") not in ("never", "on-request")
+                or start.get("tools") or thread.get("turns") or start.get("dynamicTools")):
+            raise self.denied
+
+        params: dict[str, Any] = {
+            "threadId": thread_id,
+            "input": [{"type": "text", "text": request.prompt, "text_elements": []}],
+        }
+        if self.execution.requested_service_tier:
+            params["serviceTierForTurn"] = self.execution.requested_service_tier
+
+        if request.reasoning and request.reasoning.effort:
+            params["effort"] = request.reasoning.effort
+
+        turn = await self.call(4, "turn/start", params)
+        turn_id = (turn.get("turn") or {}).get("id")
+        if not isinstance(turn_id, str) or not turn_id:
+            raise self.invalid
+
+        text = ""
+        image_id = None
+        image = None
+        while True:
+            packet = await self.read()
+            method = packet.get("method")
+            event = packet.get("params") or {}
+            if "id" in packet or (method == "remoteControl/status/changed" and event.get("status") != "disabled"):
+                raise self.denied
+
+            if method not in ("turn/completed", "thread/tokenUsage/updated", "item/started", "item/completed"):
+                continue
+
+            if event.get("threadId") != thread_id:
+                raise self.denied
+
+            if method == "turn/completed":
+                final = event.get("turn") or {}
+                if final.get("id") != turn_id or not final.get("status"):
+                    raise self.invalid
+
+                self.execution.record_tier(final.get("serviceTier"))
+                artifacts = None
+                if final["status"] == "completed" and output:
+                    if not image:
+                        raise self.invalid
+
+                    artifacts = [_save_image(home, output, thread_id, turn_id, image)]
+
+                self.finish(final["status"], final["status"] == "completed", text, artifacts)
+                return
+
+            if event.get("turnId") != turn_id:
+                raise self.denied
+
+            if method == "thread/tokenUsage/updated":
+                totals = (event.get("tokenUsage") or {}).get("total") or {}
+                self.run.emit(self.factory.usage(AgentUsage(
+                    input_tokens=_count(totals, "inputTokens"),
+                    output_tokens=_count(totals, "outputTokens"),
+                    cached_input_tokens=_count(totals, "cachedInputTokens"),
+                    reasoning_tokens=_count(totals, "reasoningOutputTokens"),
+                    total_tokens=_count(totals, "totalTokens"),
+                )))
+                continue
+
+            block = event.get("item") or {}
+            kind = block.get("type")
+            if kind == "agentMessage" and method == "item/completed":
+                text = str(block.get("text") or "")
+            elif kind == "imageGeneration" and output:
+                if not isinstance(block.get("id"), str) or not block["id"] or image:
+                    raise self.invalid
+
+                if method == "item/started" and not image_id:
+                    image_id = block["id"]
+                elif method == "item/completed" and block["id"] == image_id and block.get("status") == "completed":
+                    image = block
+                else:
+                    raise self.invalid
+            elif kind not in ("agentMessage", "userMessage", "reasoning"):
+                raise self.denied
+
+
+async def execute_restricted(run: "AgentRunState", settings: AgentSettings) -> None:
+    request = run.request
+    output = await asyncio.to_thread(validate_limits, request, settings)
+    with tempfile.TemporaryDirectory() as directory:
+        home = await asyncio.to_thread(Path(directory).resolve)
+        environment = build_environment(home)
+        program = await verify_program(settings, environment)
+        if request.scope == "current_account":
+            status = await check_identity(settings, program, home, environment)
+            if status.status != "authenticated":
+                raise build_error(ErrorCategory.AUTH_FAILED, "指定 CLI 没有可用的本机登录", provider=settings.name)
+        elif settings.auth_mode == "api_key" and settings.api_key:
+            environment["ANTHROPIC_API_KEY" if request.agent == "claude_code" else "CODEX_API_KEY"] = settings.api_key
+        else:
+            environment["CLAUDE_CONFIG_DIR"] = str(home)
+
+        if request.agent == "claude_code":
+            code, help_text = await read_probe(program, environment, "--help")
+            required = {"--tools", "--no-session-persistence", "--strict-mcp-config", "--permission-mode"}
+            if code or not required.issubset(help_text.split()):
+                raise build_error(ErrorCategory.SDK_UNSUPPORTED_FEATURE, "CLI 未声明受限执行参数", provider=settings.name)
+
+            args = [
+                "--print", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json",
+                "--no-session-persistence", "--tools", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
+                "--setting-sources", "", "--disable-slash-commands", "--permission-mode", "dontAsk",
+            ]
+            if request.model:
+                args.extend(["--model", request.model])
+
+            if request.reasoning and request.reasoning.fast is not None:
+                args.extend(["--settings", json.dumps({"fastMode": request.reasoning.fast})])
+
+            if request.reasoning and request.reasoning.effort:
+                args.extend(["--effort", request.reasoning.effort])
+        else:
+            args = ["app-server"]
+            features = "[analytics]\nenabled = false\n[features]\napps = false\nplugins = false\ntool_suggest = false\nimage_generation = "
+            await asyncio.to_thread((home / "config.toml").write_text, features + str(output is not None).lower() + "\n")
+
+        if run.is_interrupt_requested:
+            run.emit(run.factory.cancelled())
+            return
+
+        process = await asyncio.create_subprocess_exec(
+            program, *args, env=environment, cwd=home, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL, limit=settings.max_line_bytes,
+        )
+
+        async def interrupt() -> None:
+            if process.returncode is None:
+                process.kill()
+
+        run.interrupt_callback = interrupt
+        try:
+            run.emit(run.factory.started(request.model, str(home)))
+            conversation = _Conversation(run, settings, process)
+            if request.agent == "codex":
+                await conversation.codex(home, output)
+            else:
+                await conversation.claude()
+        except (OSError, ValueError, AttributeError, TypeError, CommonLlmError) as error:
+            if run.is_interrupt_requested:
+                run.emit(run.factory.cancelled())
+            elif isinstance(error, CommonLlmError):
+                raise
+            else:
+                raise build_error(ErrorCategory.CLI_PROTOCOL_ERROR, "无法读取受限任务结果", provider=settings.name) from None
+        finally:
+            run.interrupt_callback = None
+            await interrupt()
+            await process.wait()
