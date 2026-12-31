@@ -125,7 +125,7 @@ func hasInvalidDeclaration(row map[string]any) bool {
 	if _, exists := row["capabilities"]; exists && !ok {
 		return true
 	}
-	for _, key := range []string{"tools", "reasoning"} {
+	for _, key := range []string{"tools", "reasoning", "vision", "file_input"} {
 		if value, exists := row["supports_"+key]; exists {
 			if _, ok := value.(bool); !ok {
 				return true
@@ -266,7 +266,7 @@ func readModel(row map[string]any, kind string) core.ModelInfo {
 		model.SupportsFastMode = &fast
 	}
 
-	for _, key := range []string{"tools", "reasoning"} {
+	for _, key := range []string{"tools", "reasoning", "vision", "file_input"} {
 		for _, raw := range []any{row["supports_"+key], features[key]} {
 			if value, ok := raw.(bool); ok {
 				current, exists := model.Capabilities[key]

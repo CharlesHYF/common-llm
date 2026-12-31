@@ -21,12 +21,29 @@ func ValidateModelRequest(request *ModelRequest, provider string) error {
 		return NewError(CategoryConfigInvalid, "messages 至少需要 1 条", provider)
 	}
 
+	var capabilities map[string]bool
+	if request.ModelInfo != nil {
+		capabilities = request.ModelInfo.Capabilities
+	}
+
+	if canUseTools, known := capabilities["tools"]; known && !canUseTools && len(request.Tools) > 0 {
+		return NewError(CategorySDKUnsupportedFeature, "所选模型不支持工具调用", provider)
+	}
+
 	pending := map[string]bool{}
 	for messageIndex, message := range request.Messages {
 		if len(pending) > 0 && message.Role != RoleTool {
 			return NewError(CategoryConfigInvalid, "工具调用缺少结果", provider)
 		}
 		for _, part := range message.Content {
+			if canReadImages, known := capabilities["vision"]; known && !canReadImages && part.Type == PartImage {
+				return NewError(CategorySDKUnsupportedFeature, "所选模型不支持图片输入", provider)
+			}
+
+			if canReadFiles, known := capabilities["file_input"]; known && !canReadFiles && part.Type == PartFile {
+				return NewError(CategorySDKUnsupportedFeature, "所选模型不支持文件输入", provider)
+			}
+
 			if part.Type == PartToolResult {
 				if message.Role != RoleTool || !pending[part.ToolCallID] {
 					return NewError(CategoryConfigInvalid, "工具调用与结果不匹配", provider)
