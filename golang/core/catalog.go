@@ -8,6 +8,15 @@ import "slices"
 
 // ModelInfo 具体版本及其别名，未声明档位为 nil，明确不支持为空列表。
 type ModelInfo struct {
+	Provider           string            `json:"provider"`
+	SourceType         string            `json:"sourceType"`
+	Source             string            `json:"source"`
+	RequestedModel     string            `json:"requestedModel"`
+	ResolvedID         string            `json:"resolvedId"`
+	IsPinned           *bool             `json:"isPinned"`
+	Lifecycle          *string           `json:"lifecycle"`
+	Version            *string           `json:"version"`
+	Capabilities       map[string]bool   `json:"capabilities"`
 	DefaultEffort      *string           `json:"defaultEffort"`
 	SelectableEfforts  []string          `json:"selectableEfforts"`
 	EffortDescriptions map[string]string `json:"effortDescriptions"`
@@ -57,6 +66,11 @@ func (catalog *ModelCatalog) GetModelCapabilities(name string, allowed []string)
 		return nil
 	}
 	result := *model
+	result.RequestedModel = name
+	if name != result.ID {
+		pinned := false
+		result.IsPinned = &pinned
+	}
 	if allowed != nil && model.SelectableEfforts != nil {
 		result.SelectableEfforts = []string{}
 		for _, level := range model.SelectableEfforts {
@@ -87,6 +101,15 @@ func (catalog *ModelCatalog) ResolveEfforts(protocols ...string) {
 	}
 	for index := range catalog.Models {
 		model := &catalog.Models[index]
+		model.Provider, model.SourceType, model.Source = catalog.Provider, catalog.SourceType, catalog.Source
+		model.RequestedModel, model.ResolvedID = model.ID, model.ID
+		if catalog.Source == "list_models" && len(model.Aliases) > 0 {
+			pinned := true
+			model.IsPinned = &pinned
+		}
+		if model.Capabilities == nil {
+			model.Capabilities = map[string]bool{}
+		}
 		if model.Methods == nil {
 			model.Methods = []string{}
 		}

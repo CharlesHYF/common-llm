@@ -41,6 +41,9 @@ func readModel(row map[string]any, kind string) core.ModelInfo {
 	}
 
 	model := core.ModelInfo{
+		Lifecycle:          core.NonEmptyStringPtr(text(row, "lifecycle")),
+		Version:            core.NonEmptyStringPtr(text(row, "version")),
+		Capabilities:       map[string]bool{},
 		ID:                 id,
 		DisplayName:        core.FirstNonEmpty(text(row, "displayName"), text(row, "display_name"), id),
 		Description:        core.NonEmptyStringPtr(text(row, "description")),
@@ -84,6 +87,33 @@ func readModel(row map[string]any, kind string) core.ModelInfo {
 		}
 	}
 
+	features, _ := row["capabilities"].(map[string]any)
+	for name, feature := range features {
+		detail, _ := feature.(map[string]any)
+		if supported, ok := detail["supported"].(bool); ok {
+			model.Capabilities[name] = supported
+		}
+	}
+	if effort, ok := features["effort"].(map[string]any); ok && kind == "anthropic" {
+		if effort["supported"] == false {
+			model.DeclaredEfforts = []string{}
+		} else {
+			for _, level := range []string{"low", "medium", "high", "xhigh", "max"} {
+				choice, _ := effort[level].(map[string]any)
+				if supported, ok := choice["supported"].(bool); ok {
+					if model.DeclaredEfforts == nil {
+						model.DeclaredEfforts = []string{}
+					}
+					if supported && !slices.Contains(model.DeclaredEfforts, level) {
+						model.DeclaredEfforts = append(model.DeclaredEfforts, level)
+					}
+				}
+			}
+		}
+	}
+	if len(model.Methods) > 0 {
+		model.Capabilities["embeddings"] = slices.Contains(model.Methods, "embedContent") || slices.Contains(model.Methods, "batchEmbedContents")
+	}
 	if tiers, ok := row["serviceTiers"].([]any); ok {
 		for _, value := range tiers {
 			tier, _ := value.(map[string]any)
@@ -145,7 +175,7 @@ func ReadPages(provider, kind, scope, current string, read func(string) (map[str
 
 		for _, value := range rows {
 			row, _ := value.(map[string]any)
-			if row["hidden"] == true {
+			if row["hidden"] == true || row["lifecycle"] == "retired" {
 				continue
 			}
 			model := readModel(row, kind)
