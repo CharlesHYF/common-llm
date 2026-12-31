@@ -42,6 +42,7 @@ _CODES = {
     "usage_limit_reached": "wait_for_reset",
     "five_hour": "wait_for_reset",
     "seven_day": "wait_for_reset",
+    "seven_day_overage_included": "wait_for_reset",
     "seven_day_opus": "wait_for_reset",
     "seven_day_sonnet": "wait_for_reset",
 }

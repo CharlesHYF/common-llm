@@ -101,7 +101,7 @@ def _claude(snapshot: QuotaSnapshot, payload: dict[str, Any]) -> None:
         by_name[window.name] = window
 
     for name, row in rows.items():
-        if not isinstance(row, dict) or name not in ("five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet", "overage"):
+        if not isinstance(row, dict) or name not in ("five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet", "seven_day_overage_included", "overage"):
             continue
 
         if name == "overage":
@@ -111,7 +111,7 @@ def _claude(snapshot: QuotaSnapshot, payload: dict[str, Any]) -> None:
         usage = row.get("utilization")
         by_name[name] = QuotaWindow(
             name=name, minutes=300 if name == "five_hour" else 10080,
-            scope=name.removeprefix("seven_day_") if name.startswith("seven_day_") else "account",
+            scope=name.removeprefix("seven_day_") if name in ("seven_day_opus", "seven_day_sonnet") else "account",
             status=statuses.get(str(row.get("status")), "unknown"),
             used_percent=usage * 100 if isinstance(usage, (int, float)) and not isinstance(usage, bool) else None,
             reset_at=_reset(row.get("resetsAt")),
