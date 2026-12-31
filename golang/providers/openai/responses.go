@@ -325,6 +325,7 @@ func (c *Client) generateResponses(ctx context.Context, request *core.ModelReque
 func (c *Client) streamResponses(ctx context.Context, request *core.ModelRequest, prepared *preparedRequest, builder *core.ModelEventBuilder, yield func(core.ModelEvent) bool) {
 	params := buildResponsesParams(request, prepared.model)
 	stream := c.native.Responses.NewStreaming(ctx, params, prepared.callOptions...)
+	builder.RequestID = prepared.requestID()
 	defer stream.Close()
 
 	toolIndexes := map[string]int{}

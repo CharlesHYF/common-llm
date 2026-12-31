@@ -77,6 +77,7 @@ func (e ModelEvent) MarshalJSON() ([]byte, error) {
 // ModelEventBuilder 为同一个流组装事件，统一填写 traceId、provider 与递增序号。
 type ModelEventBuilder struct {
 	Execution    ExecutionInfo
+	RequestID    *string
 	origin       *ModelOrigin
 	protocol     string
 	provider     string
@@ -189,7 +190,11 @@ func (b *ModelEventBuilder) ErrorEvent(err *Error) ModelEvent {
 		info.Execution = &ExecutionInfo{Dispatch: "unknown"}
 	}
 
-	if event.Sequence > 0 || b.Execution.Usage != nil {
+	if info.RequestID == nil && b.RequestID != nil {
+		info.RequestID = NonEmptyStringPtr(SanitizeText(*b.RequestID))
+	}
+
+	if info.RequestID != nil || event.Sequence > 0 || b.Execution.Usage != nil {
 		info.Execution.Dispatch = "sent"
 	}
 

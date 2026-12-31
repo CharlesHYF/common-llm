@@ -208,6 +208,7 @@ type streamBlock struct {
 // stream 逐个映射 Messages 流式事件
 func (c *Client) stream(ctx context.Context, request *core.ModelRequest, prepared *preparedRequest, builder *core.ModelEventBuilder, yield func(core.ModelEvent) bool) {
 	stream := c.native.Messages.NewStreaming(ctx, prepared.params, prepared.callOptions...)
+	builder.RequestID = prepared.requestID()
 	defer stream.Close()
 
 	var model *string

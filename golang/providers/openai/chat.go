@@ -415,6 +415,7 @@ type chatToolAccumulator struct {
 func (c *Client) streamChat(ctx context.Context, request *core.ModelRequest, prepared *preparedRequest, builder *core.ModelEventBuilder, yield func(core.ModelEvent) bool) {
 	params := buildChatParams(request, prepared.model, true)
 	stream := c.native.Chat.Completions.NewStreaming(ctx, params, prepared.callOptions...)
+	builder.RequestID = prepared.requestID()
 	defer stream.Close()
 
 	hasStarted := false
