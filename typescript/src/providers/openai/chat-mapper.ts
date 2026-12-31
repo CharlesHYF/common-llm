@@ -591,11 +591,15 @@ export async function* convertChatStream(
 				continue;
 			}
 
+			const delta = readRecord(choice, "delta");
 			if (finishReason) {
-				throw createError("PROVIDER_ERROR", "模型候选结束后仍有响应", context);
+				if (readString(choice, "finish_reason")?.trim() || Object.values(delta).some((value) => value != null && value !== "")) {
+					throw createError("PROVIDER_ERROR", "模型候选结束后仍有响应", context);
+				}
+
+				continue;
 			}
 
-			const delta = readRecord(choice, "delta");
 			const reasoningContent = readString(delta, "reasoning_content");
 			const content = readString(delta, "content");
 
