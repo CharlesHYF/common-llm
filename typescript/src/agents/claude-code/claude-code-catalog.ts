@@ -9,7 +9,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { readModel } from "../../core/discovery.js";
+import { readContextWindow, readModel } from "../../core/discovery.js";
 import { createError } from "../../core/errors.js";
 import { isRecord, readString } from "../../core/json.js";
 import { resolveExecutable } from "../../core/process.js";
@@ -160,6 +160,7 @@ function parseCatalog(replies: Map<string, JsonRecord>, scope: ModelCatalog["sco
 				aliases,
 				isDefault: false,
 				declaredEfforts: readEfforts(row),
+				contextWindowTokens: readContextWindow(row),
 				supportsFastMode: flag(row.supportsFastMode),
 				supportsAutoMode: flag(row.supportsAutoMode),
 			});

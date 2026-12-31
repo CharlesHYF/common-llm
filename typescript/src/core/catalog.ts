@@ -126,6 +126,7 @@ export interface ModelInfo {
 	effortDescriptions?: Record<string, string>;
 	methods?: string[];
 	serviceTiers?: string[];
+	contextWindowTokens?: number | null;
 	maxInputTokens?: number | null;
 	maxOutputTokens?: number | null;
 }

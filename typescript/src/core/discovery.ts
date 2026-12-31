@@ -35,6 +35,63 @@ function limit(value: unknown): number | null {
 	return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : null;
 }
 
+export function readContextWindow(row: JsonRecord): number | null {
+	const value = limit(row.context_window ?? row.contextWindow ?? row.contextWindowTokens ?? row.max_context_window);
+	const percent = limit(row.effective_context_window_percent ?? row.effectiveContextWindowPercent ?? 100);
+	if (value === null || percent === null || percent > 100) {
+		return null;
+	}
+
+	return Math.floor(value / 100) * percent + Math.floor((value % 100) * percent / 100) || null;
+}
+
+function intersect(first: string[] | null, second: string[] | null): string[] | null {
+	if (!first || !second) {
+		return first ?? second;
+	}
+
+	const result: string[] = [];
+	const levels = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
+	const rank = (value: string) => levels.includes(value) ? levels.indexOf(value) : levels.length;
+	for (const value of first) {
+		if (second.includes(value) && !result.includes(value)) {
+			result.push(value);
+		}
+	}
+
+	return result.sort((left, right) => rank(left) - rank(right) || left.localeCompare(right));
+}
+
+function minimum(first?: number | null, second?: number | null): number | null {
+	return first && second ? Math.min(first, second) : first ?? second ?? null;
+}
+
+function mergeDeclarations(model: ModelInfo, other: ModelInfo): void {
+	const flags = model.capabilities ??= Object.create(null);
+	for (const [key, enabled] of Object.entries(other.capabilities ?? {})) {
+		flags[key] = enabled && flags[key] !== false;
+	}
+
+	model.declaredEfforts = intersect(model.declaredEfforts, other.declaredEfforts);
+	if (model.defaultEffort !== other.defaultEffort || (model.declaredEfforts && !model.declaredEfforts.includes(model.defaultEffort ?? ""))) {
+		model.defaultEffort = null;
+	}
+
+	if (other.supportsFastMode !== null) {
+		if (model.supportsFastMode === null) {
+			model.serviceTiers = other.serviceTiers;
+			model.supportsFastMode = other.supportsFastMode;
+		} else {
+			model.serviceTiers = intersect(model.serviceTiers ?? [], other.serviceTiers ?? []) ?? [];
+			model.supportsFastMode = model.supportsFastMode && other.supportsFastMode && (model.serviceTiers.includes("fast") || model.serviceTiers.includes("priority"));
+		}
+	}
+
+	model.maxInputTokens = minimum(model.maxInputTokens, other.maxInputTokens);
+	model.maxOutputTokens = minimum(model.maxOutputTokens, other.maxOutputTokens);
+	model.contextWindowTokens = minimum(model.contextWindowTokens, other.contextWindowTokens);
+}
+
 export function readModel(row: JsonRecord, kind: string): ModelInfo | null {
 	let id = text(row, "id");
 	const methods: string[] = [];
@@ -55,7 +112,14 @@ export function readModel(row: JsonRecord, kind: string): ModelInfo | null {
 		id = text(row, "model") ?? id;
 	}
 
-	if (!id) {
+	let identity = row.id;
+	if (kind === "gemini") {
+		identity = row.name;
+	} else if (kind === "codex" && text(row, "model")) {
+		identity = row.model;
+	}
+
+	if (!id || typeof identity !== "string" || identity.trim() !== identity || id.trim() !== id || /[\p{Cc}\p{Cf}]/u.test(identity)) {
 		return null;
 	}
 
@@ -132,7 +196,27 @@ export function readModel(row: JsonRecord, kind: string): ModelInfo | null {
 		capabilities.embeddings = methods.includes("embedContent") || methods.includes("batchEmbedContents");
 	}
 
+	for (const key of ["tools", "reasoning"]) {
+		for (const value of [row["supports_" + key], features[key]]) {
+			if (typeof value === "boolean") {
+				capabilities[key] = value && capabilities[key] !== false;
+			}
+		}
+	}
+
+	if (Array.isArray(row.reasoning_efforts)) {
+		const levels: string[] = [];
+		for (const value of row.reasoning_efforts) {
+			if (typeof value === "string" && value.trim() && !levels.includes(value.trim())) {
+				levels.push(value.trim());
+			}
+		}
+
+		declaredEfforts = intersect(declaredEfforts, levels);
+	}
+
 	return {
+		contextWindowTokens: readContextWindow(row),
 		capabilities,
 		lifecycle: text(row, "lifecycle"),
 		version: text(row, "version"),
@@ -141,7 +225,7 @@ export function readModel(row: JsonRecord, kind: string): ModelInfo | null {
 		description: text(row, "description"),
 		aliases: [],
 		isDefault: row.isDefault === true,
-		declaredEfforts,
+		declaredEfforts: capabilities.reasoning === false ? [] : declaredEfforts,
 		supportsFastMode,
 		supportsAutoMode: null,
 		defaultEffort: text(row, "defaultReasoningEffort"),
@@ -265,7 +349,10 @@ async function readPages(provider: string, kind: string, scope: ModelCatalog["sc
 				continue;
 			}
 
-			if (!models.has(model.id)) {
+			const previous = models.get(model.id);
+			if (previous) {
+				mergeDeclarations(previous, model);
+			} else {
 				models.set(model.id, model);
 			}
 		}
