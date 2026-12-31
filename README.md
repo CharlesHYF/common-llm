@@ -13,6 +13,13 @@ common-llm wraps three model APIs (OpenAI, Anthropic and Google Gemini) and two 
 
 It is a library, not an HTTP gateway or an agent orchestration framework: callers choose the provider and model explicitly, and the library does no automatic routing, billing or retry orchestration.
 
+## Source changes after v1.0.1 (unreleased)
+
+- Locate Claude Code or Codex without starting a process. Use `discover_cli` in Python, `discoverCli` in TypeScript, `CommonLlm.discoverCli` in Java or `DiscoverCLI` in Go. Verify the executable before configuring its absolute path. Login checks and model queries are separate operations.
+- The agent rows below describe `standard` mode. All four libraries use the CLI protocol directly for `ephemeral` runs. These runs use a temporary home and disable built-in tools. Only Codex accepts `ephemeral_image`, which requires a dedicated output directory.
+- Duplicate model records use the more restrictive capabilities and context limits. Fast is independent of reasoning effort. A model that explicitly disables Fast also rejects equivalent priority settings before dispatch.
+- Execute tools only from a complete, validated terminal result. Truncated or filtered replies expose no executable calls. Invalid calls can now produce `PROVIDER_ERROR`. Use the runtime execution metadata to distinguish submission, failure confirmation, usage and the returned service tier. A missing receipt leaves the actual speed unknown.
+
 ## Upgrading to v1.0.1
 
 - Populate model pickers from the catalog. Display each version once and keep aliases for users who want to follow a moving default. Choose `current_account` explicitly to query the local CLI profile.

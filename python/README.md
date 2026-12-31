@@ -8,7 +8,7 @@
 </div>
 
 ## 介绍
-common-llm 是一个可直接复制进项目的 Python 库，把三家模型 API、OpenAI 与 Gemini 图片生成、Embeddings 和两个 Coding Agent 的调用、流式事件、错误与配置统一成同一套契约，底层全部经由各厂商官方 SDK 调用。它解决的是每个项目重复封装 SDK、CLI、凭证与错误处理的问题。它不是 HTTP 网关，不做自动模型路由、成本优化或 Agent 编排，调用方始终显式指定 Provider 与模型。
+common-llm 是一个可直接复制进项目的 Python 库，把三家模型 API、OpenAI 与 Gemini 图片生成、Embeddings 和两个 Coding Agent 的调用、流式事件、错误与配置统一成同一套契约，模型 API 和常规 Agent 调用使用官方 SDK，受限任务直接使用 CLI 协议。它解决的是每个项目重复封装 SDK、CLI、凭证与错误处理的问题。它不是 HTTP 网关，不做自动模型路由、成本优化或 Agent 编排，调用方始终显式指定 Provider 与模型。
 
 ## 特性
 - [查询模型与可选档位](#查询模型与可选档位) 使用 `list_models` 获取 CLI 和 API 的模型版本、别名和默认项。
@@ -703,6 +703,20 @@ async def generate_or_none(llm: CommonLlm) -> str | None:
 
 OpenAI Responses 和 Chat Completions 会在 SDK 重试前检查错误体。`insufficient_quota`、`credit_balance_exhausted` 和组织、项目、密钥预算耗尽只请求一次，保留厂商错误码。普通 429 仍按 `max_retries` 处理。兼容端的 HTTP 402 与 `Insufficient Balance`、Anthropic 的 HTTP 402 与 `billing_error` 也会归入额度错误。仅凭 402 无法确定欠费原因，此时保留 `PROVIDER_ERROR`。
 
+## CLI 发现与受限调用（v1.0.1 之后的源码，未发布）
+
+1. 调用 `discover_cli("codex")` 只读查找安装位置，Claude Code 使用 `claude_code`。按 PATH、版本管理器、用户目录、系统目录与桌面应用查找。未找到时返回空值。安装版本可以未知，实际版本由运行时探测核对。
+2. 宿主核验可执行文件后，把核准的绝对路径写入对应 Agent 的 `executable_path`。指定路径不可用时直接拒绝。启用 `cli_existing_session` 并取得授权后，用 `await llm.agent("codex").login_status(scope="current_account")` 检查登录。仅返回状态和可得的到期时间。`isolated` 不读取本机身份。
+3. `AgentRequest` 的 `execution_mode` 默认 `standard`。设置 `ephemeral` 后直接通过 CLI 协议运行单轮任务。`scope` 默认为 `isolated`，使用本机登录须显式选择 `current_account`。受限模式不接受恢复会话、工作目录、工具白名单或原生配置覆盖。Claude Code 禁用持久化和内置工具，Codex 请求临时只读线程并禁止联网。握手不满足限制时拒绝发送提示词。
+4. Codex 生图须单独选择 `ephemeral_image`，将 `output_directory` 指向宿主授权且存在的绝对目录。成功时从 `result.artifacts` 读取本轮 PNG 文件的路径、线程和任务标识。只接收单个不超过 10 MiB 的普通文件。宿主复核归属和访问权限后使用，并负责清理交付文件。
+
+### 调用结果与兼容性
+
+- 同一目录中重复型号的能力取更严格的声明，`context_window_tokens` 保存可得的上下文窗口。将选中的模型信息传入请求，`supports_fast_mode` 明确为 false 时拒绝等效的快速等级和原生选项。
+- Fast 独立于思考档位。Anthropic Messages 在支持的模型上使用 `speed=fast/standard`，Gemini Developer API 使用 `serviceTier=priority/standard`。按回执判断实际等级，缺少回执时保留未知，禁止据此重发。
+- 工具增量仅用于展示。只在正常终态使用校验通过的整组调用。截断、过滤时调用集合为空，非法标识、参数或流式快照冲突可触发 `PROVIDER_ERROR`。`id_source` 为 `local` 的标识仅用于本地关联。
+- 从 `result.execution` 或错误信息的对应字段读取派发状态、失败确认、终止原因、计量和实际等级。默认序列化保留原格式，持久化这些证据时须单独提取。断流、存在输出或用量时，先核对实际执行情况再决定是否重试。
+
 ## 查询模型与可选档位
 启用 `agents.claude_code` 后可调用 `await llm.list_models("cli", "claude_code", scope="current_account")`。省略最后一个参数时使用隔离配置。只有显式指定 `current_account` 才读取本机 CLI 用户配置。探测在临时工作目录执行，仅发送模型列表、当前设置和初始化控制请求，不发送聊天消息。查询超时上限为 15 秒。
 
@@ -793,7 +807,7 @@ OpenAI 流内失败和目录失败会核对结构化额度错误码。收到用�
 - 流式响应的 `raw_response` 只在 OpenAI Responses 中提供，其余为 `None`。
 - OpenAI Responses 的多段思考摘要合并为一段文本（以空行连接），回传时作为一段摘要发送；`reasoning_text` 内容不映射。Chat Completions 的 `reasoning_content` 不是 OpenAI 官方字段，只有 DeepSeek 等兼容端点返回。
 - `google-genai` 3.3.0 把 `generationConfig.thinkingConfig` 的子键按 snake_case 发送（如 `thinking_level`），Gemini 接口同时接受 snake_case 与 camelCase 写法。
-- Agent 子进程由 SDK 启动和结束：`kill_grace_seconds` 不生效（Claude SDK 关闭 stdin 后等待 5 秒再发 SIGTERM，Codex SDK 等待 2 秒后强制结束）；SDK 不暴露退出码，`AgentResult.exit_code` 始终为 `None`；SDK 不暴露原始输出行，`max_output_bytes` 与 Codex 的 `max_line_bytes` 按消息重新序列化后的字节数计算。
+- 常规 Agent 子进程由 SDK 启动和结束：`kill_grace_seconds` 不生效（Claude SDK 关闭 stdin 后等待 5 秒再发 SIGTERM，Codex SDK 等待 2 秒后强制结束）；SDK 不暴露退出码，`AgentResult.exit_code` 始终为 `None`；SDK 不暴露原始输出行，`max_output_bytes` 与 Codex 的 `max_line_bytes` 按消息重新序列化后的字节数计算。
 - 两个 Agent SDK 都会把父进程环境变量与传入的 `env` 合并，本库把未列入 `env_allowlist` 且不属于运行必需（`PATH`、`HOME` 等）的变量置为空字符串，而不是从子进程环境中移除。
 - `openai-codex` 的 `AsyncCodex` 不接受审批处理器，Codex 适配器改用 `CodexClient` 并在线程中调用；为保证审批事件与通知的先后顺序，适配器覆盖了 `CodexClient` 的内部方法 `_coerce_notification`，升级 `openai-codex` 时需要复核。
 - Claude Code 不发出 `file_changed` 事件（从 Edit / Write 工具调用推断属于猜测）；Codex 不提供成本，`cost_usd` 为 `None`。

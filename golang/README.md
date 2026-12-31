@@ -861,6 +861,20 @@ OpenAI Responses 和 Chat Completions 会在 SDK 重试前检查错误体。`ins
 
 图片生成补充：OpenAI 内容审核拒绝（如 `moderation_blocked`）为 `PROVIDER_ERROR`，不可重试，`vendorCode` 为厂商错误码；Gemini 响应中没有图片（如 `finishReason` 为 `IMAGE_SAFETY`）为 `PROVIDER_ERROR`，`vendorCode` 为 finishReason；对 Anthropic 调用图片生成或请求了路径不支持的字段为 `SDK_UNSUPPORTED_FEATURE`；输入图片无法识别 MIME 类型为 `CONFIG_INVALID`。
 
+## CLI 发现与受限调用（v1.0.1 之后的源码，未发布）
+
+1. 调用 `commonllm.DiscoverCLI("codex")` 只读查找安装位置，Claude Code 使用 `claude_code`。按 PATH、版本管理器、用户目录、系统目录与桌面应用查找。未找到时返回空值。安装版本可以未知，实际版本由运行时探测核对。
+2. 宿主核验可执行文件后，把核准的绝对路径写入对应 Agent 的 `executable_path`。指定路径不可用时直接拒绝。启用 `cli_existing_session` 并取得授权后，用 `agent.LoginStatus(ctx, "current_account")` 检查登录。仅返回状态和可得的到期时间。`isolated` 不读取本机身份。
+3. `AgentRequest` 的 `ExecutionMode` 默认 `standard`。设置 `ephemeral` 后直接通过 CLI 协议运行单轮任务。`Scope` 默认为 `isolated`，使用本机登录须显式选择 `current_account`。受限模式不接受恢复会话、工作目录、工具白名单或原生配置覆盖。Claude Code 禁用持久化和内置工具，Codex 请求临时只读线程并禁止联网。握手不满足限制时拒绝发送提示词。
+4. Codex 生图须单独选择 `ephemeral_image`，将 `OutputDirectory` 指向宿主授权且存在的绝对目录。成功时从 `result.Artifacts` 读取本轮 PNG 文件的路径、线程和任务标识。只接收单个不超过 10 MiB 的普通文件。宿主复核归属和访问权限后使用，并负责清理交付文件。
+
+### 调用结果与兼容性
+
+- 同一目录中重复型号的能力取更严格的声明，`ContextWindowTokens` 保存可得的上下文窗口。将选中的模型信息传入请求，`SupportsFastMode` 明确为 false 时拒绝等效的快速等级和原生选项。
+- Fast 独立于思考档位。Anthropic Messages 在支持的模型上使用 `speed=fast/standard`，Gemini Developer API 使用 `serviceTier=priority/standard`。按回执判断实际等级，缺少回执时保留未知，禁止据此重发。
+- 工具增量仅用于展示。只在正常终态使用校验通过的整组调用。截断、过滤时调用集合为空，非法标识、参数或流式快照冲突可触发 `PROVIDER_ERROR`。`IDSource` 为 `local` 的标识仅用于本地关联。
+- 从 `result.Execution` 或错误信息的对应字段读取派发状态、失败确认、终止原因、计量和实际等级。默认序列化保留原格式，持久化这些证据时须单独提取。断流、存在输出或用量时，先核对实际执行情况再决定是否重试。
+
 ## 查询模型与可选档位
 启用 `agents.claude_code` 后可调用 `llm.ListModels(ctx, "cli", "claude_code", "current_account")`。把最后一个参数传为空字符串时使用隔离配置。只有显式指定 `current_account` 才读取本机 CLI 用户配置。探测在临时工作目录执行，仅发送模型列表、当前设置和初始化控制请求，不发送聊天消息。查询超时上限为 15 秒。
 

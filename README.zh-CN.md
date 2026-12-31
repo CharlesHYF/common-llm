@@ -13,6 +13,13 @@ common-llm 把 OpenAI、Anthropic、Google Gemini 三家模型 API，以及 Clau
 
 它是一个库，不是 HTTP 网关，也不是 Agent 编排框架：调用方显式指定 Provider 与模型，本库不做自动路由、计费或重试编排。
 
+## v1.0.1 之后的源码变更（未发布）
+
+- Python 的 `discover_cli`、TypeScript 的 `discoverCli`、Java 的 `CommonLlm.discoverCli` 和 Go 的 `DiscoverCLI` 只读查找 Claude Code 或 Codex。宿主核准程序后再配置绝对路径，按需检查登录、查询模型。
+- 下表的 Agent 实现对应 `standard` 模式。四语言的 `ephemeral` 模式直接使用 CLI 协议，以临时目录执行单轮任务并禁用内置工具。仅 Codex 支持 `ephemeral_image`，需要单独指定产物目录。
+- 重复型号的能力与上下文上限取更严格的声明。Fast 和思考档位独立。模型明确禁止加速时，等效的优先等级也会在请求发出前被拒绝。
+- 只执行终态校验通过的整组工具调用。截断和过滤结果不提供可执行调用，非法调用可能返回 `PROVIDER_ERROR`。从运行时的执行信息读取派发状态、失败确认、用量及实际服务等级，缺失回执时保留未知。
+
 ## 升级至 v1.0.1
 
 - 用模型目录填充选择器。每个版本只展示一次，保留别名供用户跟随默认型号。读取本机 CLI 配置时显式选择 `current_account`。
