@@ -262,6 +262,10 @@ func (c *Client) Stream(ctx context.Context, request *core.ModelRequest) iter.Se
 			}
 
 			chunkParts, chunkFinish := collectParts(chunk, usedIDs)
+			if (finishReason != "" || blockReason != "") && (len(chunkParts) != 0 || isFinishReason(chunkFinish) || readBlockReason(chunk) != "") {
+				yield(builder.ErrorEvent(core.NewError(core.CategoryProviderError, "终态之后仍有候选内容或结束原因", c.config.Name)))
+				return
+			}
 
 			for _, chunkPart := range chunkParts {
 				event, hasEvent := buildStreamEvent(builder, chunkPart.part, toolCount)

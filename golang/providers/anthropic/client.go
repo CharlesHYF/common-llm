@@ -388,6 +388,11 @@ func (c *Client) stream(ctx context.Context, request *core.ModelRequest, prepare
 
 			response := core.BuildModelResponse(c.config.Name, model, messageID, contentParts, mapFinishReason(stopReason), core.NonEmptyStringPtr(stopReason), usage, builder.TraceID(), prepared.requestID())
 			response.Execution.RecordTier(actualSpeed)
+			if stream.Next() || stream.Err() != nil {
+				yield(builder.ErrorEvent(core.NewError(core.CategoryProviderError, "终态之后仍有事件或流异常结束", c.config.Name)))
+				return
+			}
+
 			yield(builder.Completed(response))
 			return
 		}
