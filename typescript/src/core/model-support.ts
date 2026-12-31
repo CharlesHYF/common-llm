@@ -157,7 +157,7 @@ export function validateModelRequest(request: ModelRequest, provider: string, pr
 	const reasoning = request.reasoning;
 
 	if (reasoning) {
-		if (reasoning.ultracode != null || (reasoning.summaryMode && protocol !== "responses")) {
+		if (reasoning.ultracode != null || reasoning.summaryMode === "none" || (reasoning.summaryMode && protocol !== "responses")) {
 			throw createError("CONFIG_INVALID", "该协议不支持请求的思考选项", { provider });
 		}
 

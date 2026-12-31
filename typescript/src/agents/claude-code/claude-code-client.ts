@@ -383,7 +383,13 @@ export class ClaudeCodeAgentClient implements AgentClient {
 		const reasoning = request.reasoning;
 
 		if (reasoning?.effort) {
-			sdkOptions.effort = reasoning.effort as Options["effort"];
+			const effort = reasoning.effort;
+
+			if (effort !== "low" && effort !== "medium" && effort !== "high" && effort !== "xhigh" && effort !== "max") {
+				throw createError("CONFIG_INVALID", "Claude Code 不支持该思考档位", { provider: request.agent });
+			}
+
+			sdkOptions.effort = effort;
 		}
 
 		if (reasoning?.ultracode != null) {

@@ -98,7 +98,7 @@ export class CodexExecEventConverter {
 		if (eventType === "turn.failed" || eventType === "error") {
 			const message = readString(readRecord(event, "error"), "message") ?? readString(event, "message") ?? "Codex exec 执行失败";
 
-			if (!isLoginError(message) && /you['\\u2019]ve hit your usage limit|usage limit exceeded|usage_limit_reached/i.test(message)) {
+			if (!isLoginError(message) && /you['\u2019]ve hit your usage limit|usage limit exceeded|usage_limit_reached/i.test(message)) {
 				const failure = createError("QUOTA_EXCEEDED", message, { provider: "codex" }).info;
 				failure.limit = "usage_limit_reached";
 				return [this.factory.failed(failure)];

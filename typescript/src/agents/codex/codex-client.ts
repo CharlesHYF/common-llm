@@ -394,8 +394,13 @@ export class CodexAgentClient implements AgentClient {
 		this.applyNativeOptions(request, codexOptions, threadOptions, turnOptions);
 		const reasoning = request.reasoning;
 
-		if (reasoning?.effort) {
-			threadOptions.modelReasoningEffort = reasoning.effort as ThreadOptions["modelReasoningEffort"];
+		if (reasoning?.effort === "none") {
+			codexOptions.config = {
+				...codexOptions.config,
+				model_reasoning_effort: "none",
+			};
+		} else if (reasoning?.effort) {
+			threadOptions.modelReasoningEffort = reasoning.effort;
 		}
 
 		if (reasoning?.summaryMode || reasoning?.includeContent) {
