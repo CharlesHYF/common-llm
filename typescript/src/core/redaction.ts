@@ -1,7 +1,7 @@
 /**
  * 提供日志、错误与配置序列化时使用的密钥脱敏工具
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-12-31
  */
 
 import { inspect } from "node:util";
@@ -25,6 +25,8 @@ const SECRET_KEY_NAMES: ReadonlySet<string> = new Set([
 ]);
 
 const SECRET_PATTERNS: readonly RegExp[] = [
+	/((?:signature|encrypted_content|reasoning_content|access_token|api_key|password)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|[^\s,}]+)/gi,
+
 	/sk-[A-Za-z0-9_-]{8,}/g,
 
 	/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi,

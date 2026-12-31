@@ -5,6 +5,7 @@
  */
 
 import { truncateToolOutput } from "../../core/agent-support.js";
+import { isLoginError } from "../../core/recovery.js";
 import { createError } from "../../core/errors.js";
 import {
 	isRecord,
@@ -98,7 +99,7 @@ export class CodexExecEventConverter {
 			const message = readString(readRecord(event, "error"), "message") ?? readString(event, "message") ?? "Codex exec 执行失败";
 
 			return [
-				this.factory.failed(createError("PROVIDER_ERROR", message, {
+				this.factory.failed(createError(isLoginError(message) ? "AUTH_FAILED" : "PROVIDER_ERROR", message, {
 					provider: "codex",
 				}).info),
 			];

@@ -5,6 +5,8 @@
  */
 
 import { truncateToolOutput } from "../../core/agent-support.js";
+import { QuotaWatch, getAvailability } from "../../core/quota.js";
+import { isLoginError } from "../../core/recovery.js";
 import { createError } from "../../core/errors.js";
 import {
 	isRecord,
@@ -25,6 +27,10 @@ import type { AgentEvent, AgentUsage } from "../../core/types.js";
 export class ClaudeCodeEventConverter {
 	private readonly toolNames: Map<string, string> = new Map();
 
+	private readonly watch = new QuotaWatch("claude_code", () => {
+		return true;
+	});
+	private model = "";
 	private readonly messageIds = new Map<string | null, string>();
 
 	constructor(
@@ -41,6 +47,7 @@ export class ClaudeCodeEventConverter {
 		const subtype = readString(message, "subtype");
 
 		if (messageType === "system" && subtype === "init") {
+			this.model = readString(message, "model") ?? "";
 			this.factory.sessionId = readString(message, "session_id");
 			return [
 				this.factory.started(readString(message, "model"), readString(message, "cwd") ?? ""),
@@ -65,6 +72,10 @@ export class ClaudeCodeEventConverter {
 
 		if (messageType === "result") {
 			return this.convertResult(message, isCancelRequested);
+		}
+
+		if (messageType === "rate_limit_event" && this.watch.observe(toPlainRecord(message), this.model).length === 0) {
+			return [];
 		}
 
 		let vendorType = messageType ?? "unknown";
@@ -197,7 +208,20 @@ export class ClaudeCodeEventConverter {
 			return events;
 		}
 
-		events.push(this.factory.failed(buildClaudeResultError(message)));
+		const failure = buildClaudeResultError(message);
+		const snapshot = this.watch.snapshot;
+		const availability = getAvailability(snapshot, this.model);
+
+		if (availability.status === "blocked" && failure.category !== "AUTH_FAILED") {
+			failure.category = "QUOTA_EXCEEDED";
+			failure.message = "Claude Code 使用额度已达上限";
+			failure.availableAt = availability.availableAt ?? undefined;
+			failure.limit = snapshot.windows.find((window) => {
+				return window.status === "blocked" && window.resetAt === availability.availableAt && (window.scope === "account" || this.model.toLowerCase().includes(window.scope));
+			})?.name;
+		}
+
+		events.push(this.factory.failed(failure));
 		return events;
 	}
 }
@@ -268,6 +292,13 @@ function buildClaudeResultError(result: unknown): ErrorInfo {
 
 	if (message === "") {
 		message = `Claude Code 执行失败：${subtype ?? "unknown"}`;
+	}
+
+	if (isLoginError(message) || isLoginError(readString(result, "result") ?? "")) {
+		return createError("AUTH_FAILED", "Claude Code 登录已失效，请重新登录", {
+			provider: "claude_code",
+			vendorCode: subtype,
+		}).info;
 	}
 
 	return createError("PROVIDER_ERROR", message, {

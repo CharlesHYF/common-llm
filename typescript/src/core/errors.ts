@@ -6,6 +6,7 @@
 
 import { inspect } from "node:util";
 
+import { retryAfter } from "./recovery.js";
 import { redactText } from "./redaction.js";
 
 export type ErrorCategory =
@@ -30,6 +31,8 @@ export type ErrorCategory =
 	| "INTERNAL_ERROR";
 
 export interface ErrorInfo {
+	availableAt?: number;
+	limit?: string;
 	category: ErrorCategory;
 	message: string;
 	provider: string | null;
@@ -41,6 +44,7 @@ export interface ErrorInfo {
 }
 
 export interface ErrorOptions {
+	retryHeader?: string | null;
 	provider?: string | null;
 	retriable?: boolean;
 	requestId?: string | null;
@@ -142,13 +146,15 @@ export function createError(category: ErrorCategory, message: string, options: E
 		retriable = options.retriable;
 	}
 
+	const delay = category === "RATE_LIMITED" ? retryAfter(options.retryHeader) : null;
 	return new CommonLlmError({
+		...(delay !== null ? { availableAt: Math.floor(Date.now() / 1000) + delay } : {}),
 		category,
 		message: redactText(message, secrets),
 		provider: options.provider ?? null,
 		retriable,
-		requestId: options.requestId ?? null,
-		vendorCode: options.vendorCode ?? null,
+		requestId: options.requestId ? redactText(options.requestId, secrets) : null,
+		vendorCode: options.vendorCode ? redactText(options.vendorCode, secrets) : null,
 		statusCode: options.statusCode ?? null,
 		cause: describeCause(options.cause, secrets),
 	});

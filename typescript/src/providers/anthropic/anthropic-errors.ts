@@ -54,6 +54,7 @@ export function convertAnthropicError(error: unknown, provider: string, secrets:
 			requestId: error.requestID ?? null,
 			vendorCode,
 			statusCode: error.status,
+			retryHeader: error.headers?.get("retry-after"),
 			cause: error,
 			secrets,
 		});

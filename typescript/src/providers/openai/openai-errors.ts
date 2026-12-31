@@ -11,6 +11,7 @@ import {
 	APIUserAbortError,
 } from "openai";
 
+import { retryAfter } from "../../core/recovery.js";
 import { classifyHttpStatus, createError } from "../../core/errors.js";
 import { isRecord, readString } from "../../core/json.js";
 
@@ -69,12 +70,21 @@ export const fetchOpenAi: typeof fetch = async (input, init) => {
 
 	const body = isRecord(payload) && isRecord(payload.error) ? payload.error : payload;
 
-	if (!isQuotaError(response.status, body)) {
+	const delay = retryAfter(response.headers.get("retry-after"));
+
+	if (!isQuotaError(response.status, body) && delay === null) {
 		return response;
 	}
 
 	const headers = new Headers(response.headers);
-	headers.set("x-should-retry", "false");
+	if (delay !== null) {
+		headers.set("retry-after", String(delay));
+	}
+
+	if (isQuotaError(response.status, body) || (delay !== null && delay > 60)) {
+		headers.set("x-should-retry", "false");
+	}
+
 	return new Response(response.body, {
 		status: response.status,
 		statusText: response.statusText,
@@ -120,6 +130,7 @@ export function convertOpenAiError(error: unknown, provider: string, secrets: re
 			requestId: error.requestID ?? null,
 			vendorCode: vendorCode ?? null,
 			statusCode: error.status,
+			retryHeader: error.headers?.get("retry-after"),
 			cause: error,
 			secrets,
 		});
