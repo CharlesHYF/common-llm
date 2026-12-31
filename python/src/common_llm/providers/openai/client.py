@@ -58,6 +58,34 @@ from common_llm.providers.openai.responses_mapping import (
 )
 
 
+def _matches_json(left: Any, right: Any) -> bool:
+    # JSON 布尔值与数字代表不同的工具参数，不能沿用 Python 对两者的相等判断。
+    if isinstance(left, bool) or isinstance(right, bool):
+        return left is right
+
+    if isinstance(left, dict) and isinstance(right, dict):
+        if left.keys() != right.keys():
+            return False
+
+        for key, value in left.items():
+            if not _matches_json(value, right[key]):
+                return False
+
+        return True
+
+    if isinstance(left, list) and isinstance(right, list):
+        if len(left) != len(right):
+            return False
+
+        for index, value in enumerate(left):
+            if not _matches_json(value, right[index]):
+                return False
+
+        return True
+
+    return bool(left == right)
+
+
 def read_request_id(source: Any) -> str | None:
     """
     读取 SDK 响应对象上的 x-request-id
@@ -340,7 +368,7 @@ class OpenAiResponsesClient(OpenAiBaseClient):
                             try:
                                 actual = parse_tool_arguments(row.get("arguments") or "")
                                 for sample in (delta, snapshots.pop(identity, None)):
-                                    if sample is not None and sample != "" and parse_tool_arguments(sample) != actual:
+                                    if sample is not None and sample != "" and not _matches_json(parse_tool_arguments(sample), actual):
                                         raise invalid
                             except (ValueError, TypeError, RecursionError) as error:
                                 raise invalid from error
