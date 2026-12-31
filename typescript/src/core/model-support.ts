@@ -604,6 +604,22 @@ export function parseArgumentObject(text: string): Record<string, unknown> {
 }
 
 export function buildModelResponse(fields: ModelResponseFields): ModelResponse {
+	const execution: ExecutionInfo = {
+		dispatch: "sent",
+		failureConfirmed: null,
+		vendorFinishReason: fields.vendorFinishReason,
+		truncated: fields.finishReason === "length",
+		filtered: fields.finishReason === "content_filter",
+		usage: fields.usage,
+	};
+	recordTier(execution, fields.effectiveTier);
+
+	function invalidCall(message: string): CommonLlmError {
+		const failure = createError("PROVIDER_ERROR", message, fields);
+		recordExecution(failure.info, execution);
+		return failure;
+	}
+
 	const textParts: string[] = [];
 	const toolCalls: ToolCall[] = [];
 
@@ -616,13 +632,13 @@ export function buildModelResponse(fields: ModelResponseFields): ModelResponse {
 			}
 
 			if (fields.finishReason !== "tool_calls" || isBlankToolField(part.id) || isBlankToolField(part.name) || identifiers.has(part.id)) {
-				throw createError("PROVIDER_ERROR", "工具调用标识、名称或终止状态无效", fields);
+				throw invalidCall("工具调用标识、名称或终止状态无效");
 			}
 
 			try {
 				parseArgumentObject(part.arguments);
 			} catch {
-				throw createError("PROVIDER_ERROR", "工具调用参数无效", fields);
+				throw invalidCall("工具调用参数无效");
 			}
 
 			identifiers.add(part.id);
@@ -644,7 +660,7 @@ export function buildModelResponse(fields: ModelResponseFields): ModelResponse {
 	}
 
 	if (fields.finishReason === "tool_calls" && (!identifiers.size || identifiers.size > 1024)) {
-		throw createError("PROVIDER_ERROR", "工具调用数量无效", fields);
+		throw invalidCall("工具调用数量无效");
 	}
 
 	const response: ModelResponse = {
@@ -661,15 +677,7 @@ export function buildModelResponse(fields: ModelResponseFields): ModelResponse {
 		requestId: fields.requestId,
 	};
 
-	const execution: ExecutionInfo = {
-		dispatch: "sent",
-		failureConfirmed: false,
-		vendorFinishReason: fields.vendorFinishReason,
-		truncated: fields.finishReason === "length",
-		filtered: fields.finishReason === "content_filter",
-		usage: fields.usage,
-	};
-	recordTier(execution, fields.effectiveTier);
+	execution.failureConfirmed = false;
 	recordExecution(response, execution);
 
 	if (fields.rawResponse !== undefined && fields.rawResponse !== null) {
