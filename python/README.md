@@ -31,6 +31,8 @@ common-llm 是一个可直接复制进项目的 Python 库，把三家模型 API
 - 未安装 CLI 时模型 API 照常可用，只有调用对应 Agent 时才会返回 `CLI_NOT_FOUND`。
 
 ## 安装
+发布版本 v1.0.2
+
 从 Git 仓库引用（库位于仓库的 `python/` 子目录）：
 
 ```bash
@@ -706,8 +708,9 @@ async def generate_or_none(llm: CommonLlm) -> str | None:
 OpenAI Responses 和 Chat Completions 会在 SDK 重试前检查错误体。`insufficient_quota`、`credit_balance_exhausted` 和组织、项目、密钥预算耗尽只请求一次，保留厂商错误码。普通 429 仍按 `max_retries` 处理。兼容端的 HTTP 402 与 `Insufficient Balance`、Anthropic 的 HTTP 402 与 `billing_error` 也会归入额度错误。仅凭 402 无法确定欠费原因，此时保留 `PROVIDER_ERROR`。
 
 ## CLI 发现与受限调用
+`v1.0.2` 的 `ephemeral` 模式支持 Claude Code 和 Codex 多图输入。使用 `auth_mode=api_key` 时，Codex 会核对登录回执。发现重复或错配的回复、登录报错或账号类型不符时停止发送。
 
-> Claude Code 多图输入、图片上限配置、错误终态识别和 Codex 受限任务的密钥登录修复在 `v1.0.2` 标签之后加入。使用这些能力时，请复制包含修复的源码目录。
+Claude Code 可能把同一次回复分成多段。后续普通内容块不会清除先前的失败原因。出现 `is_error=true` 时，结合账单、权限、模型可用性及额度信息处理。`seven_day_overage_included` 与其他周额度窗口一样保留可得的重置时间。
 
 Codex 发送正文或附件前会核对握手期间的限制通知、工具配置和指定型号。使用别名时请同时传入目录返回的模型信息，以便核实实际型号。临时执行会保留本轮确认的额度窗口和恢复时间。遇到冲突的工具快照或重复结束原因时，请停止执行整组工具，并从错误的执行信息读取可用的计量数据。
 
@@ -784,7 +787,6 @@ async def list_api_models(llm: CommonLlm):
 ```
 
 ### 调用结果与兼容性
-
 - 同一目录中重复型号的能力取更严格的声明，`context_window_tokens` 保存可得的上下文窗口。将选中的模型信息传入请求，`supports_fast_mode` 明确为 false 时拒绝等效的快速等级和原生选项。
 - Fast 独立于思考档位。Anthropic Messages 在支持的模型上使用 `speed=fast/standard`，Gemini Developer API 使用 `serviceTier=priority/standard`。按回执判断实际等级，缺少回执时保留未知，禁止据此重发。
 - 工具增量仅用于展示。只在正常终态使用校验通过的整组调用。截断、过滤时调用集合为空，非法标识、参数或流式快照冲突可触发 `PROVIDER_ERROR`。`id_source` 为 `local` 的标识仅用于本地关联。

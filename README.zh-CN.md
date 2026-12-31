@@ -13,14 +13,12 @@ common-llm 把 OpenAI、Anthropic、Google Gemini 三家模型 API，以及 Clau
 
 它是一个库，不是 HTTP 网关，也不是 Agent 编排框架：调用方显式指定 Provider 与模型，本库不做自动路由、计费或重试编排。
 
-## v1.0.2 标签之后的 CLI 修复
+## 升级说明
+发布版本 v1.0.2
 
 - 在 `ephemeral` 模式下，Claude Code 支持内嵌 PNG、JPEG、WebP，默认最多 90 张，解码后合计最多 20000000 字节。模型未声明 `vision` 时允许读图，明确为 `false` 时拒绝。Codex 需要明确声明读图能力，支持 PNG、JPEG，默认合计最多 4 MiB。可为各 Agent 分别配置 `max_input_images` 和 `max_input_image_bytes`。
-- Claude Code 返回 `subtype=success` 且 `is_error=true` 时按失败处理，保留可得的用量、额度窗口和错误类别。
-- Codex 受限任务使用 API 密钥时，在临时目录内通过 `account/login/start` 登录。核对登录回执后才创建线程。
-
-## 升级至 v1.0.2
-
+- Claude Code 返回 `subtype=success` 且 `is_error=true` 时按失败处理，多段回复保留可得的用量、额度窗口和错误类别。
+- Codex 受限任务使用 API 密钥时，在临时目录内通过 `account/login/start` 登录。核对登录回执后才创建线程。发现账号类型冲突时停止发送。
 - Python 的 `discover_cli`、TypeScript 的 `discoverCli`、Java 的 `CommonLlm.discoverCli` 和 Go 的 `DiscoverCLI` 只读查找 Claude Code 或 Codex。宿主核准程序后再配置绝对路径，按需检查登录、查询模型。
 - 下表的 Agent 实现对应 `standard` 模式。四语言的 `ephemeral` 模式直接使用 CLI 协议，以临时目录执行单轮任务并禁用内置工具。仅 Codex 支持 `ephemeral_image`，需要单独指定产物目录。
 - 重复型号的能力与上下文上限取更严格的声明。Fast 和思考档位独立。模型明确禁止加速时，等效的优先等级也会在请求发出前被拒绝。
@@ -33,7 +31,6 @@ common-llm 把 OpenAI、Anthropic、Google Gemini 三家模型 API，以及 Clau
 - 工具调用的增量、快照和终态必须一致。校验失败时仍保留可用的厂商用量与服务等级。Go 和 TypeScript 的 `LoginAgentClient` 扩展了原有 `AgentClient` 接口，旧实现无需增加登录方法。
 
 ## 模型选择与错误恢复
-
 - 用模型目录填充选择器。每个版本只展示一次，保留别名供用户跟随默认型号。读取本机 CLI 配置时显式选择 `current_account`。
 - 切换模型时重新读取可选思考档位。未声明表示能力未知，空列表表示没有可选档位。按需请求公开思考内容，并与回答正文分开展示。
 - 重试前检查额度窗口与恢复时间。余额不足或账单受限时先处理账户问题。请求产生输出或执行工具后，避免自动重放。

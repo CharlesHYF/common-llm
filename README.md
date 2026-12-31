@@ -13,14 +13,12 @@ common-llm wraps three model APIs (OpenAI, Anthropic and Google Gemini) and two 
 
 It is a library, not an HTTP gateway or an agent orchestration framework: callers choose the provider and model explicitly, and the library does no automatic routing, billing or retry orchestration.
 
-## CLI fixes after v1.0.2
+## Upgrade notes
+Release v1.0.2
 
 - In `ephemeral` mode, Claude Code accepts inline PNG, JPEG and WebP images unless the model explicitly disables vision. The defaults are 90 images and 20,000,000 decoded bytes per request. Codex requires explicit vision support and accepts PNG and JPEG up to 4 MiB in total by default. Set `max_input_images` and `max_input_image_bytes` per agent.
-- A Claude Code result with `is_error=true` reports failure even when the subtype is `success`. The library preserves available usage, quota windows and the underlying error category.
-- With `auth_mode=api_key`, Codex uses `account/login/start` in a temporary home. The library checks the login response before creating the thread.
-
-## Upgrading to v1.0.2
-
+- A Claude Code result with `is_error=true` reports failure even when the subtype is `success`. The library preserves available usage, quota windows and the underlying error category across content blocks.
+- With `auth_mode=api_key`, Codex uses `account/login/start` in a temporary home. The library checks the login response before creating the thread. Conflicting account updates stop the run.
 - Locate Claude Code or Codex without starting a process. Use `discover_cli` in Python, `discoverCli` in TypeScript, `CommonLlm.discoverCli` in Java or `DiscoverCLI` in Go. Verify the executable before configuring its absolute path. Login checks and model queries are separate operations.
 - The agent rows below describe `standard` mode. All four libraries use the CLI protocol directly for `ephemeral` runs. These runs use a temporary home and disable built-in tools. Only Codex accepts `ephemeral_image`, which requires a dedicated output directory.
 - Duplicate model records use the more restrictive capabilities and context limits. Fast is independent of reasoning effort. A model that explicitly disables Fast also rejects equivalent priority settings before dispatch.
@@ -33,7 +31,6 @@ It is a library, not an HTTP gateway or an agent orchestration framework: caller
 - Tool call deltas, snapshots and final results must agree. Validation failures retain available usage and service tier information. In Go and TypeScript, `LoginAgentClient` extends `AgentClient` so existing implementations can keep their original methods.
 
 ## Model selection and recovery
-
 - Populate model pickers from the catalog. Display each version once and keep aliases for users who want to follow a moving default. Choose `current_account` explicitly to query the local CLI profile.
 - Show the effort levels selectable for the chosen model. A missing declaration means unknown support. An empty list means no levels are available. Request public reasoning separately from the final answer.
 - Check the quota window and reset time before retrying. A billing restriction requires account action. Avoid replaying requests that produced output or ran tools.

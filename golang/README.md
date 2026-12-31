@@ -33,6 +33,8 @@ common-llm for Go 把三家模型 API 与两个 Coding Agent 封装成统一的 
 - 未安装 CLI 时模型 API 照常可用，只有调用对应 Agent 时报 `CLI_NOT_FOUND`。
 
 ## 安装
+发布版本 v1.0.2
+
 本模块位于仓库的 `golang/` 子目录。可通过 `@main` 获取主分支的当前提交。若需固定版本，发布 `golang/v1.0.2` 标签后可将 `@main` 替换为 `@v1.0.2`。私有仓库需要先设置 `GOPRIVATE` 并配置 Git 访问权限。
 ```bash
 go env -w GOPRIVATE=github.com/CharlesHYF/*
@@ -864,8 +866,9 @@ OpenAI Responses 和 Chat Completions 会在 SDK 重试前检查错误体。`ins
 图片生成补充：OpenAI 内容审核拒绝（如 `moderation_blocked`）为 `PROVIDER_ERROR`，不可重试，`vendorCode` 为厂商错误码；Gemini 响应中没有图片（如 `finishReason` 为 `IMAGE_SAFETY`）为 `PROVIDER_ERROR`，`vendorCode` 为 finishReason；对 Anthropic 调用图片生成或请求了路径不支持的字段为 `SDK_UNSUPPORTED_FEATURE`；输入图片无法识别 MIME 类型为 `CONFIG_INVALID`。
 
 ## CLI 发现与受限调用
+`v1.0.2` 的 `ephemeral` 模式支持 Claude Code 和 Codex 多图输入。使用 `auth_mode=api_key` 时，Codex 会核对登录回执。发现重复或错配的回复、登录报错或账号类型不符时停止发送。
 
-> Claude Code 多图输入、图片上限配置、错误终态识别和 Codex 受限任务的密钥登录修复在 `v1.0.2` 标签之后加入。使用这些能力时，请复制包含修复的源码目录。
+Claude Code 可能把同一次回复分成多段。后续普通内容块不会清除先前的失败原因。出现 `is_error=true` 时，结合账单、权限、模型可用性及额度信息处理。`seven_day_overage_included` 与其他周额度窗口一样保留可得的重置时间。
 
 Codex 发送正文或附件前会核对握手期间的限制通知、工具配置和指定型号。使用别名时请同时传入目录返回的模型信息，以便核实实际型号。临时执行会保留本轮确认的额度窗口和恢复时间。遇到冲突的工具快照或重复结束原因时，请停止执行整组工具，并从错误的执行信息读取可用的计量数据。
 
@@ -888,7 +891,6 @@ Codex 发送正文或附件前会核对握手期间的限制通知、工具配�
 - 取消单次 API 流使用 `context.WithCancel`，CLI 用 `agent.Interrupt(ctx, runID)`。保留发起请求时的客户端引用。断流先核对派发证据和用量，OpenAI 与 Anthropic 的 `RequestID` 在响应头可得时保留。Token 缺失记未知。关闭重试须将 `common.max_retries` 设为 0。
 
 ### 调用结果与兼容性
-
 - 同一目录中重复型号的能力取更严格的声明，`ContextWindowTokens` 保存可得的上下文窗口。将选中的模型信息传入请求，`SupportsFastMode` 明确为 false 时拒绝等效的快速等级和原生选项。
 - Fast 独立于思考档位。Anthropic Messages 在支持的模型上使用 `speed=fast/standard`，Gemini Developer API 使用 `serviceTier=priority/standard`。按回执判断实际等级，缺少回执时保留未知，禁止据此重发。
 - 工具增量仅用于展示。只在正常终态使用校验通过的整组调用。截断、过滤时调用集合为空，非法标识、参数或流式快照冲突可触发 `PROVIDER_ERROR`。`IDSource` 为 `local` 的标识仅用于本地关联。
