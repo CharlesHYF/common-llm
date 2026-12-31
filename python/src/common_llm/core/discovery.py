@@ -166,6 +166,16 @@ def _minimum(first: int | None, second: int | None) -> int | None:
     return min(first, second)
 
 
+def merge_claude_limits(model: ModelInfo, other: ModelInfo) -> None:
+    model.declared_efforts = _intersect(model.declared_efforts, other.declared_efforts)
+    model.context_window_tokens = _minimum(model.context_window_tokens, other.context_window_tokens)
+    if model.supports_fast_mode is None or other.supports_fast_mode is False:
+        model.supports_fast_mode = other.supports_fast_mode
+
+    if model.supports_auto_mode is None or other.supports_auto_mode is False:
+        model.supports_auto_mode = other.supports_auto_mode
+
+
 def merge_declarations(model: ModelInfo, other: ModelInfo) -> None:
     for key, value in other.capabilities.items():
         model.capabilities[key] = value and model.capabilities.get(key, True)

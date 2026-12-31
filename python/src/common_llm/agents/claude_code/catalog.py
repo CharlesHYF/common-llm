@@ -16,7 +16,7 @@ from typing import Any
 from common_llm.config.models import AgentConfig
 from common_llm.core.agent_support import resolve_executable
 from common_llm.core.catalog import ModelCatalog, ModelInfo
-from common_llm.core.discovery import help_catalog, read_context_window
+from common_llm.core.discovery import help_catalog, merge_claude_limits, read_context_window
 from common_llm.core.errors import CommonLlmError, ErrorCategory, build_error
 
 _AGENT = "claude_code"
@@ -118,17 +118,23 @@ def _parse_catalog(replies: dict[str, Any], scope: str) -> ModelCatalog:
             model_id += value[value.rindex("["):]
 
         previous = models.get(model_id)
-        if previous is None or model_id == value:
-            models[model_id] = ModelInfo(
-                id=model_id,
-                display_name=_display_name(model_id, _text(row.get("displayName"))),
-                description=_text(row.get("description")),
-                aliases=previous.aliases if previous else [],
-                declared_efforts=_read_efforts(row),
-                context_window_tokens=read_context_window(row),
-                supports_fast_mode=_flag(row.get("supportsFastMode")),
-                supports_auto_mode=_flag(row.get("supportsAutoMode")),
-            )
+        declaration = ModelInfo(
+            id=model_id,
+            display_name=_display_name(model_id, _text(row.get("displayName"))),
+            description=_text(row.get("description")),
+            aliases=previous.aliases if previous else [],
+            declared_efforts=_read_efforts(row),
+            context_window_tokens=read_context_window(row),
+            supports_fast_mode=_flag(row.get("supportsFastMode")),
+            supports_auto_mode=_flag(row.get("supportsAutoMode")),
+        )
+        if previous is None:
+            models[model_id] = declaration
+        else:
+            merge_claude_limits(previous, declaration)
+            if value == model_id:
+                previous.display_name = declaration.display_name
+                previous.description = declaration.description
 
         aliases = models[model_id].aliases
         if value != model_id and value not in aliases:
