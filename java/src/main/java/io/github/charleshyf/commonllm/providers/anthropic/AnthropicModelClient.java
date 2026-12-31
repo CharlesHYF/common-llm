@@ -317,6 +317,10 @@ public final class AnthropicModelClient implements ModelClient {
 		private void handleEvent(JsonNode eventNode, ModelEventEmitter emitter) {
 			String eventType = JsonSupport.textOrNull(eventNode, "type");
 
+			if (stopReason != null && ("message_start".equals(eventType) || eventType != null && eventType.startsWith("content_block_"))) {
+				throw CommonLlmException.of(ErrorCategory.PROVIDER_ERROR, "消息结束后仍有内容", provider);
+			}
+
 			if ("message_start".equals(eventType)) {
 				JsonNode messageNode = eventNode.get("message");
 				model = JsonSupport.textOrNull(messageNode, "model");
@@ -338,7 +342,15 @@ public final class AnthropicModelClient implements ModelClient {
 					block.isClosed = true;
 				}
 			} else if ("message_delta".equals(eventType)) {
-				stopReason = JsonSupport.textOrNull(JsonSupport.fieldOrNull(eventNode, "delta"), "stop_reason");
+				String reason = JsonSupport.textOrNull(JsonSupport.fieldOrNull(eventNode, "delta"), "stop_reason");
+				if (reason != null && !reason.isEmpty()) {
+					if (stopReason != null) {
+						throw CommonLlmException.of(ErrorCategory.PROVIDER_ERROR, "消息重复返回结束原因", provider);
+					}
+
+					stopReason = reason;
+				}
+
 				copyUsage(JsonSupport.fieldOrNull(eventNode, "usage"), true);
 				emitter.getExecution().recordUsage(AnthropicMessagesApi.mapUsage(JsonSupport.toTree(rawUsage)));
 			} else if ("message_stop".equals(eventType)) {

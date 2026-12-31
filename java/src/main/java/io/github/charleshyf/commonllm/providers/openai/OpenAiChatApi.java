@@ -503,6 +503,10 @@ final class OpenAiChatApi {
 		}
 
 		private void handleChoice(JsonNode choiceNode, ModelEventEmitter emitter) {
+			if (vendorFinishReason != null) {
+				throw CommonLlmException.of(ErrorCategory.PROVIDER_ERROR, "模型候选结束后仍有响应", provider);
+			}
+
 			JsonNode deltaNode = JsonSupport.fieldOrNull(choiceNode, "delta");
 			String reasoningContent = JsonSupport.textOrNull(deltaNode, REASONING_CONTENT_FIELD);
 
