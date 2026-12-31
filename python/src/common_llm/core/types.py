@@ -218,6 +218,17 @@ class Reasoning(ContractModel):
         if protocol == "claude_code" and self.fast is not None:
             return None
 
+        if protocol in ("anthropic", "gemini"):
+            accelerated = "fast" if protocol == "anthropic" else "priority"
+            selected = self.service_tier
+            if self.fast is not None:
+                selected = accelerated if self.fast else "standard"
+
+            if selected not in (accelerated, "standard") or (selected == accelerated and model and model.service_tiers and accelerated not in model.service_tiers):
+                raise build_error(ErrorCategory.CONFIG_INVALID, "模型不支持请求的速度", provider=provider)
+
+            return selected
+
         if protocol not in ("codex", "openai"):
             raise build_error(ErrorCategory.CONFIG_INVALID, "当前协议不支持该服务等级", provider=provider)
 
