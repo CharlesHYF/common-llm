@@ -13,6 +13,7 @@ import java.util.Map;
  */
 public final class AgentResult {
 
+	private List<AgentArtifact> artifacts = List.of();
 	private ExecutionInfo execution = new ExecutionInfo();
 
 	@com.fasterxml.jackson.annotation.JsonIgnore
@@ -64,7 +65,7 @@ public final class AgentResult {
 	}
 
 	AgentResult withTiming(Long firstTextMs, Long reasoningMs, Long elapsedMs) {
-		return new AgentResult(runId, sessionId, status, finalText, events, usage, exitCode, error, reasoningParts, firstTextMs, reasoningMs, elapsedMs).withExecution(execution);
+		return new AgentResult(runId, sessionId, status, finalText, events, usage, exitCode, error, reasoningParts, firstTextMs, reasoningMs, elapsedMs).withExecution(execution).withArtifacts(artifacts);
 	}
 
 	private AgentResult(String runId, String sessionId, AgentStatus status, String finalText, List<AgentEvent> events, AgentUsage usage, Integer exitCode, ErrorInfo error, List<AgentReasoningPart> parts, Long firstTextMs, Long reasoningMs, Long elapsedMs) {
@@ -86,7 +87,16 @@ public final class AgentResult {
 	 * 返回附带事件列表与退出码的新结果
 	 */
 	public AgentResult withEventsAndExitCode(List<AgentEvent> collectedEvents, Integer processExitCode) {
-		return new AgentResult(runId, sessionId, status, finalText, collectedEvents, usage, processExitCode, error, reasoningParts, firstTextMs, reasoningMs, elapsedMs).withExecution(execution);
+		return new AgentResult(runId, sessionId, status, finalText, collectedEvents, usage, processExitCode, error, reasoningParts, firstTextMs, reasoningMs, elapsedMs).withExecution(execution).withArtifacts(artifacts);
+	}
+
+	public List<AgentArtifact> getArtifacts() {
+		return artifacts;
+	}
+
+	AgentResult withArtifacts(List<AgentArtifact> values) {
+		artifacts = List.copyOf(values);
+		return this;
 	}
 
 	public String getRunId() {
@@ -132,6 +142,10 @@ public final class AgentResult {
 		if (!reasoningParts.isEmpty()) {
 			contractMap.put("reasoningParts", reasoningParts);
 		}
+		if (!artifacts.isEmpty()) {
+			contractMap.put("artifacts", artifacts);
+		}
+
 		contractMap.put("status", status.getValue());
 		contractMap.put("finalText", finalText);
 

@@ -3,6 +3,7 @@ package io.github.charleshyf.commonllm.agents.codex;
 import io.github.charleshyf.commonllm.config.AgentConfig;
 import io.github.charleshyf.commonllm.core.AgentCapability;
 import io.github.charleshyf.commonllm.core.CliSession;
+import io.github.charleshyf.commonllm.core.RestrictedRun;
 import io.github.charleshyf.commonllm.core.LoginStatus;
 import io.github.charleshyf.commonllm.core.AgentClient;
 import io.github.charleshyf.commonllm.core.AgentEventType;
@@ -86,6 +87,10 @@ public final class CodexAgentClient implements AgentClient {
 
 	@Override
 	public AgentResult run(AgentRequest request) {
+		if (request.isRestricted()) {
+			return AgentResultCollector.collect(runStream(request), config.shouldCollectEvents());
+		}
+
 		CodexRun codexRun;
 
 		try {
@@ -104,6 +109,15 @@ public final class CodexAgentClient implements AgentClient {
 	@Override
 	public AgentStream runStream(AgentRequest request) {
 		try {
+			if (request.isRestricted()) {
+				if (isClosed) {
+					throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "客户端关闭后不能执行任务", config.getName());
+				}
+
+				String traceId = request.getTraceId() != null ? request.getTraceId() : idGenerator.newTraceId();
+				return RestrictedRun.start(request, config, this, runTracker, traceId, idGenerator.newRunId());
+			}
+
 			return startRun(request).getStream();
 		} catch (CommonLlmException exception) {
 			return buildFailedStream(request, exception);

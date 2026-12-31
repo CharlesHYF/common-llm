@@ -1,0 +1,513 @@
+package io.github.charleshyf.commonllm.core;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.github.charleshyf.commonllm.config.AgentConfig;
+import io.github.charleshyf.commonllm.core.process.AgentRunTracker;
+
+import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * 在独立目录执行单轮 CLI 请求并校验线程、沙箱和本轮图片
+ * 创建日期：2026-12-31
+ * 修改日期：2026-12-31
+ */
+public final class RestrictedRun {
+	private static final int MAX_IMAGE = 10 * 1024 * 1024;
+	private final AgentConfig config;
+	private final AgentRequest request;
+	private final AgentEventEmitter emitter;
+	private final AgentRunTracker tracker;
+	private final ExecutionInfo execution;
+	private final double seconds;
+	private long remaining;
+	private volatile Process process;
+	private volatile boolean isCancelled;
+	private volatile boolean isTimedOut;
+	private Thread worker;
+	private OutputStream input;
+	private InputStream replies;
+	private Path output;
+	private AgentUsage usage;
+	private AgentArtifact artifact;
+	private String text = "";
+
+	private RestrictedRun(AgentConfig config, AgentRequest request, AgentEventEmitter emitter, AgentRunTracker tracker) {
+		this.config = config;
+		this.request = request;
+		this.emitter = emitter;
+		this.tracker = tracker;
+		this.execution = emitter.getExecution();
+		seconds = request.getTimeoutSeconds() == null ? config.getTimeoutSeconds() : request.getTimeoutSeconds();
+		remaining = config.getMaxOutputBytes();
+	}
+
+	public static AgentStream start(AgentRequest request, AgentConfig config, Object client, AgentRunTracker tracker, String traceId, String runId) {
+		AgentEventBuffer buffer = new AgentEventBuffer(config.getMaxBufferedEvents());
+		AgentEventEmitter emitter = new AgentEventEmitter(traceId, runId, config.getName(), buffer);
+		RestrictedRun run = new RestrictedRun(config, request, emitter, tracker);
+		run.validate(client);
+		tracker.acquire();
+		run.worker = new Thread(run::execute, "common-llm-cli");
+		run.worker.setDaemon(true);
+		tracker.register(runId, run::cancel, run::cancel);
+		run.worker.start();
+		return new BufferedAgentStream(runId, buffer, run::cancel);
+	}
+
+	private CommonLlmException invalid() {
+		return CommonLlmException.of(ErrorCategory.CLI_PROTOCOL_ERROR, "受限 CLI 响应不完整", config.getName());
+	}
+
+	private CommonLlmException denied() {
+		return CommonLlmException.of(ErrorCategory.SANDBOX_DENIED, "CLI 未满足受限执行要求", config.getName());
+	}
+
+	private void validate(Object client) {
+		CommonLlmException conflict = CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "受限模式与请求或配置冲突", config.getName());
+		if (!config.getName().equals(request.getAgent()) || request.getPrompt() == null || request.getPrompt().isBlank() || !Double.isFinite(seconds) || seconds <= 0
+			|| !("ephemeral".equals(request.getExecutionMode()) || "ephemeral_image".equals(request.getExecutionMode()))
+			|| !("isolated".equals(request.getScope()) || "current_account".equals(request.getScope()))
+			|| request.getSessionId() != null || request.getWorkingDirectory() != null || request.getPermissionMode() != null
+			|| (request.getSandboxMode() != null && !"read-only".equals(request.getSandboxMode()))
+			|| (request.getAllowedTools() != null && !request.getAllowedTools().isEmpty()) || (request.getEnvAllowlist() != null && !request.getEnvAllowlist().isEmpty())
+			|| !request.getNativeOptions().isEmpty() || !config.getNativeOptions().isEmpty() || !config.getAllowedTools().isEmpty() || !config.getEnvAllowlist().isEmpty()) {
+			throw conflict;
+		}
+
+		request.validateReasoning(Map.of(), client);
+		Reasoning reasoning = request.getReasoning();
+		if (reasoning != null) {
+			if (Boolean.TRUE.equals(reasoning.getUltracode()) || reasoning.shouldIncludeContent() || reasoning.getBudgetTokens() != null || reasoning.getSummaryMode() != null) {
+				throw CommonLlmException.of(ErrorCategory.SDK_UNSUPPORTED_FEATURE, "受限模式仅支持速度和思考档位", config.getName());
+			}
+
+			execution.recordRequest(reasoning.resolveTier(config.getName(), request.getModelInfo(), config.getName()));
+			if ("claude_code".equals(config.getName()) && reasoning.getFast() != null) {
+				execution.recordRequest(reasoning.getFast() ? "fast" : "standard");
+			}
+		}
+
+		if ("ephemeral_image".equals(request.getExecutionMode())) {
+			if (!"codex".equals(config.getName()) || request.getOutputDirectory() == null) {
+				throw conflict;
+			}
+
+			Path folder = Path.of(request.getOutputDirectory());
+			if (!folder.isAbsolute() || !Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) {
+				throw conflict;
+			}
+
+			try {
+				output = folder.toRealPath();
+			} catch (IOException exception) {
+				throw conflict;
+			}
+		} else if (request.getOutputDirectory() != null) {
+			throw conflict;
+		}
+	}
+
+	private void cancel() {
+		isCancelled = true;
+		stop();
+	}
+
+	private void stop() {
+		worker.interrupt();
+		Process current = process;
+		if (current != null) {
+			current.destroyForcibly();
+		}
+	}
+
+	private void execute() {
+		var timer = Executors.newSingleThreadScheduledExecutor();
+		timer.schedule(() -> {
+			isTimedOut = true;
+			stop();
+		}, Math.max(1, (long) (seconds * 1000)), TimeUnit.MILLISECONDS);
+		ErrorInfo failure = null;
+		try (CliSession session = new CliSession(config, seconds)) {
+			session.verifyProgram();
+			if ("current_account".equals(request.getScope())) {
+				if (!"authenticated".equals(session.checkIdentity().status())) {
+					throw CommonLlmException.of(ErrorCategory.AUTH_FAILED, "指定 CLI 没有可用的本机登录", config.getName());
+				}
+			} else {
+				session.environment.put("CLAUDE_CONFIG_DIR", session.home.toString());
+				if (AgentConfig.AUTH_MODE_API_KEY.equals(config.getAuthMode())) {
+					session.environment.put(session.isCodex ? "CODEX_API_KEY" : "ANTHROPIC_API_KEY", config.getApiKey());
+				}
+			}
+
+			runProcess(session);
+		} catch (CommonLlmException exception) {
+			failure = exception.getErrorInfo();
+		} catch (IOException | RuntimeException exception) {
+			failure = invalid().getErrorInfo();
+		} finally {
+			timer.shutdownNow();
+			tracker.release(emitter.getRunId());
+		}
+
+		if (artifact != null && (isCancelled || isTimedOut || failure != null)) {
+			try {
+				Files.deleteIfExists(Path.of(artifact.path()));
+			} catch (IOException exception) {
+				failure = denied().getErrorInfo();
+			}
+		}
+
+		if (isTimedOut) {
+			failure = ErrorInfo.builder(ErrorCategory.TIMEOUT, "受限任务超时").provider(config.getName()).build();
+		}
+
+		if (isCancelled) {
+			emitter.emit(AgentEvent.builder(AgentEventType.CANCELLED));
+		} else if (failure != null) {
+			emitter.emit(AgentEvent.builder(AgentEventType.FAILED).error(failure));
+		} else {
+			AgentResult result = new AgentResult(emitter.getRunId(), null, AgentStatus.COMPLETED, text, null, usage, null, null);
+			if (artifact != null) {
+				result.withArtifacts(List.of(artifact));
+			}
+
+			emitter.emit(AgentEvent.builder(AgentEventType.COMPLETED).result(result));
+		}
+	}
+
+	private void runProcess(CliSession session) throws IOException {
+		List<String> args = new ArrayList<>();
+		if (session.isCodex) {
+			String policy = "[analytics]\nenabled = false\n[features]\napps = false\nplugins = false\ntool_suggest = false\nimage_generation = ";
+			Files.writeString(session.home.resolve("config.toml"), policy + (output != null) + "\n");
+			args.add("app-server");
+		} else {
+			List<String> options = Arrays.asList(session.readProbe("--help").split("\\s+"));
+			if (!options.containsAll(List.of("--tools", "--no-session-persistence", "--strict-mcp-config", "--permission-mode"))) {
+				throw CommonLlmException.of(ErrorCategory.SDK_UNSUPPORTED_FEATURE, "CLI 未声明受限执行参数", config.getName());
+			}
+
+			args.addAll(List.of("--print", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json", "--no-session-persistence", "--tools", "",
+				"--strict-mcp-config", "--mcp-config", "{\"mcpServers\":{}}", "--setting-sources", "", "--disable-slash-commands", "--permission-mode", "dontAsk"));
+			if (request.getModel() != null) {
+				args.addAll(List.of("--model", request.getModel()));
+			}
+
+			Reasoning reasoning = request.getReasoning();
+			if (reasoning != null && reasoning.getFast() != null) {
+				args.addAll(List.of("--settings", JsonSupport.toJson(Map.of("fastMode", reasoning.getFast()))));
+			}
+
+			if (reasoning != null && reasoning.getEffort() != null) {
+				args.addAll(List.of("--effort", reasoning.getEffort().getValue()));
+			}
+		}
+
+		process = session.buildProcess(args).redirectError(ProcessBuilder.Redirect.DISCARD).start();
+		try {
+			input = process.getOutputStream();
+			replies = new BufferedInputStream(process.getInputStream());
+			emitter.emit(AgentEvent.builder(AgentEventType.STARTED).field("model", request.getModel()).field("workingDirectory", session.home.toString()));
+			if (session.isCodex) {
+				runCodex(session.home);
+			} else {
+				runClaude();
+			}
+		} finally {
+			process.destroyForcibly().onExit().join();
+		}
+	}
+
+	private void send(Object packet, boolean isTask) throws IOException {
+		byte[] bytes = JsonSupport.mapper().writeValueAsBytes(packet);
+		if (isCancelled || isTimedOut) {
+			throw invalid();
+		}
+
+		if (isTask) {
+			execution.recordDispatch("unknown");
+		}
+
+		input.write(bytes);
+		input.write('\n');
+		input.flush();
+		if (isTask) {
+			execution.recordDispatch("sent");
+		}
+	}
+
+	private JsonNode read() throws IOException {
+		ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+		while (--remaining >= 0 && buffer.size() < config.getMaxLineBytes()) {
+			int value = replies.read();
+			if (value < 0) {
+				throw invalid();
+			}
+
+			if (value == '\n') {
+				return JsonSupport.mapper().readTree(buffer.toByteArray());
+			}
+
+			buffer.write(value);
+		}
+
+		throw invalid();
+	}
+
+	private JsonNode call(int index, String method, Object params) throws IOException {
+		send(Map.of("id", index, "method", method, "params", params), "turn/start".equals(method));
+		while (true) {
+			JsonNode reply = read();
+			if (reply.has("method") && reply.has("id")) {
+				throw denied();
+			}
+
+			if (reply.path("id").asInt(-1) == index) {
+				if (!reply.path("result").isObject() || reply.hasNonNull("error")) {
+					throw invalid();
+				}
+
+				return reply.get("result");
+			}
+		}
+	}
+
+	private void finish(String reason, boolean success) {
+		execution.recordTerminal(reason, !success);
+		if (!success) {
+			throw CommonLlmException.of(ErrorCategory.PROVIDER_ERROR, "CLI 明确返回任务失败", config.getName());
+		}
+	}
+
+	private void runClaude() throws IOException {
+		send(Map.of("type", "control_request", "request_id", "init", "request", Map.of("subtype", "initialize")), false);
+		JsonNode packet = read();
+		while ("system".equals(packet.path("type").asText())) {
+			packet = read();
+		}
+
+		JsonNode response = packet.path("response");
+		if (!"control_response".equals(packet.path("type").asText()) || !"init".equals(response.path("request_id").asText()) || !"success".equals(response.path("subtype").asText())) {
+			throw denied();
+		}
+
+		ObjectNode message = JsonSupport.newObject();
+		message.put("type", "user");
+		message.put("session_id", "");
+		message.putNull("parent_tool_use_id");
+		message.putObject("message").put("role", "user").put("content", request.getPrompt());
+		send(message, true);
+		while (true) {
+			JsonNode reply = read();
+			String type = reply.path("type").asText();
+			if ("control_request".equals(type) || !reply.path("tools").isEmpty()) {
+				throw denied();
+			}
+
+			if ("result".equals(type)) {
+				JsonNode row = reply.path("usage");
+				if (row.isObject()) {
+					Long inputs = JsonSupport.longOrNull(row, "input_tokens");
+					Long cached = JsonSupport.longOrNull(row, "cache_read_input_tokens");
+					Long written = JsonSupport.longOrNull(row, "cache_creation_input_tokens");
+					Long outputs = JsonSupport.longOrNull(row, "output_tokens");
+					if (inputs != null) {
+						inputs += (cached == null ? 0 : cached) + (written == null ? 0 : written);
+					}
+
+					Long total = inputs != null && outputs != null ? inputs + outputs : null;
+					usage = new AgentUsage(inputs, outputs, cached, null, total, null, null, written);
+					execution.recordTier(JsonSupport.textOrNull(row, "speed"));
+					emitter.emit(AgentEvent.builder(AgentEventType.USAGE).usage(usage));
+				}
+
+				String reason = reply.path("subtype").asText();
+				finish(reason, "success".equals(reason) && reply.path("is_error").isBoolean() && !reply.path("is_error").asBoolean());
+				text = reply.path("result").asText("");
+				return;
+			}
+		}
+	}
+
+	private void runCodex(Path home) throws IOException {
+		call(1, "initialize", Map.of("clientInfo", Map.of("name", "common-llm", "version", "1")));
+		send(Map.of("method", "initialized"), false);
+		if ("current_account".equals(request.getScope())) {
+			JsonNode account = call(2, "account/read", Map.of("refreshToken", false));
+			if (account.path("requiresOpenaiAuth").asBoolean() && !account.hasNonNull("account")) {
+				throw CommonLlmException.of(ErrorCategory.AUTH_FAILED, "CLI 未登录", config.getName());
+			}
+		}
+
+		ObjectNode params = JsonSupport.newObject();
+		params.put("model", request.getModel());
+		params.put("ephemeral", true);
+		params.put("sandbox", "read-only");
+		params.put("approvalPolicy", "never");
+		ObjectNode options = params.putObject("config");
+		options.put("features.image_generation", output != null);
+		options.put("tools.experimental_request_user_input.enabled", false);
+		options.put("tools.update_plan.enabled", false);
+		options.put("web_search", "disabled");
+		options.putObject("mcp_servers");
+		for (String key : List.of("shell_tool", "unified_exec", "goals", "multi_agent", "multi_agent_v2", "view_image", "apps", "plugins", "tool_suggest", "apply_patch_freeform", "js_repl", "web_search_request", "request_rule", "memories")) {
+			options.put("features." + key, false);
+		}
+
+		JsonNode start = call(3, "thread/start", params);
+		JsonNode thread = start.path("thread");
+		JsonNode sandbox = start.path("sandbox");
+		String threadId = thread.path("id").asText("");
+		if (threadId.isBlank() || !JsonSupport.isTrue(thread, "ephemeral") || !"readOnly".equals(sandbox.path("type").asText())
+			|| !sandbox.path("networkAccess").isBoolean() || sandbox.path("networkAccess").asBoolean()
+			|| !List.of("never", "on-request").contains(start.path("approvalPolicy").asText())) {
+			throw denied();
+		}
+
+		for (JsonNode values : List.of(thread.path("turns"), start.path("tools"), start.path("dynamicTools"))) {
+			if (!values.isMissingNode() && !values.isNull() && (!values.isArray() || !values.isEmpty())) {
+				throw denied();
+			}
+		}
+
+		ObjectNode task = JsonSupport.newObject();
+		task.put("threadId", threadId);
+		task.putArray("input").addObject().put("type", "text").put("text", request.getPrompt()).putArray("text_elements");
+		if (execution.getRequestedServiceTier() != null) {
+			task.put("serviceTierForTurn", execution.getRequestedServiceTier());
+		}
+
+		if (request.getReasoning() != null && request.getReasoning().getEffort() != null) {
+			task.put("effort", request.getReasoning().getEffort().getValue());
+		}
+
+		String turnId = call(4, "turn/start", task).path("turn").path("id").asText("");
+		if (turnId.isBlank()) {
+			throw invalid();
+		}
+
+		readTurn(home, threadId, turnId);
+	}
+
+	private void readTurn(Path home, String threadId, String turnId) throws IOException {
+		String imageId = null;
+		JsonNode image = null;
+		while (true) {
+			JsonNode packet = read();
+			String method = packet.path("method").asText("");
+			JsonNode event = packet.path("params");
+			if (packet.has("id") || ("remoteControl/status/changed".equals(method) && !"disabled".equals(event.path("status").asText()))) {
+				throw denied();
+			}
+
+			if (!List.of("turn/completed", "thread/tokenUsage/updated", "item/started", "item/completed").contains(method)) {
+				continue;
+			}
+
+			if (!threadId.equals(event.path("threadId").asText())) {
+				throw denied();
+			}
+
+			if ("turn/completed".equals(method)) {
+				JsonNode turn = event.path("turn");
+				if (!turnId.equals(turn.path("id").asText()) || !turn.hasNonNull("status")) {
+					throw invalid();
+				}
+
+				String status = turn.path("status").asText();
+				execution.recordTier(JsonSupport.textOrNull(turn, "serviceTier"));
+				if ("completed".equals(status) && output != null) {
+					if (image == null) {
+						throw invalid();
+					}
+
+					saveImage(home, threadId, turnId, imageId, image);
+				}
+
+				finish(status, "completed".equals(status));
+				return;
+			}
+
+			if (!turnId.equals(event.path("turnId").asText())) {
+				throw denied();
+			}
+
+			if ("thread/tokenUsage/updated".equals(method)) {
+				JsonNode counts = event.path("tokenUsage").path("total");
+				usage = new AgentUsage(JsonSupport.longOrNull(counts, "inputTokens"), JsonSupport.longOrNull(counts, "outputTokens"),
+					JsonSupport.longOrNull(counts, "cachedInputTokens"), JsonSupport.longOrNull(counts, "reasoningOutputTokens"), JsonSupport.longOrNull(counts, "totalTokens"), null, null);
+				emitter.emit(AgentEvent.builder(AgentEventType.USAGE).usage(usage));
+				continue;
+			}
+
+			JsonNode block = event.path("item");
+			String type = block.path("type").asText();
+			if ("agentMessage".equals(type) && "item/completed".equals(method)) {
+				text = block.path("text").asText("");
+			} else if ("imageGeneration".equals(type) && output != null) {
+				String id = block.path("id").asText("");
+				if (id.isBlank() || image != null) {
+					throw invalid();
+				}
+
+				if ("item/started".equals(method) && imageId == null) {
+					imageId = id;
+				} else if ("item/completed".equals(method) && id.equals(imageId) && "completed".equals(block.path("status").asText())) {
+					image = block;
+				} else {
+					throw invalid();
+				}
+			} else if (!List.of("agentMessage", "userMessage", "reasoning").contains(type)) {
+				throw denied();
+			}
+		}
+	}
+
+	private void saveImage(Path home, String threadId, String turnId, String imageId, JsonNode image) throws IOException {
+		Path source = Path.of(image.path("savedPath").asText(""));
+		Path folder = home.resolve("generated_images").resolve(threadId);
+		if (!threadId.matches("[\\w-]+") || !folder.equals(source.getParent()) || !source.toString().endsWith(".png") || !folder.toRealPath().equals(folder) || !output.toRealPath().equals(output)) {
+			throw denied();
+		}
+
+		BasicFileAttributes info = Files.readAttributes(source, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+		if (!info.isRegularFile() || info.size() <= 8 || info.size() > MAX_IMAGE || !Integer.valueOf(1).equals(Files.getAttribute(source, "unix:nlink", LinkOption.NOFOLLOW_LINKS))) {
+			throw denied();
+		}
+
+		byte[] content;
+		try (InputStream file = Files.newInputStream(source, LinkOption.NOFOLLOW_LINKS)) {
+			content = file.readNBytes(MAX_IMAGE + 1);
+		}
+
+		if (content.length != info.size() || !Arrays.equals(Arrays.copyOf(content, 8), "\u0089PNG\r\n\u001a\n".getBytes(StandardCharsets.ISO_8859_1))) {
+			throw denied();
+		}
+
+		Path target = Files.createTempFile(output, "common-llm-", ".png");
+		try {
+			Files.write(target, content, LinkOption.NOFOLLOW_LINKS);
+			artifact = new AgentArtifact(threadId, turnId, imageId, "image/png", target.toString());
+		} catch (IOException exception) {
+			Files.deleteIfExists(target);
+			throw exception;
+		}
+	}
+}

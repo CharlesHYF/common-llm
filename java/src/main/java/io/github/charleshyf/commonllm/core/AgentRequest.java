@@ -15,6 +15,9 @@ public final class AgentRequest {
 
 	private final ModelInfo modelInfo;
 	private final Reasoning reasoning;
+	private final String executionMode;
+	private final String scope;
+	private final String outputDirectory;
 	private final String agent;
 	private final String prompt;
 	private final String workingDirectory;
@@ -32,6 +35,9 @@ public final class AgentRequest {
 	private AgentRequest(Builder builder) {
 		this.modelInfo = builder.modelInfo;
 		this.reasoning = builder.reasoning;
+		this.executionMode = builder.executionMode;
+		this.scope = builder.scope;
+		this.outputDirectory = builder.outputDirectory;
 		this.agent = builder.agent;
 		this.prompt = builder.prompt;
 		this.workingDirectory = builder.workingDirectory;
@@ -112,6 +118,22 @@ public final class AgentRequest {
 		return new Builder();
 	}
 
+	public boolean isRestricted() {
+		return !"standard".equals(executionMode) || !"isolated".equals(scope) || outputDirectory != null;
+	}
+
+	public String getExecutionMode() {
+		return executionMode;
+	}
+
+	public String getScope() {
+		return scope;
+	}
+
+	public String getOutputDirectory() {
+		return outputDirectory;
+	}
+
 	public String getAgent() {
 		return agent;
 	}
@@ -172,6 +194,9 @@ public final class AgentRequest {
 	 */
 	public Builder toBuilder() {
 		Builder builder = new Builder();
+		builder.executionMode = executionMode;
+		builder.scope = scope;
+		builder.outputDirectory = outputDirectory;
 		builder.agent = agent;
 		builder.prompt = prompt;
 		builder.workingDirectory = workingDirectory;
@@ -208,6 +233,9 @@ public final class AgentRequest {
 	 */
 	public static final class Builder {
 
+		private String executionMode = "standard";
+		private String scope = "isolated";
+		private String outputDirectory = null;
 		private String agent;
 		private String prompt;
 		private String workingDirectory;
@@ -223,6 +251,21 @@ public final class AgentRequest {
 		private ApprovalHandler approvalHandler;
 
 		private Reasoning reasoning;
+
+		public Builder executionMode(String value) {
+			this.executionMode = value;
+			return this;
+		}
+
+		public Builder scope(String value) {
+			this.scope = value;
+			return this;
+		}
+
+		public Builder outputDirectory(String value) {
+			this.outputDirectory = value;
+			return this;
+		}
 
 		public Builder reasoning(Reasoning reasoning) {
 			this.reasoning = reasoning;
