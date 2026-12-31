@@ -502,6 +502,9 @@ class AnthropicModelClient(BaseModelClient):
 
                 event = dump_sdk_object(raw_event)
                 event_type = event.get("type")
+                if stop_reason and event_type in ("message_start", "content_block_start", "content_block_delta", "content_block_stop"):
+                    raise invalid
+
                 if event_type == "message_start":
                     message = read_mapping(event, "message")
                     for key, value in read_mapping(message, "usage").items():
@@ -572,7 +575,11 @@ class AnthropicModelClient(BaseModelClient):
 
                         blocks[block_index]["closed"] = True
                 elif event_type == "message_delta":
-                    stop_reason = read_mapping(event, "delta").get("stop_reason")
+                    reason = read_mapping(event, "delta").get("stop_reason")
+                    if reason and stop_reason:
+                        raise invalid
+
+                    stop_reason = reason or stop_reason
                     # message_delta 的非空用量字段覆盖 message_start 中的值
                     for key, value in read_mapping(event, "usage").items():
                         if value is not None:

@@ -541,6 +541,9 @@ class OpenAiChatClient(OpenAiBaseClient):
                     if choice.get("index") not in (None, 0):
                         continue
 
+                    if finish_reason:
+                        raise build_error(ErrorCategory.PROVIDER_ERROR, "模型候选结束后仍有响应", provider=self.name, request_id=request_id)
+
                     delta = read_mapping(choice, "delta")
                     reasoning_content = delta.get("reasoning_content")
                     if reasoning_content:
