@@ -36,8 +36,44 @@ public record ModelInfo(
 	String resolvedId,
 	Boolean isPinned,
 	@com.fasterxml.jackson.annotation.JsonIgnore ModelOrigin origin,
-	@com.fasterxml.jackson.annotation.JsonIgnore List<String> allowedEfforts
+	@com.fasterxml.jackson.annotation.JsonIgnore List<String> allowedEfforts,
+	@com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) Long contextWindowTokens
 ) {
+	public ModelInfo(
+		String id,
+		String displayName,
+		String description,
+		List<String> aliases,
+		boolean isDefault,
+		List<String> declaredEfforts,
+		Boolean supportsFastMode,
+		Boolean supportsAutoMode,
+		String defaultEffort,
+		Map<String, String> effortDescriptions,
+		List<String> methods,
+		List<String> serviceTiers,
+		Long maxInputTokens,
+		Long maxOutputTokens,
+		List<String> selectableEfforts,
+		String lifecycle,
+		String version,
+		Map<String, Boolean> capabilities,
+		String provider,
+		String sourceType,
+		String source,
+		String requestedModel,
+		String resolvedId,
+		Boolean isPinned,
+		ModelOrigin origin,
+		List<String> allowedEfforts
+	) {
+		this(id, displayName, description, aliases, isDefault, declaredEfforts, supportsFastMode, supportsAutoMode, defaultEffort, effortDescriptions, methods, serviceTiers, maxInputTokens, maxOutputTokens, selectableEfforts, lifecycle, version, capabilities, provider, sourceType, source, requestedModel, resolvedId, isPinned, origin, allowedEfforts, null);
+	}
+
+	public ModelInfo withContextWindow(Long tokens) {
+		return new ModelInfo(id, displayName, description, aliases, isDefault, declaredEfforts, supportsFastMode, supportsAutoMode, defaultEffort, effortDescriptions, methods, serviceTiers, maxInputTokens, maxOutputTokens, selectableEfforts, lifecycle, version, capabilities, provider, sourceType, source, requestedModel, resolvedId, isPinned, origin, allowedEfforts, tokens);
+	}
+
 	public ModelInfo(String id, String displayName, String description, List<String> aliases, boolean isDefault, List<String> declaredEfforts, Boolean supportsFastMode, Boolean supportsAutoMode, String defaultEffort, Map<String, String> effortDescriptions, List<String> methods, List<String> serviceTiers, Long maxInputTokens, Long maxOutputTokens, List<String> selectableEfforts) {
 		this(id, displayName, description, aliases, isDefault, declaredEfforts, supportsFastMode, supportsAutoMode, defaultEffort, effortDescriptions, methods, serviceTiers, maxInputTokens, maxOutputTokens, selectableEfforts, null, null, Map.of(), null, null, null, null, null, null, null, null);
 	}
@@ -50,7 +86,7 @@ public record ModelInfo(
 			pinned = true;
 		}
 
-		return new ModelInfo(id, displayName, description, aliases, isDefault, declaredEfforts, supportsFastMode, supportsAutoMode, defaultEffort, effortDescriptions, methods, serviceTiers, maxInputTokens, maxOutputTokens, selectableEfforts, lifecycle, version, capabilities, provider, sourceType, source, requested, id, pinned, binding, allowedEfforts);
+		return new ModelInfo(id, displayName, description, aliases, isDefault, declaredEfforts, supportsFastMode, supportsAutoMode, defaultEffort, effortDescriptions, methods, serviceTiers, maxInputTokens, maxOutputTokens, selectableEfforts, lifecycle, version, capabilities, provider, sourceType, source, requested, id, pinned, binding, allowedEfforts, contextWindowTokens);
 	}
 
 	public ModelInfo(String id, String displayName, String description, List<String> aliases, boolean isDefault, List<String> declaredEfforts, Boolean supportsFastMode, Boolean supportsAutoMode) {
@@ -94,7 +130,7 @@ public record ModelInfo(
 		}
 
 		return new ModelInfo(id, displayName, description, aliases, isDefault, declaredEfforts, supportsFastMode, supportsAutoMode,
-			defaultEffort, effortDescriptions, methods, serviceTiers, maxInputTokens, maxOutputTokens, selectableEfforts == null ? null : levels, lifecycle, version, capabilities, provider, sourceType, source, requestedModel, resolvedId, isPinned, origin, List.copyOf(allowed));
+			defaultEffort, effortDescriptions, methods, serviceTiers, maxInputTokens, maxOutputTokens, selectableEfforts == null ? null : levels, lifecycle, version, capabilities, provider, sourceType, source, requestedModel, resolvedId, isPinned, origin, List.copyOf(allowed), contextWindowTokens);
 	}
 
 	public void validateSelection(String instance, String kind, String name, Reasoning reasoning, Object client) {

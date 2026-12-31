@@ -9,6 +9,7 @@ import io.github.charleshyf.commonllm.core.ErrorInfo;
 import io.github.charleshyf.commonllm.core.JsonSupport;
 import io.github.charleshyf.commonllm.core.CatalogOptions;
 import io.github.charleshyf.commonllm.core.ModelCatalog;
+import io.github.charleshyf.commonllm.core.CatalogPages;
 import io.github.charleshyf.commonllm.core.ModelInfo;
 import io.github.charleshyf.commonllm.core.process.CommandRunner;
 import io.github.charleshyf.commonllm.core.process.ExecutableResolver;
@@ -275,7 +276,7 @@ public final class ClaudeModelCatalog implements ProcessOutputHandler {
 			JsonNode row = entry.getValue();
 			boolean isDefault = id.equals(defaultId) || aliases.get(id).contains(defaultId);
 			models.add(new ModelInfo(id, displayName(id, text(row, "displayName")), text(row, "description"), aliases.get(id), isDefault,
-				readEfforts(row), flag(row, "supportsFastMode"), flag(row, "supportsAutoMode")));
+				readEfforts(row), flag(row, "supportsFastMode"), flag(row, "supportsAutoMode")).withContextWindow(CatalogPages.readContextWindow(row)));
 		}
 
 		return new ModelCatalog(AGENT, "cli", "list_models", scope, isComplete ? "complete" : "partial", models,

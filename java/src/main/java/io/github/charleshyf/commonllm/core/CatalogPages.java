@@ -170,7 +170,8 @@ public final class CatalogPages {
 					continue;
 				}
 
-				models.putIfAbsent(model.id(), model);
+				ModelInfo previous = models.get(model.id());
+				models.put(model.id(), previous == null ? model : mergeDeclarations(previous, model, kind));
 			}
 
 			cursor = null;
@@ -215,6 +216,86 @@ public final class CatalogPages {
 		return value.isIntegralNumber() && value.asLong() > 0 ? value.asLong() : null;
 	}
 
+	public static Long readContextWindow(JsonNode row) {
+		long percent = 100;
+		for (String key : List.of("effective_context_window_percent", "effectiveContextWindowPercent")) {
+			if (row.has(key)) {
+				JsonNode value = row.get(key);
+				if (!value.isIntegralNumber() || !value.canConvertToLong() || value.longValue() <= 0 || value.longValue() > 100) {
+					return null;
+				}
+
+				percent = value.longValue();
+				break;
+			}
+		}
+
+		for (String key : List.of("context_window", "contextWindow", "contextWindowTokens", "max_context_window")) {
+			if (row.has(key)) {
+				JsonNode value = row.get(key);
+				if (!value.isIntegralNumber() || !value.canConvertToLong() || value.longValue() <= 0 || value.longValue() > 9007199254740991L) {
+					return null;
+				}
+
+				long tokens = value.longValue() * percent / 100;
+				return tokens > 0 ? tokens : null;
+			}
+		}
+
+		return null;
+	}
+
+	private static List<String> intersect(List<String> first, List<String> second) {
+		if (first == null || second == null) {
+			return first == null ? second : first;
+		}
+
+		List<String> result = new ArrayList<>(first);
+		result.retainAll(second);
+		List<String> order = List.of("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent");
+		result.sort((left, right) -> {
+			int comparison = Integer.compare(order.contains(left) ? order.indexOf(left) : order.size(), order.contains(right) ? order.indexOf(right) : order.size());
+			return comparison == 0 ? left.compareTo(right) : comparison;
+		});
+		return result;
+	}
+
+	private static Long minimum(Long first, Long second) {
+		if (first == null || second == null) {
+			return first == null ? second : first;
+		}
+
+		return Math.min(first, second);
+	}
+
+	private static ModelInfo mergeDeclarations(ModelInfo first, ModelInfo second, String kind) {
+		Map<String, Boolean> flags = new LinkedHashMap<>(first.capabilities());
+		for (var entry : second.capabilities().entrySet()) {
+			flags.put(entry.getKey(), entry.getValue() && flags.getOrDefault(entry.getKey(), true));
+		}
+
+		List<String> levels = intersect(first.declaredEfforts(), second.declaredEfforts());
+		String preferred = first.defaultEffort();
+		if (preferred != null && (!preferred.equals(second.defaultEffort()) || levels != null && !levels.contains(preferred))) {
+			preferred = null;
+		}
+
+		Boolean fast = first.supportsFastMode();
+		List<String> tiers = first.serviceTiers();
+		if (fast == null) {
+			fast = second.supportsFastMode();
+			tiers = second.serviceTiers();
+		} else if (second.supportsFastMode() != null) {
+			tiers = intersect(tiers, second.serviceTiers());
+			fast = fast && second.supportsFastMode() && (tiers.contains("fast") || tiers.contains("priority"));
+		}
+
+		return new ModelInfo(first.id(), first.displayName(), first.description(), first.aliases(), first.isDefault(), levels, fast, first.supportsAutoMode(),
+			preferred, first.effortDescriptions(), first.methods(), tiers, minimum(first.maxInputTokens(), second.maxInputTokens()),
+			minimum(first.maxOutputTokens(), second.maxOutputTokens()), ModelInfo.select(levels, kind), first.lifecycle(), first.version(), flags,
+			null, null, null, null, null, null, null, null, minimum(first.contextWindowTokens(), second.contextWindowTokens()));
+	}
+
 	private static ModelInfo model(JsonNode row, String kind) {
 		String id = text(row, "id");
 		List<String> methods = new ArrayList<>();
@@ -231,7 +312,15 @@ public final class CatalogPages {
 			id = text(row, "model");
 		}
 
-		if (id == null || id.isBlank()) {
+		String field = "id";
+		if ("gemini".equals(kind)) {
+			field = "name";
+		} else if ("codex".equals(kind) && text(row, "model") != null) {
+			field = "model";
+		}
+
+		String identity = row.path(field).textValue();
+		if (id == null || id.isBlank() || identity == null || !identity.equals(identity.strip()) || !id.equals(id.strip()) || identity.matches("(?s).*[\\p{Cc}\\p{Cf}].*")) {
 			return null;
 		}
 
@@ -314,8 +403,31 @@ public final class CatalogPages {
 			}
 		}
 
+		for (String key : List.of("tools", "reasoning")) {
+			for (JsonNode flag : List.of(features.path(key), row.path("supports_" + key))) {
+				if (flag.isBoolean()) {
+					capabilities.put(key, flag.booleanValue() && capabilities.getOrDefault(key, true));
+				}
+			}
+		}
+
+		if (row.path("reasoning_efforts").isArray()) {
+			List<String> alternate = new ArrayList<>();
+			for (JsonNode level : row.path("reasoning_efforts")) {
+				if (level.isTextual() && !level.asText().isBlank() && !alternate.contains(level.asText().strip())) {
+					alternate.add(level.asText().strip());
+				}
+			}
+
+			levels = intersect(levels, alternate);
+		}
+
+		if (Boolean.FALSE.equals(capabilities.get("reasoning"))) {
+			levels = List.of();
+		}
+
 		return new ModelInfo(id, label == null ? id : label, text(row, "description"), List.of(), row.path("isDefault").asBoolean(),
 			levels, fast, null, text(row, "defaultReasoningEffort"), descriptions, methods, tiers, limit(row, "inputTokenLimit", "max_input_tokens"),
-			limit(row, "outputTokenLimit", "max_tokens"), ModelInfo.select(levels, kind), text(row, "lifecycle"), text(row, "version"), capabilities, null, null, null, null, null, null, null, null);
+			limit(row, "outputTokenLimit", "max_tokens"), ModelInfo.select(levels, kind), text(row, "lifecycle"), text(row, "version"), capabilities, null, null, null, null, null, null, null, null, readContextWindow(row));
 	}
 }
