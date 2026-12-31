@@ -93,6 +93,25 @@ func isValidChatChoice(raw string) bool {
 	return fields.Index == nil || (*fields.Index >= 0 && *fields.Index <= math.MaxInt32 && math.Trunc(*fields.Index) == *fields.Index)
 }
 
+func isEmptyChatDelta(raw string) bool {
+	if raw == "" {
+		return true
+	}
+
+	var fields map[string]any
+	if json.Unmarshal([]byte(raw), &fields) != nil {
+		return false
+	}
+
+	for _, value := range fields {
+		if value != nil && value != "" {
+			return false
+		}
+	}
+
+	return true
+}
+
 func isValidToolList(field respjson.Field) bool {
 	raw := strings.TrimSpace(field.Raw())
 	return raw == "" || raw == "null" || strings.HasPrefix(raw, "[")
@@ -473,6 +492,10 @@ func (c *Client) streamChat(ctx context.Context, request *core.ModelRequest, pre
 			}
 
 			if finishReason != "" {
+				if strings.TrimSpace(choice.FinishReason) == "" && isEmptyChatDelta(choice.Delta.RawJSON()) {
+					continue
+				}
+
 				yield(builder.ErrorEvent(core.NewError(core.CategoryProviderError, "模型候选结束后仍有响应", c.config.Name)))
 				return
 			}
