@@ -177,7 +177,7 @@ class BaseModelClient(ModelClient):
         reasoning = request.reasoning
         if reasoning is not None:
             is_responses = self.settings.provider_type == "openai" and self.settings.api == "responses"
-            if reasoning.ultracode is not None or (reasoning.summary_mode and not is_responses):
+            if reasoning.ultracode is not None or reasoning.summary_mode == "none" or (reasoning.summary_mode and not is_responses):
                 raise build_error(ErrorCategory.CONFIG_INVALID, "该协议不支持请求的思考选项", provider=self.name)
 
             if reasoning.effort in ("ultra", "persistent") or (
