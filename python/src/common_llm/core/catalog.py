@@ -4,9 +4,10 @@
 创建日期：2026-12-31
 修改日期：2026-12-31
 """
-from pydantic import Field
+from pydantic import Field, PrivateAttr
 
 from common_llm.core.contract import ContractModel
+from common_llm.core.errors import ErrorCategory, build_error
 
 
 class ModelInfo(ContractModel):
@@ -14,6 +15,8 @@ class ModelInfo(ContractModel):
     用具体版本标识模型，未知档位与明确不支持分别表示为 None 和空列表
     """
 
+    _origin: str | None = PrivateAttr(default=None)
+    allowed_efforts: list[str] | None = Field(default=None, exclude=True)
     provider: str | None = None
     source_type: str | None = None
     source: str | None = None
@@ -40,11 +43,25 @@ class ModelInfo(ContractModel):
     selectable_efforts: list[str] | None = None
 
 
+    def validate_selection(self, provider: str, kind: str, name: str | None, effort: str | None, origin: str | None) -> None:
+        if self.provider not in (None, provider) or self.source_type not in (None, kind) or (self.source and not self._origin) or (self._origin and self._origin != origin):
+            raise build_error(ErrorCategory.CONFIG_INVALID, "模型能力来源或配置已失效", provider=provider)
+
+        if name != self.id and name not in self.aliases and not (name == "default" and self.is_default):
+            raise build_error(ErrorCategory.CONFIG_INVALID, "目录模型与请求不一致", provider=provider)
+
+        for levels in (self.declared_efforts, self.selectable_efforts, self.allowed_efforts):
+            if levels is not None and effort and effort not in levels:
+                raise build_error(ErrorCategory.CONFIG_INVALID, "模型不支持请求的思考档位", provider=provider)
+
+
 class ModelCatalog(ContractModel):
     """
     一次查询得到的目录和当前应用的设置
     """
 
+    _origin: str | None = PrivateAttr(default=None)
+    observed_at: int | None = Field(default=None, exclude=True)
     provider: str
     source_type: str
     source: str
@@ -70,6 +87,7 @@ class ModelCatalog(ContractModel):
             return None
 
         result = model.model_copy(deep=True)
+        result.allowed_efforts = None if allowed_efforts is None else list(allowed_efforts)
         result.requested_model = name
         if name != result.id:
             result.is_pinned = False
@@ -95,6 +113,7 @@ class ModelCatalog(ContractModel):
                 allowed.difference_update(("xhigh", "max"))
 
         for model in self.models:
+            model._origin = self._origin
             model.provider = self.provider
             model.source_type = self.source_type
             model.source = self.source

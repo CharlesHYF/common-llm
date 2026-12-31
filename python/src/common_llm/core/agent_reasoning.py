@@ -11,23 +11,17 @@ from common_llm.core.model_support import validate_reasoning
 from common_llm.core.types import AgentRequest
 
 
-def validate_agent_reasoning(request: AgentRequest, options: dict[str, Any]) -> None:
+def validate_agent_reasoning(request: AgentRequest, options: dict[str, Any], origin: str | None = None) -> None:
     reasoning = request.reasoning
+    if request.model_info is not None:
+        request.model_info.validate_selection(request.agent, "cli", request.model, reasoning.effort if reasoning else None, origin)
+
     if reasoning is None:
         return
 
     validate_reasoning(reasoning, request.agent)
     effort = reasoning.effort
-    model = request.model_info
     is_claude = request.agent == "claude_code"
-    if model is not None:
-        if request.model != model.id and request.model not in model.aliases:
-            raise build_error(ErrorCategory.CONFIG_INVALID, "目录模型与请求不一致", provider=request.agent)
-
-        for levels in (model.declared_efforts, model.selectable_efforts):
-            if levels is not None and effort and effort not in levels:
-                raise build_error(ErrorCategory.CONFIG_INVALID, "模型不支持请求的思考档位", provider=request.agent)
-
     if is_claude:
         if reasoning.summary_mode or effort in ("none", "minimal", "ultra", "persistent") or (reasoning.ultracode and effort != "xhigh"):
             raise build_error(ErrorCategory.CONFIG_INVALID, "Claude Code 思考参数无效", provider=request.agent)

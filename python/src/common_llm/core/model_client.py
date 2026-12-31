@@ -10,6 +10,7 @@ from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from contextlib import aclosing
 from typing import Any, Generic, TypeVar
+from uuid import uuid4
 
 from common_llm.core.errors import CommonLlmError, ErrorCategory, build_error, build_error_info
 from common_llm.core.ids import IdFactory, resolve_trace_id
@@ -96,6 +97,8 @@ class ModelClient(ABC):
     单个 Provider 实例的模型调用接口
     """
 
+    origin: str
+
     @property
     @abstractmethod
     def name(self) -> str:
@@ -151,6 +154,7 @@ class BaseModelClient(ModelClient):
     features: tuple[str, ...] = ()
 
     def __init__(self, settings: ProviderSettings, trace_id_factory: IdFactory | None = None) -> None:
+        self.origin = uuid4().hex
         self.settings = settings
         self._trace_id_factory = trace_id_factory
         self._active_requests = 0
@@ -186,6 +190,9 @@ class BaseModelClient(ModelClient):
                 raise build_error(ErrorCategory.CONFIG_INVALID, "该协议不支持请求的思考档位", provider=self.name)
 
         model = resolve_model_name(request, self.settings.default_model, self.name)
+        if request.model_info is not None:
+            request.model_info.validate_selection(self.name, "api", model, reasoning.effort if reasoning else None, self.origin)
+
         extra_body = self.merge_options(request)
         # 公共校验之后、Provider 映射之前拦截未声明 prompt_caching 能力的 Provider
         if not self.supports(FEATURE_PROMPT_CACHING) and has_cache_control(request):

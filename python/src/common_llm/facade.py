@@ -5,6 +5,7 @@ CommonLlm 门面：按配置装配模型客户端与 Agent 客户端，并按请
 修改日期：2026-12-31
 """
 import asyncio
+import time
 from collections.abc import AsyncIterator, Awaitable, Mapping
 from typing import Any
 
@@ -285,7 +286,13 @@ class CommonLlm:
             raise build_error(ErrorCategory.CONFIG_INVALID, "模型查询期间配置已失效", provider=provider)
 
         protocol = config.providers[provider].type if source_type == "api" else ""
+        result._origin = self.model(provider).origin if source_type == "api" else self.agent(provider).origin
+        result.observed_at = int(time.time())
         return result.resolve_efforts(protocol or "")
+
+    def is_catalog_current(self, catalog: ModelCatalog) -> bool:
+        client = self._models.get(catalog.provider) if catalog.source_type == "api" else self._agents.get(catalog.provider)
+        return not self._is_closed and client is not None and client.origin == catalog._origin
 
     async def refresh_models(self, source_type: str, provider: str, *, scope: str = "isolated") -> ModelCatalog:
         """

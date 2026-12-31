@@ -10,6 +10,7 @@ import time
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
+from uuid import uuid4
 
 from common_llm.core.agent_support import (
     AgentEventChannel,
@@ -136,6 +137,8 @@ class AgentClient(ABC):
     单个 Coding Agent 的调用接口
     """
 
+    origin: str
+
     @property
     @abstractmethod
     def name(self) -> AgentName:
@@ -194,6 +197,7 @@ class BaseAgentClient(AgentClient):
         run_id_factory: IdFactory | None = None,
         trace_id_factory: IdFactory | None = None,
     ) -> None:
+        self.origin = uuid4().hex
         self.settings = settings
         self._run_id_factory = run_id_factory or generate_uuid
         self._trace_id_factory = trace_id_factory
@@ -237,7 +241,7 @@ class BaseAgentClient(AgentClient):
 
         from common_llm.core.agent_reasoning import validate_agent_reasoning
 
-        validate_agent_reasoning(request, self.merge_native_options(request))
+        validate_agent_reasoning(request, self.merge_native_options(request), self.origin)
         if request.timeout_seconds is not None and request.timeout_seconds <= 0:
             raise build_error(ErrorCategory.CONFIG_INVALID, "timeoutSeconds 必须大于 0", provider=self.agent_name)
 

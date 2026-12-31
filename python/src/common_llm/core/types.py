@@ -207,6 +207,7 @@ class ModelRequest(ContractModel):
 
     provider: str
     model: str | None = None
+    model_info: ModelInfo | None = Field(default=None, exclude=True)
     messages: list[Message]
     temperature: float | None = None
     max_output_tokens: int | None = None
