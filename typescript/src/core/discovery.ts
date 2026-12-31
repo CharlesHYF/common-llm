@@ -43,14 +43,14 @@ function limit(value: unknown): number | null {
 	return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : null;
 }
 
-export function readContextWindow(row: JsonRecord): number | null {
+export function readContextWindow(row: JsonRecord): number | undefined {
 	const value = limit(row.context_window ?? row.contextWindow ?? row.contextWindowTokens ?? row.max_context_window);
 	const percent = limit(row.effective_context_window_percent ?? row.effectiveContextWindowPercent ?? 100);
 	if (value === null || percent === null || percent > 100) {
-		return null;
+		return undefined;
 	}
 
-	return Math.floor(value / 100) * percent + Math.floor((value % 100) * percent / 100) || null;
+	return Math.floor(value / 100) * percent + Math.floor((value % 100) * percent / 100) || undefined;
 }
 
 function intersect(first: string[] | null, second: string[] | null): string[] | null {
@@ -97,7 +97,7 @@ function mergeDeclarations(model: ModelInfo, other: ModelInfo): void {
 
 	model.maxInputTokens = minimum(model.maxInputTokens, other.maxInputTokens);
 	model.maxOutputTokens = minimum(model.maxOutputTokens, other.maxOutputTokens);
-	model.contextWindowTokens = minimum(model.contextWindowTokens, other.contextWindowTokens);
+	model.contextWindowTokens = minimum(model.contextWindowTokens, other.contextWindowTokens) ?? undefined;
 }
 
 export function readModel(row: JsonRecord, kind: string): ModelInfo | null {
