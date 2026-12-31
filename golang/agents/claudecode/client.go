@@ -6,6 +6,7 @@ package claudecode
 
 import (
 	"context"
+	"encoding/json"
 	"iter"
 	"log/slog"
 	"regexp"
@@ -311,8 +312,16 @@ func (c *Client) buildArgs(request *core.AgentRequest, probe *probeResult) ([]st
 			args = append(args, "--effort", string(reasoning.Effort))
 		}
 
+		flags := map[string]bool{}
 		if reasoning.Ultracode != nil {
-			args = append(args, "--settings", `{"ultracode":`+strconv.FormatBool(*reasoning.Ultracode)+"}")
+			flags["ultracode"] = *reasoning.Ultracode
+		}
+		if reasoning.Fast != nil {
+			flags["fastMode"] = *reasoning.Fast
+		}
+		if len(flags) > 0 {
+			settings, _ := json.Marshal(flags)
+			args = append(args, "--settings", string(settings))
 		}
 
 		if reasoning.BudgetTokens != nil {

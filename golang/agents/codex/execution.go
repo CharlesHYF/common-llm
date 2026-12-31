@@ -256,6 +256,9 @@ func (r *runExecution) runProtocol() error {
 		turnParams["model"] = r.plan.model
 	}
 
+	if r.plan.tier != "" {
+		turnParams["serviceTierForTurn"] = r.plan.tier
+	}
 	if reasoning := r.plan.reasoning; reasoning != nil {
 		if reasoning.Effort != "" {
 			turnParams["effort"] = string(reasoning.Effort)

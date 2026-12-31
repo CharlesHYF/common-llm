@@ -32,7 +32,13 @@ func (request *AgentRequest) ValidateAgentReasoning(config map[string]any, origi
 		return NewError(CategoryConfigInvalid, "Codex 不支持该思考参数", request.Agent)
 	}
 
+	if _, err := reasoning.ResolveTier(request.Agent, request.ModelInfo, request.Agent); err != nil {
+		return err
+	}
 	reserved := []string{}
+	if reasoning.Fast != nil || reasoning.ServiceTier != "" {
+		reserved = append(reserved, "service_tier", "serviceTier", "serviceTierForTurn", "fastMode", "fast_mode", "settings")
+	}
 	if effort != "" || reasoning.BudgetTokens != nil {
 		reserved = append(reserved, "effort", "effortLevel", "modelReasoningEffort", "model_reasoning_effort", "thinking", "max_thinking_tokens", "max-thinking-tokens")
 	}

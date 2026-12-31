@@ -235,6 +235,16 @@ func (c *Client) prepare(request *core.ModelRequest) (*preparedRequest, error) {
 	}
 
 	extraOptions := core.MergeProviderOptions(c.config.NativeOptions, request.ProviderOptions)
+	tier, err := request.Reasoning.ResolveTier("openai", request.ModelInfo, c.config.Name)
+	if err != nil {
+		return nil, err
+	}
+	if tier != "" {
+		if len(core.FindConflictingKeys(extraOptions, []string{"service_tier", "serviceTier"})) > 0 {
+			return nil, core.NewError(core.CategoryConfigInvalid, "服务等级与原生选项冲突", c.config.Name)
+		}
+		extraOptions["service_tier"] = tier
+	}
 	conflicts := core.FindConflictingKeys(extraOptions, mappedKeys)
 
 	if len(conflicts) > 0 {

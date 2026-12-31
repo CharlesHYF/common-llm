@@ -402,6 +402,9 @@ func (c *Client) prepare(ctx context.Context, request *core.ModelRequest, traceI
 	if err != nil {
 		return nil, err
 	}
+	if _, err := request.Reasoning.ResolveTier("gemini", request.ModelInfo, c.config.Name); err != nil {
+		return nil, err
+	}
 	if err := request.ValidateContinuation(c.ModelOrigin()); err != nil {
 		return nil, err
 	}

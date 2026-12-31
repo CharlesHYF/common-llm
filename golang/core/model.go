@@ -6,6 +6,7 @@ package core
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 )
 
@@ -118,6 +119,8 @@ type ModelRequest struct {
 
 // Reasoning 思考参数，Effort 与 BudgetTokens 互斥，IncludeContent 为 false 时不发送对应参数。
 type Reasoning struct {
+	Fast           *bool           `json:"fast,omitempty"`
+	ServiceTier    string          `json:"serviceTier,omitempty"`
 	SummaryMode    string          `json:"summaryMode,omitempty"`
 	Ultracode      *bool           `json:"ultracode,omitempty"`
 	Effort         ReasoningEffort `json:"effort,omitempty"`
@@ -128,6 +131,44 @@ type Reasoning struct {
 // IsEmpty 判断思考参数是否为空，为空时不发送任何思考参数。
 func (r *Reasoning) IsEmpty() bool {
 	return r == nil || (r.Effort == "" && r.BudgetTokens == nil && !r.IncludeContent && r.SummaryMode == "" && r.Ultracode == nil)
+}
+
+// ResolveTier 校验服务等级与模型声明，快速模式独立于思考档位。
+func (r *Reasoning) ResolveTier(protocol string, model *ModelInfo, provider string) (string, error) {
+	if r == nil || (r.Fast == nil && r.ServiceTier == "") {
+		return "", nil
+	}
+	if r.Fast != nil && (r.ServiceTier != "" || (*r.Fast && model != nil && model.SupportsFastMode != nil && !*model.SupportsFastMode)) {
+		return "", NewError(CategoryConfigInvalid, "快速模式不可用或与服务等级冲突", provider)
+	}
+	if protocol == AgentClaudeCode && r.Fast != nil {
+		return "", nil
+	}
+	if protocol != AgentCodex && protocol != "openai" {
+		return "", NewError(CategoryConfigInvalid, "当前协议不支持该服务等级", provider)
+	}
+	var tiers []string
+	if model != nil {
+		tiers = model.ServiceTiers
+	}
+	tier := r.ServiceTier
+	if r.Fast != nil {
+		tier = "default"
+		if *r.Fast {
+			tier = "priority"
+			if slices.Contains(tiers, "fast") || (protocol == AgentCodex && !slices.Contains(tiers, "priority")) {
+				tier = "fast"
+			}
+		}
+	}
+	supported := []string{"default", "fast", "priority"}
+	if protocol == "openai" {
+		supported = append(supported, "auto", "flex", "scale")
+	}
+	if !slices.Contains(supported, tier) || (tier != "default" && len(tiers) > 0 && !slices.Contains(tiers, tier)) {
+		return "", NewError(CategoryConfigInvalid, "模型不支持请求的服务等级", provider)
+	}
+	return tier, nil
 }
 
 // Message 一条对话消息。

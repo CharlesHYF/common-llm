@@ -403,6 +403,9 @@ func (c *Client) prepare(request *core.ModelRequest, traceID string) (*preparedR
 	if err != nil {
 		return nil, err
 	}
+	if _, err := request.Reasoning.ResolveTier("anthropic", request.ModelInfo, c.config.Name); err != nil {
+		return nil, err
+	}
 	if err := request.ValidateContinuation(c.ModelOrigin()); err != nil {
 		return nil, err
 	}

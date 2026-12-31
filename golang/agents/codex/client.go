@@ -89,6 +89,7 @@ type runPlan struct {
 	model            string
 	resumeThreadID   string
 	sandboxMode      string
+	tier             string
 	reasoning        *core.Reasoning
 	threadOptions    map[string]any
 	approvalHandler  core.ApprovalHandler
@@ -237,6 +238,10 @@ func (c *Client) prepareRun(ctx context.Context, request *core.AgentRequest) (*r
 		c.logger.Warn("Codex 以 danger-full-access 沙箱模式运行，不限制文件与网络访问", slog.String("agent", core.AgentCodex))
 	}
 
+	tier, tierErr := request.Reasoning.ResolveTier(core.AgentCodex, request.ModelInfo, request.Agent)
+	if tierErr != nil {
+		return nil, tierErr
+	}
 	if err := request.ValidateAgentReasoning(c.config.NativeOptions, c.ModelOrigin()); err != nil {
 		return nil, err
 	}
@@ -271,6 +276,7 @@ func (c *Client) prepareRun(ctx context.Context, request *core.AgentRequest) (*r
 		model:            request.Model,
 		resumeThreadID:   request.SessionID,
 		sandboxMode:      sandboxMode,
+		tier:             tier,
 		reasoning:        request.Reasoning,
 		threadOptions:    threadOptions,
 		approvalHandler:  request.ApprovalHandler,
