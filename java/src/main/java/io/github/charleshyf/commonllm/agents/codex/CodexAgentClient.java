@@ -38,7 +38,7 @@ import java.util.concurrent.ScheduledExecutorService;
 /**
  * 通过 codex app-server stdio JSON-RPC 调用 Codex 的 Agent 客户端
  * 创建日期：2026-11-16
- * 修改日期：2026-12-17
+ * 修改日期：2026-12-31
  */
 public final class CodexAgentClient implements AgentClient {
 
@@ -210,6 +210,7 @@ public final class CodexAgentClient implements AgentClient {
 
 		Map<String, Object> nativeOptions = new LinkedHashMap<>(config.getNativeOptions());
 		nativeOptions.putAll(request.getNativeOptions());
+		request.validateReasoning(nativeOptions);
 
 		for (String key : nativeOptions.keySet()) {
 			if (!NATIVE_OPTION_KEYS.contains(key)) {

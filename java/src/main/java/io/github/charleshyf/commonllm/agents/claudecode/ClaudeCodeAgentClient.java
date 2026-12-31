@@ -50,7 +50,7 @@ import java.util.regex.Pattern;
 /**
  * 通过 claude -p 子进程调用 Claude Code 的 Agent 客户端
  * 创建日期：2026-11-16
- * 修改日期：2026-12-17
+ * 修改日期：2026-12-31
  */
 public final class ClaudeCodeAgentClient implements AgentClient {
 
@@ -291,6 +291,26 @@ public final class ClaudeCodeAgentClient implements AgentClient {
 			requireOption(probe, "--model");
 			command.add("--model");
 			command.add(request.getModel());
+		}
+
+		request.validateReasoning(nativeOptions);
+		var reasoning = request.getReasoning();
+
+		if (reasoning != null) {
+			if (reasoning.getEffort() != null) {
+				command.add("--effort");
+				command.add(reasoning.getEffort().getValue());
+			}
+
+			if (reasoning.getUltracode() != null) {
+				command.add("--settings");
+				command.add("{\"ultracode\":" + reasoning.getUltracode() + "}");
+			}
+
+			if (reasoning.getBudgetTokens() != null) {
+				command.add("--max-thinking-tokens");
+				command.add(reasoning.getBudgetTokens().toString());
+			}
 		}
 
 		appendPermissionMode(command, request, probe);

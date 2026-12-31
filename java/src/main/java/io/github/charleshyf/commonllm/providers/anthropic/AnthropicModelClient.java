@@ -83,6 +83,7 @@ public final class AnthropicModelClient implements ModelClient {
 		}
 
 		String model = ModelRequestValidator.validateAndResolveModel(request, config.getDefaultModel(), provider);
+		ModelRequestValidator.validateProtocolReasoning(request.getReasoning(), provider, "anthropic");
 		String traceId = ModelRequestValidator.resolveTraceId(request, idGenerator.newTraceId());
 		MessageCreateParams params = buildParams(request, model);
 		long startNanos = System.nanoTime();
@@ -110,6 +111,7 @@ public final class AnthropicModelClient implements ModelClient {
 			}
 
 			String model = ModelRequestValidator.validateAndResolveModel(request, config.getDefaultModel(), provider);
+			ModelRequestValidator.validateProtocolReasoning(request.getReasoning(), provider, "anthropic");
 			MessageCreateParams params = buildParams(request, model);
 			MessagesStreamSource source = new MessagesStreamSource(params, buildRequestOptions(request), provider, traceId);
 			return new ModelStream(new ModelEventEmitter(traceId, provider), source);

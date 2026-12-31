@@ -6,7 +6,7 @@ import java.util.Set;
 /**
  * 校验模型请求的通用必填项并解析实际模型名
  * 创建日期：2026-11-16
- * 修改日期：2026-12-17
+ * 修改日期：2026-12-31
  */
 public final class ModelRequestValidator {
 
@@ -71,9 +71,31 @@ public final class ModelRequestValidator {
 	/**
 	 * 校验 reasoning 公共规则，厂商自身的取值范围不在本地校验
 	 */
-	private static void validateReasoning(Reasoning reasoning, String provider) {
+	public static void validateProtocolReasoning(Reasoning reasoning, String provider, String protocol) {
 		if (reasoning == null) {
 			return;
+		}
+
+		if (reasoning.getUltracode() != null || (reasoning.getSummaryMode() != null && !"responses".equals(protocol))) {
+			throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "该协议不支持请求的思考选项", provider);
+		}
+
+		ReasoningEffort effort = reasoning.getEffort();
+
+		if (effort == ReasoningEffort.ULTRA || effort == ReasoningEffort.PERSISTENT
+			|| ("gemini".equals(protocol) && (effort == ReasoningEffort.XHIGH || effort == ReasoningEffort.MAX))) {
+			throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "该协议不支持请求的思考档位", provider);
+		}
+	}
+
+	static void validateReasoning(Reasoning reasoning, String provider) {
+		if (reasoning == null) {
+			return;
+		}
+
+		if (reasoning.getSummaryMode() != null && (!java.util.List.of("none", "auto", "concise", "detailed").contains(reasoning.getSummaryMode())
+			|| reasoning.getEffort() == ReasoningEffort.NONE)) {
+			throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "摘要参数无效", provider);
 		}
 
 		if (reasoning.getEffort() != null && reasoning.getBudgetTokens() != null) {
@@ -84,8 +106,8 @@ public final class ModelRequestValidator {
 			throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "reasoning.effort 为 none 时不能设置 includeContent", provider);
 		}
 
-		if (reasoning.getBudgetTokens() != null && reasoning.getBudgetTokens() < 0) {
-			throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "reasoning.budgetTokens 不能小于 0", provider);
+		if (reasoning.getBudgetTokens() != null && reasoning.getBudgetTokens() <= 0) {
+			throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "reasoning.budgetTokens 必须大于 0", provider);
 		}
 	}
 

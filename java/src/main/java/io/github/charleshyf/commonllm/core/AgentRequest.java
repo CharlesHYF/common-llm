@@ -9,10 +9,12 @@ import java.util.Map;
 /**
  * 统一 Coding Agent 调用请求
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-12-31
  */
 public final class AgentRequest {
 
+	private final ModelInfo modelInfo;
+	private final Reasoning reasoning;
 	private final String agent;
 	private final String prompt;
 	private final String workingDirectory;
@@ -28,6 +30,8 @@ public final class AgentRequest {
 	private final ApprovalHandler approvalHandler;
 
 	private AgentRequest(Builder builder) {
+		this.modelInfo = builder.modelInfo;
+		this.reasoning = builder.reasoning;
 		this.agent = builder.agent;
 		this.prompt = builder.prompt;
 		this.workingDirectory = builder.workingDirectory;
@@ -41,6 +45,65 @@ public final class AgentRequest {
 		this.nativeOptions = Collections.unmodifiableMap(new LinkedHashMap<>(builder.nativeOptions));
 		this.traceId = builder.traceId;
 		this.approvalHandler = builder.approvalHandler;
+	}
+
+	public Reasoning getReasoning() {
+		return reasoning;
+	}
+
+	public ModelInfo getModelInfo() {
+		return modelInfo;
+	}
+
+	public void validateReasoning(Map<String, Object> options) {
+		if (reasoning == null) {
+			return;
+		}
+
+		ModelRequestValidator.validateReasoning(reasoning, agent);
+		String effort = reasoning.getEffort() == null ? "" : reasoning.getEffort().getValue();
+		boolean isClaude = "claude_code".equals(agent);
+
+		if (modelInfo != null) {
+			if (model == null || (!model.equals(modelInfo.id()) && !modelInfo.aliases().contains(model))) {
+				throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "目录模型与请求不一致", agent);
+			}
+
+			for (var levels : java.util.Arrays.asList(modelInfo.declaredEfforts(), modelInfo.selectableEfforts())) {
+				if (levels != null && !effort.isEmpty() && !levels.contains(effort)) {
+					throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "模型不支持请求的思考档位", agent);
+				}
+			}
+		}
+
+		if (isClaude) {
+			if (reasoning.getSummaryMode() != null || List.of("none", "minimal", "ultra", "persistent").contains(effort)
+				|| (Boolean.TRUE.equals(reasoning.getUltracode()) && !"xhigh".equals(effort))) {
+				throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "Claude Code 思考参数无效", agent);
+			}
+		} else if (reasoning.getBudgetTokens() != null || reasoning.getUltracode() != null) {
+			throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "Codex 不支持该思考参数", agent);
+		}
+
+		List<String> reserved = new ArrayList<>();
+
+		if (!effort.isEmpty() || reasoning.getBudgetTokens() != null) {
+			reserved.addAll(List.of("effort", "effortLevel", "modelReasoningEffort", "model_reasoning_effort", "thinking", "max_thinking_tokens"));
+		}
+
+		if (reasoning.getUltracode() != null) {
+			reserved.addAll(List.of("settings", "ultracode"));
+		}
+
+		if (reasoning.getSummaryMode() != null || (reasoning.shouldIncludeContent() && !isClaude)) {
+			reserved.addAll(List.of("summary", "model_reasoning_summary"));
+		}
+
+		for (Object values : java.util.Arrays.asList(options, options.get("turn"), options.get("config"), options.get("settings"))) {
+			if (values instanceof Map<?, ?> entries && !Collections.disjoint(entries.keySet(), reserved)) {
+				throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "思考参数与原生选项冲突", agent);
+			}
+		}
 	}
 
 	public static Builder builder() {
@@ -111,6 +174,8 @@ public final class AgentRequest {
 		builder.prompt = prompt;
 		builder.workingDirectory = workingDirectory;
 		builder.sessionId = sessionId;
+		builder.reasoning = reasoning;
+		builder.modelInfo = modelInfo;
 		builder.model = model;
 		builder.timeoutSeconds = timeoutSeconds;
 		builder.permissionMode = permissionMode;
@@ -154,6 +219,20 @@ public final class AgentRequest {
 		private Map<String, Object> nativeOptions = new LinkedHashMap<>();
 		private String traceId;
 		private ApprovalHandler approvalHandler;
+
+		private Reasoning reasoning;
+
+		public Builder reasoning(Reasoning reasoning) {
+			this.reasoning = reasoning;
+			return this;
+		}
+
+		private ModelInfo modelInfo;
+
+		public Builder modelInfo(ModelInfo modelInfo) {
+			this.modelInfo = modelInfo;
+			return this;
+		}
 
 		private Builder() {
 		}

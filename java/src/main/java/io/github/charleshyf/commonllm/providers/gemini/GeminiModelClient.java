@@ -75,7 +75,7 @@ import java.util.TreeMap;
 /**
  * 基于官方 Google GenAI Java SDK 的 Gemini 模型客户端
  * 创建日期：2026-11-16
- * 修改日期：2026-12-17
+ * 修改日期：2026-12-31
  */
 public final class GeminiModelClient implements ModelClient {
 
@@ -118,6 +118,7 @@ public final class GeminiModelClient implements ModelClient {
 		}
 
 		String model = ModelRequestValidator.validateAndResolveModel(request, config.getDefaultModel(), provider);
+		ModelRequestValidator.validateProtocolReasoning(request.getReasoning(), provider, "gemini");
 		ModelRequestValidator.validateCacheControlUnsupported(request, provider);
 		String traceId = ModelRequestValidator.resolveTraceId(request, idGenerator.newTraceId());
 		List<Content> contents = buildContents(request);
@@ -147,6 +148,7 @@ public final class GeminiModelClient implements ModelClient {
 			}
 
 			String model = ModelRequestValidator.validateAndResolveModel(request, config.getDefaultModel(), provider);
+			ModelRequestValidator.validateProtocolReasoning(request.getReasoning(), provider, "gemini");
 			ModelRequestValidator.validateCacheControlUnsupported(request, provider);
 			GeminiStreamSource source = new GeminiStreamSource(model, buildContents(request), buildConfig(request), provider, traceId);
 			return new ModelStream(new ModelEventEmitter(traceId, provider), source);

@@ -38,7 +38,7 @@ import java.util.concurrent.TimeoutException;
 /**
  * 单次 Codex 运行：App Server 进程、握手、线程与 turn 生命周期、审批、中断与超时
  * 创建日期：2026-11-16
- * 修改日期：2026-11-30
+ * 修改日期：2026-12-31
  */
 final class CodexRun {
 
@@ -224,7 +224,15 @@ final class CodexRun {
 			params.put("model", request.getModel());
 		}
 
-		if (settings.effort != null) {
+		var reasoning = request.getReasoning();
+
+		if (reasoning != null && (reasoning.getSummaryMode() != null || reasoning.shouldIncludeContent())) {
+			params.put("summary", reasoning.getSummaryMode() == null ? "auto" : reasoning.getSummaryMode());
+		}
+
+		if (reasoning != null && reasoning.getEffort() != null) {
+			params.put("effort", reasoning.getEffort().getValue());
+		} else if (settings.effort != null) {
 			params.put("effort", settings.effort);
 		}
 

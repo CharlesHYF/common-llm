@@ -54,7 +54,7 @@ import java.util.Set;
 /**
  * OpenAI Responses API 的请求组装、响应解析与流式映射
  * 创建日期：2026-11-16
- * 修改日期：2026-11-30
+ * 修改日期：2026-12-31
  */
 final class OpenAiResponsesApi {
 
@@ -445,7 +445,9 @@ final class OpenAiResponsesApi {
 			reasoningBuilder.effort(ReasoningEffort.of(reasoning.getEffort().getValue()));
 		}
 
-		if (reasoning.shouldIncludeContent()) {
+		if (reasoning.getSummaryMode() != null) {
+			reasoningBuilder.summary(com.openai.models.Reasoning.Summary.of(reasoning.getSummaryMode()));
+		} else if (reasoning.shouldIncludeContent()) {
 			reasoningBuilder.summary(com.openai.models.Reasoning.Summary.AUTO);
 		}
 
