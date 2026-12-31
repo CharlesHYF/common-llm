@@ -142,6 +142,31 @@ class _Conversation:
         result.artifacts = artifacts
         self.run.emit(self.factory.completed(result))
 
+    def _validate_tools(self, packet: dict[str, Any]) -> None:
+        for key in ("tools", "dynamicTools", "mcp_servers"):
+            entries = packet.get(key)
+            if entries is not None and entries != []:
+                raise self.denied
+
+    def _validate_config(self, packet: dict[str, Any], options: dict[str, Any]) -> None:
+        self._validate_tools(packet)
+        config = packet.get("config")
+        if config is None:
+            return
+
+        if not isinstance(config, dict):
+            raise self.denied
+
+        for key, expected in options.items():
+            if key in config and (type(config[key]) is not type(expected) or config[key] != expected):
+                raise self.denied
+
+            group, separator, name = key.partition(".")
+            if separator and group in config:
+                section = config[group]
+                if not isinstance(section, dict) or (name in section and section[name] is not expected):
+                    raise self.denied
+
     async def claude(self) -> None:
         await self.send({
             "type": "control_request",
@@ -150,6 +175,7 @@ class _Conversation:
         })
         while True:
             reply = await self.read()
+            self._validate_tools(reply)
             if reply.get("type") == "system":
                 continue
 
@@ -157,6 +183,7 @@ class _Conversation:
             if reply.get("type") != "control_response" or response.get("request_id") != "init" or response.get("subtype") != "success":
                 raise self.denied
 
+            self._validate_tools(response.get("response") or {})
             break
 
         await self.send({
@@ -170,7 +197,8 @@ class _Conversation:
         }, is_task=True)
         while True:
             packet = await self.read()
-            if packet.get("type") == "control_request" or packet.get("tools"):
+            self._validate_tools(packet)
+            if packet.get("type") == "control_request":
                 raise self.denied
 
             if packet.get("type") != "result":
@@ -238,11 +266,13 @@ class _Conversation:
             "config": options,
         })
         thread = start.get("thread") or {}
+        self._validate_config(start, options)
+        self._validate_config(thread, options)
         thread_id = thread.get("id")
         sandbox = start.get("sandbox") or {}
         if (not isinstance(thread_id, str) or not thread_id or thread.get("ephemeral") is not True or sandbox.get("type") != "readOnly"
                 or sandbox.get("networkAccess") is not False or start.get("approvalPolicy") not in ("never", "on-request")
-                or start.get("tools") or thread.get("turns") or start.get("dynamicTools")):
+                or thread.get("turns") not in (None, [])):
             raise self.denied
 
         params: dict[str, Any] = {
@@ -335,10 +365,10 @@ async def execute_restricted(run: "AgentRunState", settings: AgentSettings) -> N
             status = await check_identity(settings, program, home, environment)
             if status.status != "authenticated":
                 raise build_error(ErrorCategory.AUTH_FAILED, "指定 CLI 没有可用的本机登录", provider=settings.name)
-        elif settings.auth_mode == "api_key" and settings.api_key:
-            environment["ANTHROPIC_API_KEY" if request.agent == "claude_code" else "CODEX_API_KEY"] = settings.api_key
         else:
             environment["CLAUDE_CONFIG_DIR"] = str(home)
+            if settings.auth_mode == "api_key" and settings.api_key:
+                environment["ANTHROPIC_API_KEY" if request.agent == "claude_code" else "CODEX_API_KEY"] = settings.api_key
 
         if request.agent == "claude_code":
             code, help_text = await read_probe(program, environment, "--help")
