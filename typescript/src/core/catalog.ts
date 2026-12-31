@@ -35,3 +35,35 @@ export interface ModelCatalog {
 	currentEffort: string | null;
 	ultracode: boolean | null;
 }
+
+export function getModel(catalog: ModelCatalog, name: string): ModelInfo | null {
+	for (const model of catalog.models) {
+		if (model.id === name || model.aliases.includes(name) || (name === "default" && model.isDefault)) {
+			return model;
+		}
+	}
+
+	return null;
+}
+
+export function getModelCapabilities(catalog: ModelCatalog, name: string, allowedEfforts?: readonly string[]): ModelInfo | null {
+	const model = getModel(catalog, name);
+
+	if (!model) {
+		return null;
+	}
+
+	const result = structuredClone(model);
+
+	if (allowedEfforts && model.selectableEfforts) {
+		result.selectableEfforts = [];
+
+		for (const level of model.selectableEfforts) {
+			if (allowedEfforts.includes(level)) {
+				result.selectableEfforts.push(level);
+			}
+		}
+	}
+
+	return result;
+}

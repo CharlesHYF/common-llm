@@ -69,6 +69,7 @@ interface ClientGeneration {
 }
 
 export class CommonLlm {
+	private readonly refreshes = new WeakMap<ClientGeneration, Map<string, Promise<ModelCatalog>>>();
 	private generation: ClientGeneration;
 	private readonly retiredGenerations = new Set<ClientGeneration>();
 
@@ -230,9 +231,36 @@ export class CommonLlm {
 				throw createError("CONFIG_INVALID", "模型查询期间配置已失效", { provider });
 			}
 
-			return resolveEfforts(result);
+			return resolveEfforts(result, sourceType === "api" ? generation.config.providers[provider].type : "");
 		} finally {
 			this.finishCall(generation);
+		}
+	}
+
+	async refreshModels(sourceType: string, provider: string, scope: ModelCatalog["scope"] = "isolated"): Promise<ModelCatalog> {
+		const generation = this.generation;
+		const key = JSON.stringify([sourceType, provider, scope]);
+		const pending = this.refreshes.get(generation) ?? new Map<string, Promise<ModelCatalog>>();
+		this.refreshes.set(generation, pending);
+		let query = pending.get(key);
+
+		if (!query) {
+			query = this.listModels(sourceType, provider, scope);
+			pending.set(key, query);
+		}
+
+		try {
+			const result = await query;
+
+			if (generation !== this.generation || generation.isRetired || generation.isClosed) {
+				throw createError("CONFIG_INVALID", "模型刷新配置已失效", { provider });
+			}
+
+			return structuredClone(result);
+		} finally {
+			if (pending.get(key) === query) {
+				pending.delete(key);
+			}
 		}
 	}
 

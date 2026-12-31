@@ -117,13 +117,19 @@ export function readModel(row: JsonRecord, kind: string): ModelInfo | null {
 	};
 }
 
-export function resolveEfforts(catalog: ModelCatalog): ModelCatalog {
+export function resolveEfforts(catalog: ModelCatalog, protocol = ""): ModelCatalog {
 	const allowed = new Set(["low", "medium", "high", "xhigh", "max"]);
 
 	if (catalog.sourceType === "api") {
-		allowed.delete("xhigh");
-		allowed.delete("max");
-		allowed.add("minimal");
+		if (protocol === "gemini") {
+			allowed.delete("xhigh");
+			allowed.delete("max");
+		}
+
+		if (protocol !== "anthropic") {
+			allowed.add("minimal");
+		}
+
 		allowed.add("none");
 	} else if (catalog.provider === "codex") {
 		for (const value of ["minimal", "none", "ultra", "persistent"]) {
