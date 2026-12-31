@@ -337,6 +337,8 @@ class CommonLlm:
                     watch.observe(await probe.call("account/rateLimits/read", {}))
             except TimeoutError as error:
                 raise build_error(ErrorCategory.TIMEOUT, "额度查询超时", provider=provider) from error
+            except (ValueError, OSError, asyncio.IncompleteReadError):
+                raise build_error(ErrorCategory.CLI_PROTOCOL_ERROR, "Codex 额度查询未返回有效响应", provider=provider) from None
 
         return watch.snapshot
 
