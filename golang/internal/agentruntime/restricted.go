@@ -207,6 +207,10 @@ func (run *restrictedRun) read() (map[string]any, error) {
 	if !run.lines.Scan() || json.Unmarshal(run.lines.Bytes(), &packet) != nil || packet == nil {
 		return nil, run.invalid()
 	}
+	if event, _ := packet["params"].(map[string]any); packet["method"] == "remoteControl/status/changed" && event["status"] != "disabled" {
+		return nil, run.denied()
+	}
+
 	return packet, nil
 }
 
@@ -298,20 +302,24 @@ func hasConflictingConfig(packet, options map[string]any) bool {
 	}
 
 	for key, expected := range options {
-		if actual, found := config[key]; found && !reflect.DeepEqual(actual, expected) {
-			return true
-		}
+		section := config
+		for {
+			if actual, found := section[key]; found && !reflect.DeepEqual(actual, expected) {
+				return true
+			}
 
-		group, name, nested := strings.Cut(key, ".")
-		if raw, found := config[group]; nested && found {
-			section, ok := raw.(map[string]any)
+			group, name, nested := strings.Cut(key, ".")
+			raw, found := section[group]
+			if !nested || !found {
+				break
+			}
+
+			section, ok = raw.(map[string]any)
 			if !ok {
 				return true
 			}
 
-			if actual, declared := section[name]; declared && !reflect.DeepEqual(actual, expected) {
-				return true
-			}
+			key = name
 		}
 	}
 
@@ -444,6 +452,11 @@ func (run *restrictedRun) codex() error {
 		return run.denied()
 	}
 
+	actual, _ := start["model"].(string)
+	if requested := run.request.Model; requested != "" && actual != requested && (run.request.ModelInfo == nil || actual != run.request.ModelInfo.ID) {
+		return run.denied()
+	}
+
 	params := run.turnParams
 	params["threadId"] = threadID
 	if tier := run.builder.Execution.RequestedServiceTier; tier != nil {
@@ -474,7 +487,7 @@ func (run *restrictedRun) readTurn(threadID, turnID string) error {
 		}
 		method, _ := packet["method"].(string)
 		event, _ := packet["params"].(map[string]any)
-		if packet["id"] != nil || (method == "remoteControl/status/changed" && event["status"] != "disabled") {
+		if packet["id"] != nil {
 			return run.denied()
 		}
 		if !slices.Contains([]string{"turn/completed", "thread/tokenUsage/updated", "item/started", "item/completed"}, method) {
