@@ -28,7 +28,11 @@ def validate_agent_reasoning(request: AgentRequest, options: dict[str, Any], ori
     elif reasoning.budget_tokens is not None or reasoning.ultracode is not None:
         raise build_error(ErrorCategory.CONFIG_INVALID, "Codex 不支持该思考参数", provider=request.agent)
 
+    reasoning.resolve_tier(request.agent, request.model_info, request.agent)
     reserved: set[str] = set()
+    if reasoning.fast is not None or reasoning.service_tier is not None:
+        reserved.update(("service_tier", "serviceTier", "serviceTierForTurn", "fastMode", "fast_mode", "settings"))
+
     if effort or reasoning.budget_tokens:
         reserved.update(("effort", "effortLevel", "modelReasoningEffort", "model_reasoning_effort", "thinking", "max_thinking_tokens"))
 

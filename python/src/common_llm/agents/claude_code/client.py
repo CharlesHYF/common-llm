@@ -354,8 +354,15 @@ class ClaudeCodeAgentClient(BaseAgentClient):
             if reasoning.effort is not None:
                 option_values["effort"] = reasoning.effort
 
+            flags: dict[str, bool] = {}
             if reasoning.ultracode is not None:
-                option_values["settings"] = json.dumps({"ultracode": reasoning.ultracode})
+                flags["ultracode"] = reasoning.ultracode
+
+            if reasoning.fast is not None:
+                flags["fastMode"] = reasoning.fast
+
+            if flags:
+                option_values["settings"] = json.dumps(flags)
 
             if reasoning.budget_tokens is not None:
                 option_values["thinking"] = {"type": "enabled", "budget_tokens": reasoning.budget_tokens}

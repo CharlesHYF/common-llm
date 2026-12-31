@@ -194,11 +194,43 @@ class Reasoning(ContractModel):
     思考参数，三个字段都缺省时不发送任何思考参数
     """
 
+    fast: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+    service_tier: str | None = Field(default=None, exclude_if=lambda value: value is None)
     summary_mode: Literal["auto", "concise", "detailed", "none"] | None = Field(default=None, exclude_if=lambda value: value is None)
     ultracode: bool | None = Field(default=None, exclude_if=lambda value: value is None)
     effort: ReasoningEffort | None = None
     budget_tokens: int | None = None
     include_content: bool | None = None
+
+
+    def resolve_tier(self, protocol: str, model: ModelInfo | None, provider: str) -> str | None:
+        if self.fast is None and self.service_tier is None:
+            return None
+
+        if self.fast is not None and self.service_tier is not None:
+            raise build_error(ErrorCategory.CONFIG_INVALID, "快速模式与服务等级不能同时指定", provider=provider)
+
+        if self.fast and model and model.supports_fast_mode is False:
+            raise build_error(ErrorCategory.CONFIG_INVALID, "模型不支持快速模式", provider=provider)
+
+        if protocol == "claude_code" and self.fast is not None:
+            return None
+
+        if protocol not in ("codex", "openai"):
+            raise build_error(ErrorCategory.CONFIG_INVALID, "当前协议不支持该服务等级", provider=provider)
+
+        tiers = model.service_tiers if model else []
+        tier = self.service_tier
+        if self.fast is not None:
+            tier = "default"
+            if self.fast:
+                tier = "fast" if "fast" in tiers or (protocol == "codex" and "priority" not in tiers) else "priority"
+
+        supported = ("default", "fast", "priority") if protocol == "codex" else ("default", "auto", "fast", "priority", "flex", "scale")
+        if tier not in supported or (tier != "default" and tiers and tier not in tiers):
+            raise build_error(ErrorCategory.CONFIG_INVALID, "模型不支持请求的服务等级", provider=provider)
+
+        return tier
 
 
 class ModelRequest(ContractModel):

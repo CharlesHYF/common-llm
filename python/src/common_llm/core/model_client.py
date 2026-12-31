@@ -202,6 +202,13 @@ class BaseModelClient(ModelClient):
             request.model_info.validate_selection(self.name, "api", model, reasoning.effort if reasoning else None, self.origin)
 
         extra_body = self.merge_options(request)
+        tier = reasoning.resolve_tier(self.settings.provider_type, request.model_info, self.name) if reasoning else None
+        if tier:
+            if "service_tier" in extra_body or "serviceTier" in extra_body:
+                raise build_error(ErrorCategory.CONFIG_INVALID, "服务等级与原生选项冲突", provider=self.name)
+
+            extra_body["service_tier"] = tier
+
         # 公共校验之后、Provider 映射之前拦截未声明 prompt_caching 能力的 Provider
         if not self.supports(FEATURE_PROMPT_CACHING) and has_cache_control(request):
             raise build_error(ErrorCategory.SDK_UNSUPPORTED_FEATURE, f"provider {self.name} 不支持 cacheControl", provider=self.name)

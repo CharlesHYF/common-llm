@@ -283,6 +283,10 @@ class CodexAgentClient(BaseAgentClient):
             if reasoning.effort is not None:
                 params["effort"] = reasoning.effort
 
+            tier = reasoning.resolve_tier("codex", run.request.model_info, self.agent_name)
+            if tier:
+                params["serviceTierForTurn"] = tier
+
             if reasoning.summary_mode or reasoning.include_content:
                 params["summary"] = reasoning.summary_mode or "auto"
 
