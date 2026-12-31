@@ -54,19 +54,27 @@ function validateConfig(packet: Packet, options: Packet): void {
 	}
 
 	const config = readRecord(packet, "config");
-	for (const [key, expected] of Object.entries(options)) {
-		if (key in config && !isDeepStrictEqual(config[key], expected)) {
-			denied();
-		}
-
-		const index = key.indexOf(".");
-		const group = key.slice(0, index);
-		if (index > 0 && group in config) {
-			const section = config[group];
-			const name = key.slice(index + 1);
-			if (!section || typeof section !== "object" || Array.isArray(section) || (name in section && (section as Packet)[name] !== expected)) {
+	for (const [path, expected] of Object.entries(options)) {
+		let section = config;
+		let key = path;
+		while (true) {
+			if (key in section && !isDeepStrictEqual(section[key], expected)) {
 				denied();
 			}
+
+			const index = key.indexOf(".");
+			const group = key.slice(0, index);
+			if (index < 0 || !(group in section)) {
+				break;
+			}
+
+			const nested = section[group];
+			if (!isRecord(nested)) {
+				denied();
+			}
+
+			section = nested;
+			key = key.slice(index + 1);
 		}
 	}
 }
@@ -382,6 +390,10 @@ export async function* executeRestricted(request: AgentRequest, config: AgentCon
 					invalid();
 				}
 
+				if (next.value.method === "remoteControl/status/changed" && readRecord(next.value, "params").status !== "disabled") {
+					denied();
+				}
+
 				return next.value;
 			};
 
@@ -516,6 +528,11 @@ export async function* executeRestricted(request: AgentRequest, config: AgentCon
 					denied();
 				}
 
+				const actual = readString(start, "model");
+				if (request.model && actual !== request.model && (!request.modelInfo || actual !== request.modelInfo.id)) {
+					denied();
+				}
+
 				const result = await call(4, "turn/start", {
 					threadId,
 					input: task.input,
@@ -534,7 +551,7 @@ export async function* executeRestricted(request: AgentRequest, config: AgentCon
 					const packet = await read();
 					const method = readString(packet, "method");
 					const event = readRecord(packet, "params");
-					if ("id" in packet || (method === "remoteControl/status/changed" && event.status !== "disabled")) {
+					if ("id" in packet) {
 						denied();
 					}
 
