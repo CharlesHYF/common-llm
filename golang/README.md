@@ -278,7 +278,7 @@ fmt.Println(response.Text)
 "不支持" 或不在白名单内的 `MimeType` 报 `SDK_UNSUPPORTED_FEATURE`；OpenAI Responses 与 Gemini 不在本地拦截 `MimeType`，由厂商返回错误。OpenAI（Responses 与 Chat Completions）的 `Base64` 来源必须传入非空 `Filename`，否则在发出请求前报 `CONFIG_INVALID`（流式以 `error` 事件结束），因为厂商对不带 `filename` 的 `file_data` 返回 400。
 
 ### 思考参数（reasoning）
-`ModelRequest.Reasoning` 统一设置思考强度、思考预算与是否返回思考内容；`Effort` 与 `BudgetTokens` 互斥，`Effort` 为 `none` 时 `IncludeContent` 不能为 true，`BudgetTokens` 不能小于 0，违反时报 `CONFIG_INVALID`。`Reasoning` 为空或只含 `IncludeContent: false` 时视为未设置，不发送任何思考参数：
+`ModelRequest.Reasoning` 统一设置思考强度、思考预算与是否返回思考内容；`Effort` 与 `BudgetTokens` 互斥，`Effort` 为 `none` 时 `IncludeContent` 不能为 true，`BudgetTokens` 必须为正整数，违反时报 `CONFIG_INVALID`。`Reasoning` 为空或只含 `IncludeContent: false` 时视为未设置，不发送任何思考参数：
 ```go
 response, err := client.Generate(ctx, &core.ModelRequest{
 	Provider: "anthropic",
@@ -302,10 +302,11 @@ history = append(history, core.Message{Role: core.RoleAssistant, Content: respon
 | `Effort: none` | `reasoning.effort` | `reasoning_effort` | `thinking.type = disabled` | `thinkingBudget = 0` |
 | `Effort: minimal` | `reasoning.effort` | `reasoning_effort` | 不支持 | `thinkingLevel = MINIMAL` |
 | `Effort: low` / `medium` / `high` | `reasoning.effort` | `reasoning_effort` | `output_config.effort` | `thinkingLevel` 大写同名值 |
+| `Effort: xhigh` / `max` | `reasoning.effort` | `reasoning_effort` | `output_config.effort` | 不支持 |
 | `BudgetTokens` | 不支持 | 不支持 | `thinking.type = enabled` + `budget_tokens` | `thinkingBudget` |
 | `IncludeContent: true` | `reasoning.summary = auto` | 不支持 | `thinking.display = summarized`，没有 thinking 对象时用 `adaptive` | `includeThoughts = true` |
 
-"不支持" 时报 `SDK_UNSUPPORTED_FEATURE`，不就近替换档位；其他厂商档位（如 `xhigh`、`max`）在 `Reasoning` 未设置时经 `ProviderOptions` 传入。
+"不支持" 时报 `SDK_UNSUPPORTED_FEATURE`，不就近替换档位；OpenAI、Anthropic 可通过 `Effort` 传入 `xhigh`、`max`，可用性取决于实际模型。
 
 - 响应：`ContentParts` 按厂商原始顺序包含 `core.PartReasoning` 片段，字段为 `ID`（仅 OpenAI Responses 非空）、`ReasoningText`（思考摘要或思考文本，厂商未返回为 `nil`）、`Signature`（Anthropic 签名或 `redacted_thinking.data`、OpenAI `encrypted_content`、Gemini `thoughtSignature` 的标准 base64）与 `Redacted`；`Text` 与 `ToolCalls` 不包含思考内容。
 - 流式：思考文本以 `reasoning_delta` 事件发出，签名与 `ID` 只出现在 `completed` 事件的 `Response` 中。
@@ -857,12 +858,51 @@ OpenAI Responses 和 Chat Completions 会在 SDK 重试前检查错误体。`ins
 
 图片生成补充：OpenAI 内容审核拒绝（如 `moderation_blocked`）为 `PROVIDER_ERROR`，不可重试，`vendorCode` 为厂商错误码；Gemini 响应中没有图片（如 `finishReason` 为 `IMAGE_SAFETY`）为 `PROVIDER_ERROR`，`vendorCode` 为 finishReason；对 Anthropic 调用图片生成或请求了路径不支持的字段为 `SDK_UNSUPPORTED_FEATURE`；输入图片无法识别 MIME 类型为 `CONFIG_INVALID`。
 
-## 查询 Claude Code 模型
+## 查询模型与可选档位
 启用 `agents.claude_code` 后可调用 `llm.ListModels(ctx, "cli", "claude_code", "current_account")`。把最后一个参数传为空字符串时使用隔离配置。只有显式指定 `current_account` 才读取本机 CLI 用户配置。探测在临时工作目录执行，仅发送模型列表、当前设置和初始化控制请求，不发送聊天消息。查询超时上限为 15 秒。
 
 结果按具体版本去重，包含 DisplayName、Aliases、IsDefault、DeclaredEfforts。档位未声明时返回空值，明确不支持时返回空列表。档位表示 CLI 声明，调用时仍需核验权限与适配器支持。旧版明确拒绝控制请求时优先读取当前设置，其次读取帮助示例。降级目录均标为 `partial`，示例不能证明调用权限。
 
 同一入口支持 CLI `codex` 和已启用的 API 实例。例如 `llm.ListModels(ctx, "api", "openai", "")`。API 按配置地址和协议分页读取，拒绝重定向。Codex 通过 `model/list` 读取版本、默认档位、档位描述和服务等级。`ListModelsAll` 分来源报告失败，遇到重复游标或后页异常时保留已读结果和原因。重载会使旧查询结果失效，刷新不改当前选择。
+
+`RefreshModels` 对同一客户端、配置、来源和作用域的并发查询只发起一次探测。查询结束后不缓存结果。用 `GetModel` 按具体 ID、别名或 `default` 选择模型。`GetModelCapabilities` 额外接受宿主允许的档位列表，仅缩小可选范围。缺少能力声明时保留默认，不自行补全。以下片段只组装请求，`workspace` 为已有工作目录。示例使用标准库 `slices`。
+
+```go
+catalog, err := llm.RefreshModels(ctx, "cli", "claude_code", "current_account")
+if err != nil {
+	return err
+}
+
+model := catalog.GetModelCapabilities("opus", []string{"low", "medium", "high", "xhigh"})
+if model != nil && slices.Contains(model.SelectableEfforts, "xhigh") {
+	request := &core.AgentRequest{
+		Agent:            core.AgentClaudeCode,
+		Prompt:           "检查当前目录中的测试覆盖范围",
+		WorkingDirectory: workspace,
+		Model:            model.ID,
+		ModelInfo:        model,
+		Reasoning: &core.Reasoning{
+			Effort:         core.ReasoningEffortXHigh,
+			IncludeContent: true,
+		},
+	}
+	_ = request
+}
+```
+
+### 思考参数与内容
+将 `ModelInfo` 和请求一起传入可校验模型、声明档位和宿主限制。更换账号、模型或地址后重新查询。手填 ID 且没有目录信息时只做适配器校验。缺省档位不发送。只有模型与适配器都支持时，才能用 `none` 显式关闭。Claude Code 的 `ultracode` 单独传布尔值，开启要求 `xhigh`，退出传 false。Codex 支持声明中的 `ultra` 和 `persistent`。Codex 与 OpenAI Responses 的 `SummaryMode` 可单独请求公开摘要。预算必须为正整数，不能和档位或同名原生参数同时传入。
+
+Agent 默认不返回思考内容。打开 `IncludeContent` 后按顺序消费 `reasoning_started`、`reasoning_delta` 和 `reasoning_completed`。用运行 ID 和段 ID 关联，正文与 `ReasoningParts` 分开。父工具 ID 只标识调用关系。完整结果直接读取 `ReasoningParts`，无需开启事件收集。
+
+API 响应仍保留原始协议片段。同一对话的工具续传使用 `Continuation` 并传入原提供商实例名。展示只读 `response.GetReasoningParts(true)`，其中不含签名和脱敏块。关闭展示时不要渲染思考增量、协议片段或原始事件。不要跨账号、地址或会话复用上下文。
+
+### 额度与恢复
+`llm.GetQuota(ctx, "cli", "codex", "current_account")` 只在 CLI 已有会话模式下读取当前 Codex 账户。`RefreshQuota` 重新查询，`ListQuotas` 保留各来源的成功结果和错误。无查询协议时返回 `unknown`。余额为字符串，`credits` 不能换算为货币。
+
+每次运行创建一个 `WatchQuota` 观察器。将 `rate_limit_event` 或 `account/rateLimits/updated` 原始事件的 payload 与当前模型传给 `Observe`。返回值是去重后的变更名列表，`quota_updated`、`quota_warning`、`quota_exhausted`、`availability_changed` 独立于运行终态。仅处理实际收到的事件。读取观察器的 `Snapshot` 后用 `GetAvailability` 判断对应型号。5 小时为 300 分钟，周额度为 10080 分钟。时间使用 Unix 秒。多个阻塞取最晚恢复时间，有缺失时保持未知。预警允许继续，超额状态只读。
+
+错误保留原有分类和厂商码。`failure.Info.GetRecovery(true)` 中的布尔参数表示已有输出或工具副作用，此时禁止自动重放。OpenAI 协议的普通 429 按 `max_retries` 有限重试，`Retry-After` 可用秒数或 HTTP 日期，超过 60 秒时直接交给调用方。登录失效、余额和预算问题分别按恢复动作处理。
 
 ## 依赖版本
 与本目录 `go.mod` 一致，间接依赖以 `go.sum` 为准：
