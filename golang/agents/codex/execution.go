@@ -1,6 +1,6 @@
 // 单次 Codex run 的 JSON-RPC 流程驱动与通知映射
 // 创建日期：2026-11-16
-// 修改日期：2026-11-16
+// 修改日期：2026-12-31
 
 package codex
 
@@ -241,6 +241,15 @@ func (r *runExecution) runProtocol() error {
 
 	if r.plan.model != "" {
 		turnParams["model"] = r.plan.model
+	}
+
+	if reasoning := r.plan.reasoning; reasoning != nil {
+		if reasoning.Effort != "" {
+			turnParams["effort"] = string(reasoning.Effort)
+		}
+		if reasoning.SummaryMode != "" || reasoning.IncludeContent {
+			turnParams["summary"] = core.FirstNonEmpty(reasoning.SummaryMode, "auto")
+		}
 	}
 
 	rawTurn, err := r.call("turn/start", turnParams)

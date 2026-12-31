@@ -185,6 +185,10 @@ func (c *Client) prepare(request *core.ModelRequest) (*preparedRequest, error) {
 		return nil, err
 	}
 
+	if err := core.ValidateProtocolReasoning(request.Reasoning, c.config.Name, string(c.config.API)); err != nil {
+		return nil, err
+	}
+
 	model, err := providerkit.ResolveModel(request, c.config)
 	if err != nil {
 		return nil, err

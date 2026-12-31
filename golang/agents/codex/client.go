@@ -1,6 +1,6 @@
 // Codex App Server 适配器：通过 codex app-server 的 stdio JSON-RPC 执行 run
 // 创建日期：2026-11-16
-// 修改日期：2026-12-17
+// 修改日期：2026-12-31
 
 package codex
 
@@ -85,6 +85,7 @@ type runPlan struct {
 	model            string
 	resumeThreadID   string
 	sandboxMode      string
+	reasoning        *core.Reasoning
 	threadOptions    map[string]any
 	approvalHandler  core.ApprovalHandler
 	timeout          time.Duration
@@ -231,6 +232,10 @@ func (c *Client) prepareRun(ctx context.Context, request *core.AgentRequest) (*r
 		c.logger.Warn("Codex 以 danger-full-access 沙箱模式运行，不限制文件与网络访问", slog.String("agent", core.AgentCodex))
 	}
 
+	if err := request.ValidateAgentReasoning(c.config.NativeOptions); err != nil {
+		return nil, err
+	}
+
 	threadOptions := core.MergeProviderOptions(c.config.NativeOptions, request.NativeOptions)
 	conflicts := core.FindConflictingKeys(threadOptions, []string{"cwd", "model", "sandbox", "threadId", "excludeTurns", "input"})
 
@@ -261,6 +266,7 @@ func (c *Client) prepareRun(ctx context.Context, request *core.AgentRequest) (*r
 		model:            request.Model,
 		resumeThreadID:   request.SessionID,
 		sandboxMode:      sandboxMode,
+		reasoning:        request.Reasoning,
 		threadOptions:    threadOptions,
 		approvalHandler:  request.ApprovalHandler,
 		timeout:          agentruntime.ResolveRunTimeout(request, c.config),

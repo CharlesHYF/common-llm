@@ -1,6 +1,6 @@
 // Coding Agent 的请求、结果、用量、审批与事件结构
 // 创建日期：2026-11-16
-// 修改日期：2026-11-16
+// 修改日期：2026-12-31
 
 package core
 
@@ -75,6 +75,8 @@ type ApprovalHandler func(ctx context.Context, request ApprovalRequest) (Approva
 
 // AgentRequest 统一的 Coding Agent 调用请求。
 type AgentRequest struct {
+	Reasoning        *Reasoning     `json:"reasoning,omitempty"`
+	ModelInfo        *ModelInfo     `json:"-"`
 	Agent            string         `json:"agent"`
 	Prompt           string         `json:"prompt"`
 	WorkingDirectory string         `json:"workingDirectory,omitempty"`

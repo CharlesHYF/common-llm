@@ -1,6 +1,6 @@
 // Claude Code CLI 适配器：以 claude -p stream-json 子进程执行 run 并映射为统一事件
 // 创建日期：2026-11-16
-// 修改日期：2026-12-17
+// 修改日期：2026-12-31
 
 package claudecode
 
@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -294,6 +295,24 @@ func (c *Client) buildArgs(request *core.AgentRequest, probe *probeResult) ([]st
 
 	if request.Model != "" {
 		args = append(args, "--model", request.Model)
+	}
+
+	if err := request.ValidateAgentReasoning(c.config.NativeOptions); err != nil {
+		return nil, err
+	}
+
+	if reasoning := request.Reasoning; reasoning != nil {
+		if reasoning.Effort != "" {
+			args = append(args, "--effort", string(reasoning.Effort))
+		}
+
+		if reasoning.Ultracode != nil {
+			args = append(args, "--settings", `{"ultracode":`+strconv.FormatBool(*reasoning.Ultracode)+"}")
+		}
+
+		if reasoning.BudgetTokens != nil {
+			args = append(args, "--max-thinking-tokens", strconv.FormatInt(*reasoning.BudgetTokens, 10))
+		}
 	}
 
 	permissionArgs, err := c.buildPermissionArgs(request, probe)

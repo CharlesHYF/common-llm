@@ -387,6 +387,10 @@ func (c *Client) prepare(request *core.ModelRequest, traceID string) (*preparedR
 		return nil, err
 	}
 
+	if err := core.ValidateProtocolReasoning(request.Reasoning, c.config.Name, "anthropic"); err != nil {
+		return nil, err
+	}
+
 	// Anthropic 已弃用 temperature，SDK 的 Messages 参数中已移除，需要时经 providerOptions 自行透传
 	if request.Temperature != nil {
 		return nil, core.NewError(core.CategorySDKUnsupportedFeature, "Anthropic 已弃用 temperature，请改用 providerOptions 透传", c.config.Name)

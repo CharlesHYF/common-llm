@@ -1,6 +1,6 @@
 // OpenAI Responses API 的请求组装、响应映射与流式事件映射
 // 创建日期：2026-11-16
-// 修改日期：2026-12-17
+// 修改日期：2026-12-31
 
 package openai
 
@@ -112,7 +112,9 @@ func buildResponsesReasoning(reasoning *core.Reasoning) shared.ReasoningParam {
 		Effort: shared.ReasoningEffort(reasoning.Effort),
 	}
 
-	if reasoning.IncludeContent {
+	if reasoning.SummaryMode != "" {
+		reasoningParam.Summary = shared.ReasoningSummary(reasoning.SummaryMode)
+	} else if reasoning.IncludeContent {
 		reasoningParam.Summary = shared.ReasoningSummaryAuto
 	}
 

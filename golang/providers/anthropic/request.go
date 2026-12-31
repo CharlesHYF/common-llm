@@ -1,6 +1,6 @@
 // 把统一模型请求映射为 Anthropic Messages API 参数
 // 创建日期：2026-11-16
-// 修改日期：2026-11-30
+// 修改日期：2026-12-31
 
 package anthropic
 
@@ -132,7 +132,7 @@ func applyReasoning(params *sdk.MessageNewParams, reasoning *core.Reasoning) {
 	switch reasoning.Effort {
 	case core.ReasoningEffortNone:
 		params.Thinking = sdk.ThinkingConfigParamUnion{OfDisabled: &sdk.ThinkingConfigDisabledParam{}}
-	case core.ReasoningEffortLow, core.ReasoningEffortMedium, core.ReasoningEffortHigh:
+	case core.ReasoningEffortLow, core.ReasoningEffortMedium, core.ReasoningEffortHigh, core.ReasoningEffortXHigh, core.ReasoningEffortMax:
 		params.OutputConfig.Effort = sdk.OutputConfigEffort(reasoning.Effort)
 	}
 

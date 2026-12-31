@@ -1,6 +1,6 @@
 // Gemini Provider 适配器：经官方 google.golang.org/genai 的 generateContent 调用
 // 创建日期：2026-11-16
-// 修改日期：2026-12-17
+// 修改日期：2026-12-31
 
 package gemini
 
@@ -388,6 +388,10 @@ func (c *Client) prepare(ctx context.Context, request *core.ModelRequest, traceI
 	}
 
 	if err := core.ValidateModelRequest(request, c.config.Name); err != nil {
+		return nil, err
+	}
+
+	if err := core.ValidateProtocolReasoning(request.Reasoning, c.config.Name, "gemini"); err != nil {
 		return nil, err
 	}
 

@@ -1,6 +1,6 @@
 // 模型调用的请求、响应、内容片段与用量结构
 // 创建日期：2026-11-16
-// 修改日期：2026-11-30
+// 修改日期：2026-12-31
 
 package core
 
@@ -52,11 +52,15 @@ const (
 type ReasoningEffort string
 
 const (
-	ReasoningEffortNone    ReasoningEffort = "none"
-	ReasoningEffortMinimal ReasoningEffort = "minimal"
-	ReasoningEffortLow     ReasoningEffort = "low"
-	ReasoningEffortMedium  ReasoningEffort = "medium"
-	ReasoningEffortHigh    ReasoningEffort = "high"
+	ReasoningEffortNone       ReasoningEffort = "none"
+	ReasoningEffortMinimal    ReasoningEffort = "minimal"
+	ReasoningEffortLow        ReasoningEffort = "low"
+	ReasoningEffortMedium     ReasoningEffort = "medium"
+	ReasoningEffortHigh       ReasoningEffort = "high"
+	ReasoningEffortXHigh      ReasoningEffort = "xhigh"
+	ReasoningEffortMax        ReasoningEffort = "max"
+	ReasoningEffortUltra      ReasoningEffort = "ultra"
+	ReasoningEffortPersistent ReasoningEffort = "persistent"
 )
 
 // CacheControlType 缓存断点类型，只允许 ephemeral，其他取值在公共校验中报 CONFIG_INVALID。
@@ -112,6 +116,8 @@ type ModelRequest struct {
 
 // Reasoning 思考参数，Effort 与 BudgetTokens 互斥，IncludeContent 为 false 时不发送对应参数。
 type Reasoning struct {
+	SummaryMode    string          `json:"summaryMode,omitempty"`
+	Ultracode      *bool           `json:"ultracode,omitempty"`
 	Effort         ReasoningEffort `json:"effort,omitempty"`
 	BudgetTokens   *int64          `json:"budgetTokens,omitempty"`
 	IncludeContent bool            `json:"includeContent,omitempty"`
@@ -119,7 +125,7 @@ type Reasoning struct {
 
 // IsEmpty 判断思考参数是否为空，为空时不发送任何思考参数。
 func (r *Reasoning) IsEmpty() bool {
-	return r == nil || (r.Effort == "" && r.BudgetTokens == nil && !r.IncludeContent)
+	return r == nil || (r.Effort == "" && r.BudgetTokens == nil && !r.IncludeContent && r.SummaryMode == "" && r.Ultracode == nil)
 }
 
 // Message 一条对话消息。

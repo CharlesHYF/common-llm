@@ -1,6 +1,6 @@
 // 模型与 Agent 请求的公共校验与 providerOptions 合并
 // 创建日期：2026-11-16
-// 修改日期：2026-12-17
+// 修改日期：2026-12-31
 
 package core
 
@@ -81,12 +81,42 @@ func ValidateModelRequest(request *ModelRequest, provider string) error {
 	return nil
 }
 
+// ValidateProtocolReasoning 校验只能通过指定协议发送的思考选项。
+func ValidateProtocolReasoning(reasoning *Reasoning, provider, protocol string) error {
+	if reasoning == nil {
+		return nil
+	}
+	if reasoning.Ultracode != nil || (reasoning.SummaryMode != "" && protocol != "responses") {
+		return NewError(CategoryConfigInvalid, "该协议不支持请求的思考选项", provider)
+	}
+
+	switch reasoning.Effort {
+	case ReasoningEffortPersistent, ReasoningEffortUltra:
+		return NewError(CategoryConfigInvalid, "该协议不支持请求的思考档位", provider)
+	case ReasoningEffortXHigh, ReasoningEffortMax:
+		if protocol == "gemini" {
+			return NewError(CategoryConfigInvalid, "该协议不支持请求的思考档位", provider)
+		}
+	}
+	return nil
+}
+
 // validateReasoning 校验思考参数的取值与字段组合，在 Provider 映射之前执行
 func validateReasoning(reasoning *Reasoning, provider string) error {
 	switch reasoning.Effort {
-	case "", ReasoningEffortNone, ReasoningEffortMinimal, ReasoningEffortLow, ReasoningEffortMedium, ReasoningEffortHigh:
+	case "", ReasoningEffortNone, ReasoningEffortMinimal, ReasoningEffortLow, ReasoningEffortMedium, ReasoningEffortHigh, ReasoningEffortXHigh, ReasoningEffortMax, ReasoningEffortUltra, ReasoningEffortPersistent:
 	default:
 		return NewError(CategoryConfigInvalid, "reasoning.effort 取值非法："+string(reasoning.Effort), provider)
+	}
+
+	switch reasoning.SummaryMode {
+	case "":
+	case "none", "auto", "concise", "detailed":
+		if reasoning.Effort == ReasoningEffortNone {
+			return NewError(CategoryConfigInvalid, "关闭思考时不能设置摘要", provider)
+		}
+	default:
+		return NewError(CategoryConfigInvalid, "摘要参数无效", provider)
 	}
 
 	if reasoning.Effort != "" && reasoning.BudgetTokens != nil {
@@ -97,8 +127,8 @@ func validateReasoning(reasoning *Reasoning, provider string) error {
 		return NewError(CategoryConfigInvalid, "reasoning.effort 为 none 时 includeContent 不能为 true", provider)
 	}
 
-	if reasoning.BudgetTokens != nil && *reasoning.BudgetTokens < 0 {
-		return NewError(CategoryConfigInvalid, "reasoning.budgetTokens 不能小于 0", provider)
+	if reasoning.BudgetTokens != nil && *reasoning.BudgetTokens <= 0 {
+		return NewError(CategoryConfigInvalid, "reasoning.budgetTokens 必须大于 0", provider)
 	}
 
 	return nil
