@@ -613,6 +613,10 @@ export async function* convertAnthropicStream(
 
 		const eventType = readString(event, "type");
 
+		if (stopReason && (eventType === "message_start" || eventType?.startsWith("content_block_"))) {
+			throw invalid;
+		}
+
 		if (eventType === "message_start") {
 			message = readRecord(event, "message");
 			copyUsage(readRecord(message, "usage"), rawUsage);
@@ -738,7 +742,12 @@ export async function* convertAnthropicStream(
 		}
 
 		if (eventType === "message_delta") {
-			stopReason = readString(readRecord(event, "delta"), "stop_reason");
+			const reason = readString(readRecord(event, "delta"), "stop_reason");
+			if (reason && stopReason) {
+				throw invalid;
+			}
+
+			stopReason = reason || stopReason;
 			copyUsage(readRecord(event, "usage"), rawUsage);
 			sequencer.execution.usage = convertAnthropicUsage(rawUsage);
 			continue;
