@@ -266,6 +266,10 @@ def _read_model(row: dict[str, Any], provider_type: str) -> ModelInfo | None:
                         if entry["supported"] and level_name not in model.declared_efforts:
                             model.declared_efforts.append(level_name)
 
+    modalities = row.get("inputModalities")
+    if provider_type == "codex" and isinstance(modalities, list):
+        model.capabilities["vision"] = "image" in modalities and model.capabilities.get("vision", True)
+
     if methods:
         model.capabilities["embeddings"] = "embedContent" in methods or "batchEmbedContents" in methods
 

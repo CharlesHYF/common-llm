@@ -5,6 +5,7 @@
 修改日期：2026-12-31
 """
 import asyncio
+import base64
 import json
 import os
 import re
@@ -15,8 +16,9 @@ from typing import TYPE_CHECKING, Any
 
 from common_llm.core.errors import CommonLlmError, ErrorCategory, build_error, build_error_info
 from common_llm.core.login import build_environment, check_identity, read_probe, verify_program
+from common_llm.core.model_support import parse_tool_arguments
 from common_llm.core.settings import AgentSettings
-from common_llm.core.types import AgentArtifact, AgentRequest, AgentUsage
+from common_llm.core.types import AgentArtifact, AgentRequest, AgentUsage, ToolCall
 
 if TYPE_CHECKING:
     from common_llm.core.agent_client import AgentRunState
@@ -26,6 +28,97 @@ _DISABLED = (
     "tool_suggest", "apply_patch_freeform", "js_repl", "web_search_request", "request_rule", "memories",
 )
 _MAX_IMAGE = 10 * 1024 * 1024
+
+
+def _build_turn(request: AgentRequest) -> dict[str, Any]:
+    invalid = build_error(ErrorCategory.CONFIG_INVALID, "工具定义或图片输入不符合受限模式要求", provider=request.agent)
+    flags = request.model_info.capabilities if request.model_info else {}
+    if (request.tools and flags.get("tools") is False) or (request.images and flags.get("vision") is not True):
+        raise build_error(ErrorCategory.SDK_UNSUPPORTED_FEATURE, "当前模型未开放所选能力", provider=request.agent)
+
+    inputs: list[dict[str, Any]] = [{
+        "type": "text",
+        "text": request.prompt,
+        "text_elements": [],
+    }]
+    remaining = 4194304
+    for image in request.images:
+        encoded = image.base64
+        if image.url is not None or image.mime_type not in ("image/png", "image/jpeg") or not encoded or len(encoded) > 5592408:
+            raise invalid
+
+        try:
+            decoded = base64.b64decode(encoded, validate=True)
+        except ValueError:
+            raise invalid from None
+
+        remaining -= len(decoded)
+        if remaining < 0 or base64.b64encode(decoded).decode() != encoded:
+            raise invalid
+
+        inputs.append({
+            "type": "image",
+            "url": f"data:{image.mime_type};base64,{encoded}",
+        })
+
+    params: dict[str, Any] = {"input": inputs}
+    if not request.tools:
+        return params
+
+    names: list[str] = []
+    definitions: list[dict[str, Any]] = []
+    for tool in request.tools:
+        if not tool.name.strip() or tool.name in names or tool.parameters.get("type") != "object" or tool.cache_control:
+            raise invalid
+
+        names.append(tool.name)
+        definitions.append(tool.to_contract_dict())
+
+    proposal = {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["name", "arguments"],
+        "properties": {
+            "name": {"type": "string", "enum": names},
+            "arguments": {"type": "string", "description": "符合工具参数定义的 JSON 对象字符串"},
+        },
+    }
+    params["outputSchema"] = {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["text", "proposals"],
+        "properties": {
+            "text": {"type": "string"},
+            "proposals": {
+                "type": "array",
+                "description": "仅提议调用，直接回答时返回空数组。可选工具 " + json.dumps(definitions, ensure_ascii=False, allow_nan=False),
+                "items": proposal,
+            },
+        },
+    }
+    return params
+
+
+def _parse_proposals(text: str, params: dict[str, Any], turn_id: str) -> tuple[str, list[ToolCall]]:
+    names = params["outputSchema"]["properties"]["proposals"]["items"]["properties"]["name"]["enum"]
+    result = parse_tool_arguments(text)
+    proposals = result.get("proposals")
+    if set(result) != {"text", "proposals"} or not isinstance(result["text"], str) or not isinstance(proposals, list) or len(proposals) > 1024:
+        raise ValueError("工具提案响应无效")
+
+    calls: list[ToolCall] = []
+    for proposal in proposals:
+        if not isinstance(proposal, dict) or set(proposal) != {"name", "arguments"} or proposal["name"] not in names:
+            raise ValueError("工具提案不在请求范围内")
+
+        arguments = proposal["arguments"]
+        if not isinstance(arguments, str):
+            raise ValueError("工具参数格式无效")
+
+        parse_tool_arguments(arguments)
+        calls.append(ToolCall(id=f"{turn_id}-{len(calls)}", name=proposal["name"], arguments=arguments, id_source="local"))
+
+    return result["text"], calls
 
 
 def validate_limits(request: AgentRequest, settings: AgentSettings) -> Path | None:
@@ -131,7 +224,7 @@ class _Conversation:
 
         return packet
 
-    def finish(self, reason: str, success: bool, text: str, artifacts: list[AgentArtifact] | None = None) -> None:
+    def finish(self, reason: str, success: bool, text: str, artifacts: list[AgentArtifact] | None = None, calls: list[ToolCall] | None = None) -> None:
         self.execution.vendor_finish_reason = reason
         if not success:
             info = build_error_info(ErrorCategory.PROVIDER_ERROR, "CLI 明确返回任务失败", provider=self.settings.name)
@@ -140,6 +233,7 @@ class _Conversation:
 
         result = self.factory.build_result("completed", text, self.run.last_usage, None)
         result.artifacts = artifacts
+        result.tool_calls = calls
         self.run.emit(self.factory.completed(result))
 
     def _validate_tools(self, packet: dict[str, Any]) -> None:
@@ -243,7 +337,7 @@ class _Conversation:
 
                 return dict(packet["result"])
 
-    async def codex(self, home: Path, output: Path | None) -> None:
+    async def codex(self, home: Path, output: Path | None, params: dict[str, Any]) -> None:
         request = self.run.request
         await self.call(1, "initialize", {"clientInfo": {"name": "common-llm", "version": "1"}})
         await self.send({"method": "initialized"})
@@ -279,10 +373,7 @@ class _Conversation:
                 or thread.get("turns") not in (None, [])):
             raise self.denied
 
-        params: dict[str, Any] = {
-            "threadId": thread_id,
-            "input": [{"type": "text", "text": request.prompt, "text_elements": []}],
-        }
+        params["threadId"] = thread_id
         if self.execution.requested_service_tier:
             params["serviceTierForTurn"] = self.execution.requested_service_tier
 
@@ -331,7 +422,11 @@ class _Conversation:
 
                     artifacts = [_save_image(home, output, thread_id, turn_id, image)]
 
-                self.finish(final["status"], final["status"] == "completed", text, artifacts)
+                calls = None
+                if final["status"] == "completed" and "outputSchema" in params:
+                    text, calls = _parse_proposals(text, params, turn_id)
+
+                self.finish(final["status"], final["status"] == "completed", text, artifacts, calls)
                 return
 
             if event.get("turnId") != turn_id:
@@ -369,6 +464,7 @@ class _Conversation:
 async def execute_restricted(run: "AgentRunState", settings: AgentSettings) -> None:
     request = run.request
     output = await asyncio.to_thread(validate_limits, request, settings)
+    params = _build_turn(request)
     with tempfile.TemporaryDirectory() as directory:
         home = await asyncio.to_thread(Path(directory).resolve)
         environment = build_environment(home)
@@ -424,10 +520,10 @@ async def execute_restricted(run: "AgentRunState", settings: AgentSettings) -> N
             run.emit(run.factory.started(request.model, str(home)))
             conversation = _Conversation(run, settings, process)
             if request.agent == "codex":
-                await conversation.codex(home, output)
+                await conversation.codex(home, output, params)
             else:
                 await conversation.claude()
-        except (OSError, ValueError, AttributeError, TypeError, CommonLlmError) as error:
+        except (OSError, ValueError, AttributeError, TypeError, RecursionError, CommonLlmError) as error:
             if run.is_interrupt_requested:
                 run.emit(run.factory.cancelled())
             elif isinstance(error, CommonLlmError):

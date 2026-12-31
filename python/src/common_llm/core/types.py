@@ -440,6 +440,8 @@ class AgentRequest(ContractModel):
 
     agent: AgentName
     prompt: str
+    tools: list[ToolDefinition] = Field(default_factory=list, exclude_if=lambda values: not values)
+    images: list[ImagePart] = Field(default_factory=list, exclude_if=lambda values: not values)
     execution_mode: str = Field(default="standard", exclude_if=lambda value: value == "standard")
     scope: str = Field(default="isolated", exclude_if=lambda value: value == "isolated")
     output_directory: str | None = Field(default=None, exclude_if=lambda value: value is None)
