@@ -157,6 +157,7 @@ export class AnthropicModelClient implements ModelClient {
 			signal,
 			timeout: resolveTimeoutMilliseconds(request, this.config.timeout_seconds),
 		}).withResponse();
+		sequencer.requestId = result.request_id ?? null;
 		yield* convertAnthropicStream(result.data, sequencer, this.buildContext(traceId, result.request_id, request));
 	}
 

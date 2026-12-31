@@ -198,6 +198,7 @@ export class OpenAiModelClient implements ModelClient {
 				},
 			} as unknown as ChatCompletionCreateParamsStreaming;
 			const result = await this.client.chat.completions.create(body, requestOptions).withResponse();
+			sequencer.requestId = result.request_id ?? null;
 			yield* convertChatStream(result.data, sequencer, this.buildContext(traceId, result.request_id, request));
 			return;
 		}
@@ -207,6 +208,7 @@ export class OpenAiModelClient implements ModelClient {
 			stream: true,
 		} as unknown as ResponseCreateParamsStreaming;
 		const result = await this.client.responses.create(body, requestOptions).withResponse();
+		sequencer.requestId = result.request_id ?? null;
 		yield* convertResponsesStream(result.data, sequencer, this.buildContext(traceId, result.request_id, request));
 	}
 

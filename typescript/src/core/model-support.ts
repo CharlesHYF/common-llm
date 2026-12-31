@@ -7,6 +7,7 @@
 import { resolveTier } from "./catalog.js";
 import { bindResponse } from "./continuation.js";
 import { createError, isCommonLlmError, recordExecution, recordTier } from "./errors.js";
+import { redactText } from "./redaction.js";
 
 import type { CommonLlmLogger } from "../observability/logger.js";
 import type { CommonLlmError, ErrorInfo, ExecutionInfo } from "./errors.js";
@@ -695,6 +696,7 @@ export class ModelEventSequencer {
 		dispatch: "unknown",
 		failureConfirmed: null,
 	};
+	requestId: string | null = null;
 	private nextSequence = 0;
 	private startedEmitted = false;
 
@@ -776,7 +778,11 @@ export class ModelEventSequencer {
 
 	error(error: ErrorInfo): ModelErrorEvent {
 		const execution = error.execution ?? this.execution;
-		if (this.nextSequence || this.execution.usage) {
+		if (!error.requestId && this.requestId) {
+			error.requestId = redactText(this.requestId);
+		}
+
+		if (error.requestId || this.nextSequence || this.execution.usage) {
 			execution.dispatch = "sent";
 		}
 
