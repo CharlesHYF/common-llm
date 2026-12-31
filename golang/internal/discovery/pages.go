@@ -244,6 +244,11 @@ func readModel(row map[string]any, kind string) core.ModelInfo {
 			}
 		}
 	}
+	if modalities, ok := row["inputModalities"].([]any); kind == "codex" && ok {
+		enabled, declared := model.Capabilities["vision"]
+		model.Capabilities["vision"] = slices.Contains(modalities, any("image")) && (!declared || enabled)
+	}
+
 	if len(model.Methods) > 0 {
 		model.Capabilities["embeddings"] = slices.Contains(model.Methods, "embedContent") || slices.Contains(model.Methods, "batchEmbedContents")
 	}

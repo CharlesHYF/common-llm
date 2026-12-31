@@ -191,7 +191,7 @@ func (c *Client) RunStream(ctx context.Context, request *core.AgentRequest) iter
 	}
 
 	builder.IncludeReasoning = request != nil && request.Reasoning != nil && request.Reasoning.IncludeContent
-	if request != nil && ((request.ExecutionMode != "" && request.ExecutionMode != "standard") || (request.Scope != "" && request.Scope != "isolated") || request.OutputDirectory != "") {
+	if request != nil && ((request.ExecutionMode != "" && request.ExecutionMode != "standard") || (request.Scope != "" && request.Scope != "isolated") || request.OutputDirectory != "" || len(request.Images)+len(request.Tools) != 0) {
 		return agentruntime.RunRestricted(ctx, c.config, request, builder, c.limiter, c.registry, c.ModelOrigin())
 	}
 

@@ -78,23 +78,25 @@ type ApprovalHandler func(ctx context.Context, request ApprovalRequest) (Approva
 
 // AgentRequest 统一的 Coding Agent 调用请求。
 type AgentRequest struct {
-	ExecutionMode    string         `json:"executionMode,omitempty"`
-	Scope            string         `json:"scope,omitempty"`
-	OutputDirectory  string         `json:"outputDirectory,omitempty"`
-	Reasoning        *Reasoning     `json:"reasoning,omitempty"`
-	ModelInfo        *ModelInfo     `json:"-"`
-	Agent            string         `json:"agent"`
-	Prompt           string         `json:"prompt"`
-	WorkingDirectory string         `json:"workingDirectory,omitempty"`
-	SessionID        string         `json:"sessionId,omitempty"`
-	Model            string         `json:"model,omitempty"`
-	TimeoutSeconds   *float64       `json:"timeoutSeconds,omitempty"`
-	PermissionMode   string         `json:"permissionMode,omitempty"`
-	SandboxMode      string         `json:"sandboxMode,omitempty"`
-	AllowedTools     []string       `json:"allowedTools,omitempty"`
-	EnvAllowlist     []string       `json:"envAllowlist,omitempty"`
-	NativeOptions    map[string]any `json:"nativeOptions,omitempty"`
-	TraceID          string         `json:"traceId,omitempty"`
+	Tools            []ToolDefinition `json:"tools,omitempty"`
+	Images           []ContentPart    `json:"images,omitempty"`
+	ExecutionMode    string           `json:"executionMode,omitempty"`
+	Scope            string           `json:"scope,omitempty"`
+	OutputDirectory  string           `json:"outputDirectory,omitempty"`
+	Reasoning        *Reasoning       `json:"reasoning,omitempty"`
+	ModelInfo        *ModelInfo       `json:"-"`
+	Agent            string           `json:"agent"`
+	Prompt           string           `json:"prompt"`
+	WorkingDirectory string           `json:"workingDirectory,omitempty"`
+	SessionID        string           `json:"sessionId,omitempty"`
+	Model            string           `json:"model,omitempty"`
+	TimeoutSeconds   *float64         `json:"timeoutSeconds,omitempty"`
+	PermissionMode   string           `json:"permissionMode,omitempty"`
+	SandboxMode      string           `json:"sandboxMode,omitempty"`
+	AllowedTools     []string         `json:"allowedTools,omitempty"`
+	EnvAllowlist     []string         `json:"envAllowlist,omitempty"`
+	NativeOptions    map[string]any   `json:"nativeOptions,omitempty"`
+	TraceID          string           `json:"traceId,omitempty"`
 	// ApprovalHandler 只在语言内使用，不进入契约 JSON
 	ApprovalHandler ApprovalHandler `json:"-"`
 }

@@ -26,18 +26,21 @@ import (
 )
 
 type restrictedRun struct {
-	ctx       context.Context
-	settings  config.AgentConfig
-	request   *core.AgentRequest
-	builder   *core.AgentEventBuilder
-	events    *EventQueue
-	lines     *bufio.Scanner
-	input     *json.Encoder
-	home      string
-	output    string
-	text      string
-	usage     *core.AgentUsage
-	artifacts []core.AgentArtifact
+	ctx        context.Context
+	settings   config.AgentConfig
+	request    *core.AgentRequest
+	builder    *core.AgentEventBuilder
+	events     *EventQueue
+	lines      *bufio.Scanner
+	input      *json.Encoder
+	home       string
+	output     string
+	text       string
+	usage      *core.AgentUsage
+	artifacts  []core.AgentArtifact
+	turnParams map[string]any
+	names      []string
+	calls      []core.ToolCall
 }
 
 func (run *restrictedRun) invalid() *core.Error {
@@ -57,6 +60,10 @@ func (run *restrictedRun) validate() error {
 	}
 	if (request.ExecutionMode != "ephemeral" && request.ExecutionMode != "ephemeral_image") || (request.Scope != "" && request.Scope != "isolated" && request.Scope != "current_account") || request.SessionID != "" || request.PermissionMode != "" || (request.SandboxMode != "" && request.SandboxMode != "read-only") || request.WorkingDirectory != "" || len(request.AllowedTools)+len(request.EnvAllowlist)+len(request.NativeOptions)+len(settings.NativeOptions)+len(settings.AllowedTools)+len(settings.EnvAllowlist) > 0 {
 		return conflict
+	}
+
+	if err := run.buildTurn(); err != nil {
+		return err
 	}
 
 	reasoning := request.Reasoning
@@ -437,10 +444,8 @@ func (run *restrictedRun) codex() error {
 		return run.denied()
 	}
 
-	params := map[string]any{
-		"threadId": threadID,
-		"input":    []any{map[string]any{"type": "text", "text": run.request.Prompt, "text_elements": []any{}}},
-	}
+	params := run.turnParams
+	params["threadId"] = threadID
 	if tier := run.builder.Execution.RequestedServiceTier; tier != nil {
 		params["serviceTierForTurn"] = *tier
 	}
@@ -493,6 +498,12 @@ func (run *restrictedRun) readTurn(threadID, turnID string) error {
 
 			if status != "completed" && status != "failed" {
 				return run.invalid()
+			}
+
+			if status == "completed" && len(run.names) > 0 {
+				if err := run.parseProposals(turnID); err != nil {
+					return err
+				}
 			}
 
 			if status == "completed" && run.output != "" {
@@ -646,6 +657,7 @@ func RunRestricted(ctx context.Context, settings config.AgentConfig, request *co
 		}
 		terminal := TerminalCompleted(builder, run.text, run.usage, nil)
 		terminal.Result.Artifacts = run.artifacts
+		terminal.Result.ToolCalls = run.calls
 		run.events.Push(terminal)
 	}()
 	return IterateEvents(run.events, cancel)

@@ -212,7 +212,7 @@ func (c *Client) RunStream(ctx context.Context, request *core.AgentRequest) iter
 
 		builder.Execution.RequestedServiceTier = core.StringPtr(tier)
 	}
-	if request != nil && ((request.ExecutionMode != "" && request.ExecutionMode != "standard") || (request.Scope != "" && request.Scope != "isolated") || request.OutputDirectory != "") {
+	if request != nil && ((request.ExecutionMode != "" && request.ExecutionMode != "standard") || (request.Scope != "" && request.Scope != "isolated") || request.OutputDirectory != "" || len(request.Images)+len(request.Tools) != 0) {
 		return agentruntime.RunRestricted(ctx, c.config, request, builder, c.limiter, c.registry, c.ModelOrigin())
 	}
 
