@@ -146,7 +146,7 @@ func (snapshot *QuotaSnapshot) readClaude(report quotaReport) {
 		"allowed_warning": "warning",
 		"rejected":        "blocked",
 	}
-	for _, name := range []string{"five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet", "overage"} {
+	for _, name := range []string{"five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet", "seven_day_overage_included", "overage"} {
 		row, ok := report.Windows[name]
 		if !ok {
 			continue
@@ -166,7 +166,7 @@ func (snapshot *QuotaSnapshot) readClaude(report quotaReport) {
 		if name == "five_hour" {
 			window.Minutes = 300
 		}
-		if strings.HasPrefix(name, "seven_day_") {
+		if name == "seven_day_opus" || name == "seven_day_sonnet" {
 			window.Scope = strings.TrimPrefix(name, "seven_day_")
 		}
 		if row.Utilization != nil {
