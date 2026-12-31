@@ -1,6 +1,6 @@
 {
   "name": "@charleshyf/common-llm",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Unified Node.js client for model APIs and coding agents",
   "license": "MIT",
   "type": "module",

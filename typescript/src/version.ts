@@ -4,4 +4,4 @@
  * 修改日期：2026-12-31
  */
 
-export const VERSION = "1.0.1";
+export const VERSION = "1.0.2";

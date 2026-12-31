@@ -3,7 +3,7 @@
 
 <div align="center">
 
-![Node.js](https://img.shields.io/badge/Node.js-22%2B-339933) ![TypeScript](https://img.shields.io/badge/TypeScript-7.0.2-3178C6) ![version](https://img.shields.io/badge/version-1.0.1-blue) ![module](https://img.shields.io/badge/module-ESM%20%7C%20CJS-informational) ![pnpm](https://img.shields.io/badge/pnpm-11-F69220) ![License](https://img.shields.io/badge/License-MIT-green)
+![Node.js](https://img.shields.io/badge/Node.js-22%2B-339933) ![TypeScript](https://img.shields.io/badge/TypeScript-7.0.2-3178C6) ![version](https://img.shields.io/badge/version-1.0.2-blue) ![module](https://img.shields.io/badge/module-ESM%20%7C%20CJS-informational) ![pnpm](https://img.shields.io/badge/pnpm-11-F69220) ![License](https://img.shields.io/badge/License-MIT-green)
 
 </div>
 
@@ -1130,7 +1130,11 @@ await llm.close();
 
 OpenAI Responses 和 Chat Completions 会在 SDK 重试前检查错误体。`insufficient_quota`、`credit_balance_exhausted` 和组织、项目、密钥预算耗尽只请求一次，保留厂商错误码。普通 429 仍按 `max_retries` 处理。兼容端的 HTTP 402 与 `Insufficient Balance`、Anthropic 的 HTTP 402 与 `billing_error` 也会归入额度错误。仅凭 402 无法确定欠费原因，此时保留 `PROVIDER_ERROR`。
 
-## CLI 发现与受限调用（v1.0.1 之后的源码，未发布）
+## CLI 发现与受限调用（v1.0.2）
+
+Codex 发送正文或附件前会核对握手期间的限制通知、工具配置和指定型号。使用别名时请同时传入目录返回的模型信息，以便核实实际型号。临时执行会保留本轮确认的额度窗口和恢复时间。遇到冲突的工具快照或重复结束原因时，请停止执行整组工具，并从错误的执行信息读取可用的计量数据。
+
+原有 `AgentClient` 实现无需增加登录方法。库返回的 `LoginAgentClient` 在原接口基础上提供登录状态查询。
 
 1. 调用 `discoverCli("codex")` 只读查找安装位置，Claude Code 使用 `claude_code`。按 PATH、版本管理器、用户目录、系统目录与桌面应用查找。未找到时返回空值。安装版本可以未知，实际版本由运行时探测核对。
 2. 宿主核验可执行文件后，把核准的绝对路径写入对应 Agent 的 `executable_path`。指定路径不可用时直接拒绝。启用 `cli_existing_session` 并取得授权后，用 `await llm.agent("codex").loginStatus("current_account")` 检查登录。仅返回状态和可得的到期时间。`isolated` 不读取本机身份。

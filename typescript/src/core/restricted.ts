@@ -14,6 +14,7 @@ import { isDeepStrictEqual } from "node:util";
 
 import { getAvailability, QuotaWatch } from "./quota.js";
 import { isLoginError } from "./recovery.js";
+import { VERSION } from "../version.js";
 import { resolveTier } from "./catalog.js";
 import { CommonLlmError, createError, isCommonLlmError, recordTier } from "./errors.js";
 import { isRecord, readRecord, readString } from "./json.js";
@@ -544,7 +545,7 @@ export async function* executeRestricted(request: AgentRequest, config: AgentCon
 					}
 				}
 			} else {
-				await call(1, "initialize", { clientInfo: { name: "common-llm", version: "1" } });
+				await call(1, "initialize", { clientInfo: { name: "common-llm", version: VERSION } });
 				await send({ method: "initialized" });
 				if (request.scope === "current_account") {
 					const account = await call(2, "account/read", { refreshToken: false });
