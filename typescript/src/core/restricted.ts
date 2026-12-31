@@ -10,6 +10,7 @@ import { constants } from "node:fs";
 import { lstat, mkdtemp, open, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, extname, isAbsolute, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 
 import { resolveTier } from "./catalog.js";
 import { createError, isCommonLlmError, recordTier } from "./errors.js";
@@ -31,6 +32,42 @@ function denied(): never {
 
 function invalid(): never {
 	throw createError("CLI_PROTOCOL_ERROR", "受限 CLI 响应不完整");
+}
+
+function validateTools(packet: Packet): void {
+	for (const entries of [packet.tools, packet.dynamicTools, packet.mcp_servers]) {
+		if (entries != null && (!Array.isArray(entries) || entries.length > 0)) {
+			denied();
+		}
+	}
+}
+
+function validateConfig(packet: Packet, options: Packet): void {
+	validateTools(packet);
+	if (packet.config == null) {
+		return;
+	}
+
+	if (typeof packet.config !== "object" || Array.isArray(packet.config)) {
+		denied();
+	}
+
+	const config = readRecord(packet, "config");
+	for (const [key, expected] of Object.entries(options)) {
+		if (key in config && !isDeepStrictEqual(config[key], expected)) {
+			denied();
+		}
+
+		const index = key.indexOf(".");
+		const group = key.slice(0, index);
+		if (index > 0 && group in config) {
+			const section = config[group];
+			const name = key.slice(index + 1);
+			if (!section || typeof section !== "object" || Array.isArray(section) || (name in section && (section as Packet)[name] !== expected)) {
+				denied();
+			}
+		}
+	}
 }
 
 async function validateLimits(request: AgentRequest, config: AgentConfig): Promise<string | null> {
@@ -299,10 +336,13 @@ export async function* executeRestricted(request: AgentRequest, config: AgentCon
 
 				let reply = await read();
 				while (reply.type === "system") {
+					validateTools(reply);
 					reply = await read();
 				}
 
+				validateTools(reply);
 				const response = readRecord(reply, "response");
+				validateTools(readRecord(response, "response"));
 				if (reply.type !== "control_response" || response.request_id !== "init" || response.subtype !== "success") {
 					denied();
 				}
@@ -319,7 +359,8 @@ export async function* executeRestricted(request: AgentRequest, config: AgentCon
 
 				while (true) {
 					const packet = await read();
-					if (packet.type === "control_request" || (Array.isArray(packet.tools) && packet.tools.length)) {
+					validateTools(packet);
+					if (packet.type === "control_request") {
 						denied();
 					}
 
@@ -366,11 +407,13 @@ export async function* executeRestricted(request: AgentRequest, config: AgentCon
 					config: options,
 				});
 				const thread = readRecord(start, "thread");
+				validateConfig(start, options);
+				validateConfig(thread, options);
 				const threadId = readString(thread, "id");
 				const sandbox = readRecord(start, "sandbox");
 				if (!threadId || thread.ephemeral !== true || sandbox.type !== "readOnly" || sandbox.networkAccess !== false
 					|| (start.approvalPolicy !== "never" && start.approvalPolicy !== "on-request")
-					|| [thread.turns, start.tools, start.dynamicTools].some((value) => value != null && (!Array.isArray(value) || value.length > 0))) {
+					|| (thread.turns != null && (!Array.isArray(thread.turns) || thread.turns.length > 0))) {
 					denied();
 				}
 
