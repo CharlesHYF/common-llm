@@ -6,6 +6,38 @@
 
 import { createError } from "./errors.js";
 
+import type { Reasoning } from "./types.js";
+
+export function resolveTier(reasoning: Reasoning | null | undefined, model: ModelInfo | null | undefined, protocol: string, provider: string): string | undefined {
+	if (reasoning?.fast == null && reasoning?.serviceTier == null) {
+		return;
+	}
+
+	const { fast, serviceTier } = reasoning;
+	if (fast != null && (typeof fast !== "boolean" || serviceTier != null || (fast && model?.supportsFastMode === false))) {
+		throw createError("CONFIG_INVALID", "快速模式不可用或与服务等级冲突", { provider });
+	}
+
+	if (protocol === "claude_code" && fast != null) {
+		return;
+	}
+
+	if (protocol !== "codex" && protocol !== "openai") {
+		throw createError("CONFIG_INVALID", "当前协议不支持该服务等级", { provider });
+	}
+
+	const tiers = model?.serviceTiers ?? [];
+	const fastTier = tiers.includes("fast") || (protocol === "codex" && !tiers.includes("priority")) ? "fast" : "priority";
+	const tier = fast == null ? serviceTier : fast ? fastTier : "default";
+	const supported = protocol === "codex" ? ["default", "fast", "priority"] : ["default", "auto", "fast", "priority", "flex", "scale"];
+
+	if (!tier || !supported.includes(tier) || (tier !== "default" && tiers.length && !tiers.includes(tier))) {
+		throw createError("CONFIG_INVALID", "模型不支持请求的服务等级", { provider });
+	}
+
+	return tier;
+}
+
 const origins = new WeakMap<object, symbol>();
 
 export function originOf(client: object): symbol {

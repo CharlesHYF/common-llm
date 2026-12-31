@@ -5,7 +5,7 @@
  */
 
 import { validateContinuation } from "../../core/continuation.js";
-import { validateSelection } from "../../core/catalog.js";
+import { resolveTier, validateSelection } from "../../core/catalog.js";
 import { GoogleGenAI } from "@google/genai";
 
 import { createError } from "../../core/errors.js";
@@ -172,6 +172,7 @@ export class GeminiModelClient implements ModelClient {
 		}
 
 		validateModelRequest(request, this.provider, "gemini");
+		resolveTier(request.reasoning, request.modelInfo, "gemini", this.provider);
 		validateContinuation(request.messages, this, this.provider);
 		validateSelection(request.modelInfo, this.provider, "api", request.model ?? this.config.default_model, request.reasoning?.effort, this);
 		assertRequestFeatures(request, GEMINI_FEATURES, this.provider);

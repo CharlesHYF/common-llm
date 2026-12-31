@@ -392,8 +392,18 @@ export class ClaudeCodeAgentClient implements AgentClient {
 			sdkOptions.effort = effort;
 		}
 
-		if (reasoning?.ultracode != null) {
-			sdkOptions.settings = { ultracode: reasoning.ultracode } as Options["settings"];
+		if (reasoning?.ultracode != null || reasoning?.fast != null) {
+			const flags: Record<string, boolean> = {};
+
+			if (reasoning.ultracode != null) {
+				flags.ultracode = reasoning.ultracode;
+			}
+
+			if (reasoning.fast != null) {
+				flags.fastMode = reasoning.fast;
+			}
+
+			sdkOptions.settings = flags;
 		}
 
 		if (reasoning?.budgetTokens != null) {

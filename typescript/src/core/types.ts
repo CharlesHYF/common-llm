@@ -108,6 +108,8 @@ export type ResponseFormat =
 export type ReasoningEffort = "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "persistent";
 
 export interface Reasoning {
+	fast?: boolean | null;
+	serviceTier?: string | null;
 	summaryMode?: "auto" | "concise" | "detailed" | "none" | null;
 	ultracode?: boolean | null;
 	effort?: ReasoningEffort | null;

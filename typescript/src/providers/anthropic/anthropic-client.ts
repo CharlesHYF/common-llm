@@ -5,7 +5,7 @@
  */
 
 import { validateContinuation } from "../../core/continuation.js";
-import { validateSelection } from "../../core/catalog.js";
+import { resolveTier, validateSelection } from "../../core/catalog.js";
 import Anthropic from "@anthropic-ai/sdk";
 
 import { hasFeature } from "../../core/capabilities.js";
@@ -166,6 +166,7 @@ export class AnthropicModelClient implements ModelClient {
 		}
 
 		validateModelRequest(request, this.provider, "anthropic");
+		resolveTier(request.reasoning, request.modelInfo, "anthropic", this.provider);
 		validateContinuation(request.messages, this, this.provider);
 		validateSelection(request.modelInfo, this.provider, "api", request.model ?? this.config.default_model, request.reasoning?.effort, this);
 		assertRequestFeatures(request, ANTHROPIC_FEATURES, this.provider);

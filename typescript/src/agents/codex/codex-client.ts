@@ -4,6 +4,7 @@
  * 修改日期：2026-12-31
  */
 
+import { resolveTier } from "../../core/catalog.js";
 import { validateAgentReasoning } from "../../core/agent-reasoning.js";
 import {
 	AgentEventChannel,
@@ -393,6 +394,15 @@ export class CodexAgentClient implements AgentClient {
 		validateAgentReasoning(request, this.config.native_options, this);
 		this.applyNativeOptions(request, codexOptions, threadOptions, turnOptions);
 		const reasoning = request.reasoning;
+
+		const tier = resolveTier(reasoning, request.modelInfo, "codex", request.agent);
+
+		if (tier) {
+			codexOptions.config = {
+				...codexOptions.config,
+				service_tier: tier,
+			};
+		}
 
 		if (reasoning?.effort === "none") {
 			codexOptions.config = {

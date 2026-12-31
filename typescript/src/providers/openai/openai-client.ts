@@ -5,7 +5,7 @@
  */
 
 import { validateContinuation } from "../../core/continuation.js";
-import { validateSelection } from "../../core/catalog.js";
+import { resolveTier, validateSelection } from "../../core/catalog.js";
 import OpenAI from "openai";
 
 import { createError } from "../../core/errors.js";
@@ -223,10 +223,20 @@ export class OpenAiModelClient implements ModelClient {
 		validateSelection(request.modelInfo, this.provider, "api", request.model ?? this.config.default_model, request.reasoning?.effort, this);
 		assertRequestFeatures(request, this.features, this.provider);
 		const mappedKeys = this.selectMappedKeys(request);
+		const tier = resolveTier(request.reasoning, request.modelInfo, "openai", this.provider);
+		const extraBody = mergeProviderOptions(this.config.native_options, request.providerOptions, mappedKeys, this.provider);
+
+		if (tier) {
+			if ("service_tier" in extraBody || "serviceTier" in extraBody) {
+				throw createError("CONFIG_INVALID", "服务等级与原生选项冲突", { provider: this.provider });
+			}
+
+			extraBody.service_tier = tier;
+		}
 
 		return {
 			model: resolveModelName(request, this.config.default_model, this.provider),
-			extraBody: mergeProviderOptions(this.config.native_options, request.providerOptions, mappedKeys, this.provider),
+			extraBody,
 		};
 	}
 

@@ -4,7 +4,7 @@
  * 修改日期：2026-12-31
  */
 
-import { validateSelection } from "./catalog.js";
+import { resolveTier, validateSelection } from "./catalog.js";
 import { createError } from "./errors.js";
 import { validateReasoning } from "./model-support.js";
 
@@ -35,7 +35,12 @@ export function validateAgentReasoning(request: AgentRequest, config: Record<str
 		invalid("Codex 不支持该思考参数");
 	}
 
+	resolveTier(reasoning, request.modelInfo, provider, provider);
 	const reserved: string[] = [];
+
+	if (reasoning.fast != null || reasoning.serviceTier != null) {
+		reserved.push("service_tier", "serviceTier", "serviceTierForTurn", "fastMode", "fast_mode", "settings");
+	}
 
 	if (effort || budgetTokens) {
 		reserved.push("effort", "effortLevel", "modelReasoningEffort", "model_reasoning_effort", "thinking", "maxThinkingTokens");
