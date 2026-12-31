@@ -210,7 +210,7 @@ final class OpenAiResponsesApi {
 
 		Usage usage = OpenAiSupport.mapResponsesUsage(responseNode.get("usage"));
 		Map<String, Object> rawResponse = shouldIncludeRaw ? JsonSupport.toMap(responseNode) : null;
-		return new ModelResponse(provider, JsonSupport.textOrNull(responseNode, "model"), JsonSupport.textOrNull(responseNode, "id"), contentParts, finishReason, vendorFinishReason, usage, traceId, requestId, rawResponse).withActualTier(JsonSupport.textOrNull(responseNode, "service_tier"));
+		return new ModelResponse(provider, JsonSupport.textOrNull(responseNode, "model"), JsonSupport.textOrNull(responseNode, "id"), contentParts, finishReason, vendorFinishReason, usage, traceId, requestId, rawResponse, JsonSupport.textOrNull(responseNode, "service_tier"));
 	}
 
 	private static FinishReason mapIncompleteReason(String incompleteReason) {

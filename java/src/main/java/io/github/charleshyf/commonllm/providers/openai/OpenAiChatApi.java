@@ -213,7 +213,7 @@ final class OpenAiChatApi {
 		String vendorFinishReason = JsonSupport.textOrNull(choiceNode, "finish_reason");
 		Usage usage = OpenAiSupport.mapChatUsage(completionNode.get("usage"));
 		Map<String, Object> rawResponse = shouldIncludeRaw ? JsonSupport.toMap(completionNode) : null;
-		return new ModelResponse(provider, JsonSupport.textOrNull(completionNode, "model"), JsonSupport.textOrNull(completionNode, "id"), contentParts, mapFinishReason(vendorFinishReason), vendorFinishReason, usage, traceId, requestId, rawResponse).withActualTier(JsonSupport.textOrNull(completionNode, "service_tier"));
+		return new ModelResponse(provider, JsonSupport.textOrNull(completionNode, "model"), JsonSupport.textOrNull(completionNode, "id"), contentParts, mapFinishReason(vendorFinishReason), vendorFinishReason, usage, traceId, requestId, rawResponse, JsonSupport.textOrNull(completionNode, "service_tier"));
 	}
 
 	static FinishReason mapFinishReason(String vendorFinishReason) {
@@ -624,7 +624,7 @@ final class OpenAiChatApi {
 			}
 
 			Usage finalUsage = usage == null ? Usage.empty() : usage;
-			emitter.emitCompleted(new ModelResponse(provider, model, responseId, contentParts, mapFinishReason(vendorFinishReason), vendorFinishReason, finalUsage, traceId, requestId, null).withActualTier(actualTier));
+			emitter.emitCompleted(new ModelResponse(provider, model, responseId, contentParts, mapFinishReason(vendorFinishReason), vendorFinishReason, finalUsage, traceId, requestId, null, actualTier));
 		}
 
 		@Override

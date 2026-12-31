@@ -462,7 +462,7 @@ public final class AnthropicModelClient implements ModelClient {
 
 			Usage usage = AnthropicMessagesApi.mapUsage(JsonSupport.toTree(rawUsage));
 			emitter.emitUsage(usage);
-			emitter.emitCompleted(new ModelResponse(provider, model, messageId, contentParts, AnthropicMessagesApi.mapFinishReason(stopReason), stopReason, usage, traceId, requestId, null).withActualTier(JsonSupport.textOrNull(JsonSupport.toTree(rawUsage), "speed")));
+			emitter.emitCompleted(new ModelResponse(provider, model, messageId, contentParts, AnthropicMessagesApi.mapFinishReason(stopReason), stopReason, usage, traceId, requestId, null, JsonSupport.textOrNull(JsonSupport.toTree(rawUsage), "speed")));
 		}
 
 		private ContentPart buildReasoningPart(PendingBlock block) {

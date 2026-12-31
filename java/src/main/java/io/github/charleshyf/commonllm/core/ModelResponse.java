@@ -45,16 +45,28 @@ public final class ModelResponse {
 	 * 由内容片段推导 text 与 toolCalls，保证三者一致
 	 */
 	public ModelResponse(String provider, String model, String id, List<ContentPart> contentParts, FinishReason finishReason, String vendorFinishReason, Usage usage, String traceId, String requestId, Map<String, Object> rawResponse) {
+		this(provider, model, id, contentParts, finishReason, vendorFinishReason, usage, traceId, requestId, rawResponse, null);
+	}
+
+	public ModelResponse(String provider, String model, String id, List<ContentPart> contentParts, FinishReason finishReason, String vendorFinishReason, Usage usage, String traceId, String requestId, Map<String, Object> rawResponse, String actualTier) {
 		this.provider = provider;
 		this.model = model;
 		this.id = id;
-		this.contentParts = validateParts(contentParts, finishReason, provider);
 		this.finishReason = finishReason;
 		this.vendorFinishReason = vendorFinishReason;
 		execution.recordTerminal(vendorFinishReason, false);
 		execution.usage = usage;
 		execution.truncated = finishReason == FinishReason.LENGTH;
 		execution.filtered = finishReason == FinishReason.CONTENT_FILTER;
+		execution.recordTier(actualTier);
+		try {
+			this.contentParts = validateParts(contentParts, finishReason, provider);
+		} catch (CommonLlmException failure) {
+			execution.failureConfirmed = null;
+			failure.getErrorInfo().withExecution(execution);
+			throw failure;
+		}
+
 		this.usage = usage;
 		this.traceId = traceId;
 		this.requestId = requestId;
