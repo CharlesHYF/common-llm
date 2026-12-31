@@ -160,12 +160,12 @@ func (c *Client) Generate(ctx context.Context, request *core.ModelRequest) (*cor
 		response.RawResponse = json.RawMessage(message.RawJSON())
 	}
 
+	response.Execution.RequestedServiceTier = core.NonEmptyStringPtr(prepared.tier)
 	if err := response.ValidateToolCalls(); err != nil {
 		return nil, err
 	}
 
 	callLogger.LogSuccess(ctx, usage)
-	response.Execution.RequestedServiceTier = core.NonEmptyStringPtr(prepared.tier)
 	response.BindOrigin(c.ModelOrigin(), "anthropic")
 	return response, nil
 }

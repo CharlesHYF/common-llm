@@ -196,12 +196,12 @@ func (c *Client) Generate(ctx context.Context, request *core.ModelRequest) (*cor
 		}
 	}
 
+	mapped.Execution.RequestedServiceTier = core.NonEmptyStringPtr(prepared.tier)
 	if err := mapped.ValidateToolCalls(); err != nil {
 		return nil, err
 	}
 
 	callLogger.LogSuccess(ctx, mapped.Usage)
-	mapped.Execution.RequestedServiceTier = core.NonEmptyStringPtr(prepared.tier)
 	mapped.BindOrigin(c.ModelOrigin(), "gemini")
 	return mapped, nil
 }

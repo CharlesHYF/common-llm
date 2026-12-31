@@ -51,6 +51,18 @@ func IsValidToolArguments(arguments string) bool {
 	return err == io.EOF
 }
 
+func (response *ModelResponse) invalidToolCall(message string) *Error {
+	failure := NewError(CategoryProviderError, message, response.Provider)
+	failure.Info.RequestID = response.RequestID
+	if response.Execution != nil {
+		execution := *response.Execution
+		execution.FailureConfirmed = nil
+		failure.Info.Execution = &execution
+	}
+
+	return failure
+}
+
 func (response *ModelResponse) ValidateToolCalls() *Error {
 	if response.FinishReason == FinishLength || response.FinishReason == FinishContentFilter {
 		parts := []ContentPart{}
@@ -65,12 +77,12 @@ func (response *ModelResponse) ValidateToolCalls() *Error {
 	}
 
 	if (response.FinishReason == FinishToolCalls) != (len(response.ToolCalls) > 0) || len(response.ToolCalls) > 1024 {
-		return NewError(CategoryProviderError, "工具调用数量或终止状态无效", response.Provider)
+		return response.invalidToolCall("工具调用数量或终止状态无效")
 	}
 	identifiers := map[string]bool{}
 	for _, call := range response.ToolCalls {
 		if IsBlankToolField(call.ID) || IsBlankToolField(call.Name) || identifiers[call.ID] || !IsValidToolArguments(call.Arguments) {
-			return NewError(CategoryProviderError, "工具调用标识、名称或参数无效", response.Provider)
+			return response.invalidToolCall("工具调用标识、名称或参数无效")
 		}
 		identifiers[call.ID] = true
 	}

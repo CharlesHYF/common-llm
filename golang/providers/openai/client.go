@@ -108,12 +108,12 @@ func (c *Client) Generate(ctx context.Context, request *core.ModelRequest) (*cor
 		return nil, commonErr
 	}
 
+	response.Execution.RequestedServiceTier = core.NonEmptyStringPtr(prepared.tier)
 	if err := response.ValidateToolCalls(); err != nil {
 		return nil, err
 	}
 
 	callLogger.LogSuccess(ctx, response.Usage)
-	response.Execution.RequestedServiceTier = core.NonEmptyStringPtr(prepared.tier)
 	response.BindOrigin(c.ModelOrigin(), string(c.config.API))
 	return response, nil
 }
