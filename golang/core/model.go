@@ -431,6 +431,25 @@ type ModelResponse struct {
 	RawResponse        json.RawMessage `json:"rawResponse,omitempty"`
 }
 
+// GetReasoningParts 只提取非脱敏片段中的公开文本。
+func (response *ModelResponse) GetReasoningParts(includeContent bool) []string {
+	texts := []string{}
+	for _, part := range response.ContentParts {
+		if includeContent && part.Type == PartReasoning && !part.Redacted && part.ReasoningText != nil && *part.ReasoningText != "" {
+			texts = append(texts, *part.ReasoningText)
+		}
+	}
+	return texts
+}
+
+// Continuation 校验原提供商并保留完整消息顺序。
+func (response *ModelResponse) Continuation(provider string) (Message, error) {
+	if response.Provider != provider {
+		return Message{}, NewError(CategoryConfigInvalid, "工具续传必须使用原提供商实例", provider)
+	}
+	return Message{Role: RoleAssistant, Content: append([]ContentPart(nil), response.ContentParts...)}, nil
+}
+
 // BuildModelResponse 按内容片段汇总 text 与 toolCalls，组装完整响应。
 func BuildModelResponse(provider string, model *string, responseID *string, contentParts []ContentPart, finishReason FinishReason, vendorFinishReason *string, usage Usage, traceID string, requestID *string) *ModelResponse {
 	text := ""
