@@ -27,7 +27,10 @@ class CatalogOptions:
     timeout_seconds: float | None = None
 
     def validate(self, kind: str, provider: str) -> None:
-        source = "models" if kind == "api" else "model/list" if provider == "codex" else "list_models"
+        source = "models"
+        if kind == "cli":
+            source = "model/list" if provider == "codex" else "list_models"
+
         if self.source is not None and self.source != source:
             raise build_error(ErrorCategory.CONFIG_INVALID, "目录来源与提供商不符", provider=provider)
 
