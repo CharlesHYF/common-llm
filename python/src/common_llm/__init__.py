@@ -81,7 +81,7 @@ from common_llm.core import (
     ToolResultPart,
     Usage,
 )
-from common_llm.core.catalog import ModelCatalog, ModelInfo
+from common_llm.core.catalog import CatalogOptions, ModelCatalog, ModelInfo
 from common_llm.core.quota import Availability, QuotaSnapshot, QuotaWatch, QuotaWindow
 from common_llm.facade import CommonLlm
 from common_llm.version import __version__
@@ -145,6 +145,7 @@ __all__ = [
     "QuotaSnapshot",
     "QuotaWatch",
     "QuotaWindow",
+    "CatalogOptions",
     "ModelCatalog",
     "ModelInfo",
     "ModelClient",

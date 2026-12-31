@@ -15,7 +15,7 @@ from common_llm.agents.codex.client import CodexAgentClient
 from common_llm.config.loader import ConfigProvider, ConfigResolver, build_agent_settings, build_provider_settings
 from common_llm.config.models import CommonLlmConfig
 from common_llm.core.agent_client import AgentClient, BaseAgentClient
-from common_llm.core.catalog import ModelCatalog
+from common_llm.core.catalog import DEFAULT_CATALOG_OPTIONS, CatalogOptions, ModelCatalog
 from common_llm.core.discovery import CodexProbe, list_api_models, list_codex_models
 from common_llm.core.embedding_client import BaseEmbeddingClient, EmbeddingClient
 from common_llm.core.errors import CommonLlmError, ErrorCategory, build_error, build_error_info
@@ -70,7 +70,7 @@ class CommonLlm:
         self._retired_providers: set[ImageClient | ModelClient | EmbeddingClient] = set()
         self._retired_agents: set[AgentClient] = set()
         self._close_lock = asyncio.Lock()
-        self._refreshes: dict[tuple[int, str, str, str], asyncio.Task[ModelCatalog]] = {}
+        self._refreshes: dict[tuple[int, str, str, str, CatalogOptions], asyncio.Task[ModelCatalog]] = {}
         self._waiters: dict[asyncio.Task[ModelCatalog], int] = {}
         self._released_clients: set[AgentClient | ModelClient | ImageClient | EmbeddingClient] = set()
         self._retry_agents: set[AgentClient] = set()
@@ -264,21 +264,28 @@ class CommonLlm:
         """
         return await self.embedding(request.provider).embed(request)
 
-    async def list_models(self, source_type: str, provider: str, *, scope: str = "isolated") -> ModelCatalog:
+    async def list_models(self, source_type: str, provider: str, *, scope: str = "isolated", options: CatalogOptions = DEFAULT_CATALOG_OPTIONS) -> ModelCatalog:
         """
         查询指定来源的模型，只有显式选择 current_account 才读取用户配置
         """
         if self._is_closed or scope not in ("isolated", "current_account"):
             raise build_error(ErrorCategory.CONFIG_INVALID, "客户端已关闭或目录作用域无效", provider=provider)
 
+        options.validate(source_type, provider)
         config = self._config
         if source_type == "api":
             self.model(provider)
-            result = await list_api_models(build_provider_settings(config, provider), scope)
+            result = await list_api_models(build_provider_settings(config, provider), scope, options)
         elif source_type == "cli" and provider in ("claude_code", "codex"):
             self.agent(provider)
-            query = list_codex_models if provider == "codex" else list_claude_models
-            result = await query(config.agents[provider], scope)
+            agent = config.agents[provider]
+            if options.timeout_seconds is not None:
+                agent = agent.model_copy(update={"timeout_seconds": options.timeout_seconds})
+
+            if provider == "codex":
+                result = await list_codex_models(agent, scope, options)
+            else:
+                result = await list_claude_models(agent, scope)
         else:
             raise build_error(ErrorCategory.SDK_UNSUPPORTED_FEATURE, "当前来源不支持模型目录查询", provider=provider)
 
@@ -286,6 +293,9 @@ class CommonLlm:
             raise build_error(ErrorCategory.CONFIG_INVALID, "模型查询期间配置已失效", provider=provider)
 
         protocol = config.providers[provider].type if source_type == "api" else ""
+        if options.source and options.source != result.source:
+            raise build_error(ErrorCategory.CONFIG_INVALID, "未取得指定目录来源", provider=provider)
+
         result._origin = self.model(provider).origin if source_type == "api" else self.agent(provider).origin
         result.observed_at = int(time.time())
         return result.resolve_efforts(protocol or "")
@@ -294,15 +304,16 @@ class CommonLlm:
         client = self._models.get(catalog.provider) if catalog.source_type == "api" else self._agents.get(catalog.provider)
         return not self._is_closed and client is not None and client.origin == catalog._origin
 
-    async def refresh_models(self, source_type: str, provider: str, *, scope: str = "isolated") -> ModelCatalog:
+    async def refresh_models(self, source_type: str, provider: str, *, scope: str = "isolated", options: CatalogOptions = DEFAULT_CATALOG_OPTIONS) -> ModelCatalog:
         """
         同一配置下并发刷新共享一次查询，最后一位调用者取消时结束探测
         """
         config = self._config
-        key = (id(config), source_type, provider, scope)
+        options.validate(source_type, provider)
+        key = (id(config), source_type, provider, scope, options)
         task = self._refreshes.get(key)
         if task is None or task.done():
-            task = asyncio.create_task(self.list_models(source_type, provider, scope=scope))
+            task = asyncio.create_task(self.list_models(source_type, provider, scope=scope, options=options))
             self._refreshes[key] = task
 
         self._waiters[task] = self._waiters.get(task, 0) + 1

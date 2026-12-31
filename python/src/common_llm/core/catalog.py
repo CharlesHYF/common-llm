@@ -4,10 +4,52 @@
 创建日期：2026-12-31
 修改日期：2026-12-31
 """
+import math
+from dataclasses import dataclass
+
 from pydantic import Field, PrivateAttr
 
 from common_llm.core.contract import ContractModel
 from common_llm.core.errors import ErrorCategory, build_error
+
+
+@dataclass(frozen=True)
+class CatalogOptions:
+    """
+    限定目录来源、起始游标、单页数量与查询范围
+    """
+
+    source: str | None = None
+    cursor: str | None = None
+    limit: int | None = None
+    max_pages: int = 64
+    include_hidden: bool = False
+    timeout_seconds: float | None = None
+
+    def validate(self, kind: str, provider: str) -> None:
+        source = "models" if kind == "api" else "model/list" if provider == "codex" else "list_models"
+        if self.source is not None and self.source != source:
+            raise build_error(ErrorCategory.CONFIG_INVALID, "目录来源与提供商不符", provider=provider)
+
+        if self.limit is not None and (type(self.limit) is not int or not 1 <= self.limit <= 1000):
+            raise build_error(ErrorCategory.CONFIG_INVALID, "目录单页数量无效", provider=provider)
+
+        if type(self.max_pages) is not int or not 1 <= self.max_pages <= 64 or type(self.include_hidden) is not bool:
+            raise build_error(ErrorCategory.CONFIG_INVALID, "目录分页选项无效", provider=provider)
+
+        if self.cursor is not None and (not isinstance(self.cursor, str) or not self.cursor.strip()):
+            raise build_error(ErrorCategory.CONFIG_INVALID, "目录游标无效", provider=provider)
+
+        if self.timeout_seconds is not None and (
+            type(self.timeout_seconds) not in (int, float) or not math.isfinite(self.timeout_seconds) or not 0 < self.timeout_seconds <= 86400
+        ):
+            raise build_error(ErrorCategory.CONFIG_INVALID, "目录超时无效", provider=provider)
+
+        if source == "list_models" and (self.cursor or self.limit or self.include_hidden):
+            raise build_error(ErrorCategory.CONFIG_INVALID, "Claude Code 不支持分页和隐藏项选项", provider=provider)
+
+
+DEFAULT_CATALOG_OPTIONS = CatalogOptions()
 
 
 class ModelInfo(ContractModel):
