@@ -15,13 +15,14 @@ from common_llm.config.loader import ConfigProvider, ConfigResolver, build_agent
 from common_llm.config.models import CommonLlmConfig
 from common_llm.core.agent_client import AgentClient, BaseAgentClient
 from common_llm.core.catalog import ModelCatalog
-from common_llm.core.discovery import list_api_models, list_codex_models
+from common_llm.core.discovery import CodexProbe, list_api_models, list_codex_models
 from common_llm.core.embedding_client import BaseEmbeddingClient, EmbeddingClient
 from common_llm.core.errors import CommonLlmError, ErrorCategory, build_error, build_error_info
 from common_llm.core.ids import IdFactory, resolve_trace_id
 from common_llm.core.image_client import BaseImageClient, ImageClient, ImageEventSequencer
 from common_llm.core.model_client import BaseModelClient, ModelClient
 from common_llm.core.model_support import ModelEventSequencer
+from common_llm.core.quota import QuotaSnapshot, QuotaWatch
 from common_llm.core.settings import ProviderSettings
 from common_llm.core.types import (
     FEATURE_EMBEDDINGS,
@@ -282,6 +283,47 @@ class CommonLlm:
             raise build_error(ErrorCategory.CONFIG_INVALID, "模型查询期间配置已失效", provider=provider)
 
         return result.resolve_efforts()
+
+    def watch_quota(self, provider: str) -> QuotaWatch:
+        self.agent(provider)
+        config = self._config
+        return QuotaWatch(provider, lambda: not self._is_closed and config is self._config)
+
+    async def get_quota(self, source_type: str, provider: str, *, scope: str = "isolated") -> QuotaSnapshot:
+        if self._is_closed or scope not in ("isolated", "current_account") or source_type not in ("cli", "api"):
+            raise build_error(ErrorCategory.CONFIG_INVALID, "客户端已关闭或额度作用域无效", provider=provider)
+
+        if source_type == "api":
+            self.model(provider)
+            return QuotaSnapshot(provider=provider, source_type="api")
+
+        watch = self.watch_quota(provider)
+        config = self._config.agents[provider]
+        if provider == "codex" and scope == "current_account" and config.auth_mode == "cli_existing_session":
+            try:
+                async with asyncio.timeout(min(config.timeout_seconds, 15)), CodexProbe(config, scope) as probe:
+                    watch.observe(await probe.call("account/rateLimits/read", {}))
+            except TimeoutError as error:
+                raise build_error(ErrorCategory.TIMEOUT, "额度查询超时", provider=provider) from error
+
+        return watch.snapshot
+
+    refresh_quota = get_quota
+
+    async def list_quotas(self, scope: str = "isolated") -> list[QuotaSnapshot]:
+        config = self._config
+        results: list[QuotaSnapshot] = []
+        for kind, clients in (("api", self._models), ("cli", self._agents)):
+            for name in clients:
+                try:
+                    results.append(await self.get_quota(kind, name, scope=scope))
+                except CommonLlmError as error:
+                    results.append(QuotaSnapshot(provider=name, source_type=kind, status="unavailable", error=error.info.category.value))
+
+        if config is not self._config or self._is_closed:
+            raise build_error(ErrorCategory.CONFIG_INVALID, "额度查询配置已失效")
+
+        return results
 
     async def list_models_all(self, scope: str = "isolated") -> list[ModelCatalog]:
         config = self._config
