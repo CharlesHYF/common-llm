@@ -218,6 +218,11 @@ func (catalog *ModelCatalog) Matches(client any) bool {
 	return ok && catalog.origin != nil && catalog.origin == owner.ModelOrigin()
 }
 
+func (model *ModelInfo) isFastDisabled() bool {
+	enabled, declared := model.Capabilities["fast"]
+	return declared && !enabled || model.SupportsFastMode != nil && !*model.SupportsFastMode
+}
+
 // ValidateNativeTier 校验配置和请求参数中的快速模式限制。
 func (model *ModelInfo) ValidateNativeTier(options map[string]any, provider string) error {
 	if model == nil {
@@ -233,7 +238,7 @@ func (model *ModelInfo) ValidateNativeTier(options map[string]any, provider stri
 		for _, key := range []string{"service_tier", "serviceTier", "serviceTierForTurn", "fastMode", "fast_mode", "speed"} {
 			value, _ := entries[key].(string)
 			isTier := value == "fast" || value == "priority"
-			if (isTier || value == "true" || entries[key] == true) && ((model.SupportsFastMode != nil && !*model.SupportsFastMode) || (isTier && len(model.ServiceTiers) > 0 && !slices.Contains(model.ServiceTiers, value))) {
+			if (isTier || value == "true" || entries[key] == true) && (model.isFastDisabled() || (isTier && len(model.ServiceTiers) > 0 && !slices.Contains(model.ServiceTiers, value))) {
 				return NewError(CategoryConfigInvalid, "模型不支持原生快速参数", provider)
 			}
 		}

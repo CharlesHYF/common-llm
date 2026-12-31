@@ -124,10 +124,20 @@ func mergeDeclarations(model *core.ModelInfo, other core.ModelInfo) {
 			model.SupportsFastMode = other.SupportsFastMode
 			model.ServiceTiers = other.ServiceTiers
 		} else {
-			model.ServiceTiers = intersect(model.ServiceTiers, other.ServiceTiers)
-			*model.SupportsFastMode = *model.SupportsFastMode && *other.SupportsFastMode && (slices.Contains(model.ServiceTiers, "fast") || slices.Contains(model.ServiceTiers, "priority"))
+			if len(model.ServiceTiers) == 0 && *model.SupportsFastMode {
+				model.ServiceTiers = other.ServiceTiers
+			} else if len(other.ServiceTiers) != 0 || !*other.SupportsFastMode {
+				model.ServiceTiers = intersect(model.ServiceTiers, other.ServiceTiers)
+			}
+
+			hasFastTier := len(model.ServiceTiers) == 0 && len(other.ServiceTiers) == 0 || slices.Contains(model.ServiceTiers, "fast") || slices.Contains(model.ServiceTiers, "priority")
+			*model.SupportsFastMode = *model.SupportsFastMode && *other.SupportsFastMode && hasFastTier
 		}
 	}
+	if _, known := model.Capabilities["fast"]; known && model.SupportsFastMode != nil && !*model.SupportsFastMode {
+		model.Capabilities["fast"] = false
+	}
+
 	model.MaxInputTokens = minimum(model.MaxInputTokens, other.MaxInputTokens)
 	model.MaxOutputTokens = minimum(model.MaxOutputTokens, other.MaxOutputTokens)
 	model.ContextWindowTokens = minimum(model.ContextWindowTokens, other.ContextWindowTokens)
@@ -138,7 +148,7 @@ func hasInvalidDeclaration(row map[string]any) bool {
 	if _, exists := row["capabilities"]; exists && !ok {
 		return true
 	}
-	for _, key := range []string{"tools", "reasoning", "vision", "file_input"} {
+	for _, key := range []string{"tools", "reasoning", "vision", "file_input", "fast"} {
 		if value, exists := row["supports_"+key]; exists {
 			if _, ok := value.(bool); !ok {
 				return true
@@ -279,7 +289,7 @@ func readModel(row map[string]any, kind string) core.ModelInfo {
 		model.SupportsFastMode = &fast
 	}
 
-	for _, key := range []string{"tools", "reasoning", "vision", "file_input"} {
+	for _, key := range []string{"tools", "reasoning", "vision", "file_input", "fast"} {
 		for _, raw := range []any{row["supports_"+key], features[key]} {
 			if value, ok := raw.(bool); ok {
 				current, exists := model.Capabilities[key]
@@ -287,6 +297,19 @@ func readModel(row map[string]any, kind string) core.ModelInfo {
 			}
 		}
 	}
+	for _, key := range []string{"supportsFastMode", "supports_fast_mode"} {
+		if enabled, ok := row[key].(bool); ok {
+			current, known := model.Capabilities["fast"]
+			model.Capabilities["fast"] = enabled && (!known || current)
+		}
+	}
+
+	if enabled, ok := model.Capabilities["fast"]; ok {
+		allowed := enabled && (model.SupportsFastMode == nil || *model.SupportsFastMode)
+		model.SupportsFastMode = &allowed
+		model.Capabilities["fast"] = allowed
+	}
+
 	if alternate, ok := row["reasoning_efforts"].([]any); ok {
 		levels := []string{}
 		for _, raw := range alternate {

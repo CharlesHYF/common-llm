@@ -140,7 +140,7 @@ func (r *Reasoning) ResolveTier(protocol string, model *ModelInfo, provider stri
 	}
 	isFast := (r.Fast != nil && *r.Fast) || r.ServiceTier == "fast" || r.ServiceTier == "priority"
 
-	if (r.Fast != nil && r.ServiceTier != "") || (isFast && model != nil && model.SupportsFastMode != nil && !*model.SupportsFastMode) {
+	if (r.Fast != nil && r.ServiceTier != "") || (isFast && model != nil && model.isFastDisabled()) {
 		return "", NewError(CategoryConfigInvalid, "快速模式不可用或与服务等级冲突", provider)
 	}
 	if protocol == AgentClaudeCode && r.Fast != nil {
