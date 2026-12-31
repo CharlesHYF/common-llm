@@ -25,25 +25,33 @@ import (
 	"github.com/CharlesHYF/common-llm/golang/core"
 )
 
-var vendorCodePattern = regexp.MustCompile("^[a-zA-Z_]+$")
+var (
+	authCodes    = []string{"invalid_api_key", "authentication_error", "authentication_failed", "unauthorized", "authenticationFailed"}
+	billingCodes = []string{"insufficient_balance", "credit_balance_exhausted", "billing_error"}
+	quotaCodes   = []string{"insufficient_quota", "organization_spend_limit_exceeded", "organization_usage_limit_exceeded", "project_spend_limit_exceeded", "api_key_spend_limit_exceeded"}
+	usageCodes   = []string{"usageLimitExceeded", "usage_limit_reached"}
+	rateCodes    = []string{"rate_limit_exceeded", "rate_limit_error", "rateLimitExceeded", "rate_limit"}
+)
 
 type restrictedRun struct {
-	ctx        context.Context
-	quota      *core.QuotaWatch
-	settings   config.AgentConfig
-	request    *core.AgentRequest
-	builder    *core.AgentEventBuilder
-	events     *EventQueue
-	lines      *bufio.Scanner
-	input      *json.Encoder
-	home       string
-	output     string
-	text       string
-	usage      *core.AgentUsage
-	artifacts  []core.AgentArtifact
-	turnParams map[string]any
-	names      []string
-	calls      []core.ToolCall
+	ctx          context.Context
+	quota        *core.QuotaWatch
+	settings     config.AgentConfig
+	request      *core.AgentRequest
+	builder      *core.AgentEventBuilder
+	events       *EventQueue
+	lines        *bufio.Scanner
+	input        *json.Encoder
+	home         string
+	output       string
+	text         string
+	usage        *core.AgentUsage
+	artifacts    []core.AgentArtifact
+	turnParams   map[string]any
+	claudeError  string
+	claudeStatus int
+	names        []string
+	calls        []core.ToolCall
 }
 
 func (run *restrictedRun) invalid() *core.Error {
@@ -280,9 +288,39 @@ func (run *restrictedRun) recordUsage(counts core.AgentUsage) {
 	run.events.Push(event)
 }
 
+func readClaudeStatus(packet map[string]any) int {
+	status := readCount(packet, "api_error_status")
+	if status == nil || *status < 400 || *status > 599 {
+		return 0
+	}
+	return int(*status)
+}
+
+func isAccountError(code string) bool {
+	return slices.Contains(authCodes, code) || slices.Contains(billingCodes, code) ||
+		slices.Contains(quotaCodes, code) || slices.Contains(usageCodes, code)
+}
+
+func parseClaudeError(code, message string) string {
+	text := strings.ToLower(message)
+	switch {
+	case isAccountError(code):
+		return code
+	case core.IsLoginError(text), strings.Contains(text, "invalid api key"), strings.Contains(text, "invalid x-api-key"):
+		return "authentication_failed"
+	case strings.Contains(text, "credit balance is too low"), strings.Contains(text, "insufficient balance"):
+		return "insufficient_balance"
+	case strings.Contains(text, "hit your limit"), strings.Contains(text, "hit your usage limit"), strings.Contains(text, "usage limit reached"):
+		return "usage_limit_reached"
+	case slices.Contains(rateCodes, code):
+		return code
+	}
+	return ""
+}
+
 func (run *restrictedRun) failure(packet map[string]any) *core.Error {
-	detail, ok := packet["error"].(map[string]any)
-	if !ok {
+	detail, hasDetail := packet["error"].(map[string]any)
+	if !hasDetail {
 		detail = packet
 	}
 
@@ -305,27 +343,56 @@ func (run *restrictedRun) failure(packet map[string]any) *core.Error {
 	snapshot := run.quota.Snapshot()
 	availability := snapshot.GetAvailability(model)
 	message, _ := detail["message"].(string)
-	result, _ := packet["result"].(string)
-	messages, _ := json.Marshal(packet["errors"])
+	if message == "" {
+		if messages, ok := packet["errors"].([]any); ok && len(messages) > 0 {
+			raw, _ := json.Marshal(messages)
+			message = string(raw)
+		} else if message, _ = packet["errors"].(string); message == "" {
+			message, _ = packet["result"].(string)
+		}
+	}
+	status := 0
+	if run.settings.Name == core.AgentClaudeCode {
+		status = readClaudeStatus(packet)
+		if status == 0 {
+			status = run.claudeStatus
+		}
+		if code == "" && hasDetail {
+			code, _ = detail["type"].(string)
+		}
+		code = parseClaudeError(code, message)
+		if code == "" {
+			code = run.claudeError
+		}
+	}
 	category := core.CategoryProviderError
+	description := "CLI 明确返回任务失败"
 	hasWindow := false
 	switch {
-	case slices.Contains([]string{"invalid_api_key", "authentication_error", "unauthorized", "authenticationFailed"}, code), detail["code"] == float64(401), core.IsLoginError(message + result + string(messages)):
+	case slices.Contains(authCodes, code), detail["code"] == float64(401), status == 401, core.IsLoginError(message):
 		category = core.CategoryAuthFailed
-	case slices.Contains([]string{"insufficient_quota", "insufficient_balance", "credit_balance_exhausted", "billing_error", "organization_spend_limit_exceeded", "organization_usage_limit_exceeded", "project_spend_limit_exceeded", "api_key_spend_limit_exceeded"}, code):
+		description = "CLI 登录失效或 API 密钥无效"
+	case slices.Contains(billingCodes, code):
 		category = core.CategoryQuotaExceeded
-	case availability.Status == "blocked", code == "usageLimitExceeded", code == "usage_limit_reached":
+		description = "CLI 账户余额不足或账单受限"
+	case slices.Contains(quotaCodes, code):
 		category = core.CategoryQuotaExceeded
+		description = "CLI 账户额度或预算耗尽"
+	case availability.Status == "blocked", slices.Contains(usageCodes, code):
+		category = core.CategoryQuotaExceeded
+		description = "CLI 使用额度已达上限"
 		hasWindow = availability.Status == "blocked"
-	case slices.Contains([]string{"rate_limit_exceeded", "rate_limit_error", "rateLimitExceeded", "rate_limit"}, code), detail["code"] == float64(429):
+	case slices.Contains(rateCodes, code), detail["code"] == float64(429), status == 429:
 		category = core.CategoryRateLimited
-	default:
-		code = ""
+		description = "CLI 请求受到限流"
 	}
 
-	failure := core.NewError(category, "CLI 明确返回任务失败", run.settings.Name)
-	if len(code) <= 64 && vendorCodePattern.MatchString(code) {
+	failure := core.NewError(category, description, run.settings.Name)
+	if isAccountError(code) || slices.Contains(rateCodes, code) {
 		failure.WithVendorCode(code)
+	}
+	if status != 0 {
+		failure.WithStatusCode(status)
 	}
 
 	failure.Info.Retriable = false
@@ -448,6 +515,12 @@ func (run *restrictedRun) claude() error {
 		if reply["type"] == "control_request" || hasRestrictedTools(reply) {
 			return run.denied()
 		}
+		if reply["type"] == "assistant" {
+			code, _ := reply["error"].(string)
+			run.claudeError = parseClaudeError(code, "")
+			run.claudeStatus = readClaudeStatus(reply)
+			continue
+		}
 		if reply["type"] != "result" {
 			continue
 		}
@@ -477,7 +550,7 @@ func (run *restrictedRun) claude() error {
 			run.text, _ = reply["result"].(string)
 			return run.finish(reason, true, reply)
 		}
-		if reply["is_error"] != true || !strings.HasPrefix(reason, "error_") {
+		if reply["is_error"] != true || (reason != "success" && !strings.HasPrefix(reason, "error_")) {
 			return run.invalid()
 		}
 
