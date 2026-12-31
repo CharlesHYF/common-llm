@@ -19,6 +19,7 @@ from common_llm.core.model_support import (
     ModelEventSequencer,
     build_model_response,
     dump_sdk_object,
+    parse_tool_arguments,
     read_error_body,
     read_mapping,
 )
@@ -264,6 +265,9 @@ class OpenAiResponsesClient(OpenAiBaseClient):
         request_id = read_stream_request_id(stream)
         include_raw = context.request.include_raw_response is True
         tool_indexes: dict[str, int] = {}
+        pending: dict[str, tuple[str, str, str]] = {}
+        snapshots: dict[str, str] = {}
+        invalid = build_error(ErrorCategory.PROVIDER_ERROR, "工具参数增量与终态不一致", provider=self.name, request_id=request_id)
         summary_indexes: set[tuple[str, int]] = set()
         try:
             async for raw_event in stream:
@@ -283,17 +287,67 @@ class OpenAiResponsesClient(OpenAiBaseClient):
                 elif event_type == "response.output_item.added" and read_mapping(event, "item").get("type") == "function_call":
                     item = read_mapping(event, "item")
                     tool_index = len(tool_indexes)
-                    tool_indexes[str(item.get("id"))] = tool_index
+                    identity = item.get("id")
+                    if not isinstance(identity, str) or not identity or identity in pending or len(pending) >= 1024:
+                        raise invalid
+
+                    tool_indexes[identity] = tool_index
+                    pending[identity] = (item.get("call_id") or "", item.get("name") or "", item.get("arguments") or "")
                     delta_event = sequencer.tool_delta(tool_index, item.get("call_id"), item.get("name"), item.get("arguments") or "")
                     if delta_event is not None:
                         yield delta_event
                 elif event_type == "response.function_call_arguments.delta":
-                    tool_index = tool_indexes.get(str(event.get("item_id")), 0)
+                    identity = str(event.get("item_id"))
+                    if identity not in pending or identity in snapshots:
+                        raise invalid
+
+                    call_id, name, arguments = pending[identity]
+                    arguments += event.get("delta") or ""
+                    if len(arguments) > 1048576:
+                        raise invalid
+
+                    pending[identity] = (call_id, name, arguments)
+                    tool_index = tool_indexes[identity]
                     delta_event = sequencer.tool_delta(tool_index, None, None, event.get("delta"))
                     if delta_event is not None:
                         yield delta_event
+                elif event_type in ("response.function_call_arguments.done", "response.output_item.done"):
+                    item = read_mapping(event, "item")
+                    if event_type == "response.output_item.done" and item.get("type") != "function_call":
+                        continue
+
+                    identity = str(item.get("id") or event.get("item_id"))
+                    snapshot = item.get("arguments") if item else event.get("arguments")
+                    if not isinstance(snapshot, str) or (identity in snapshots and snapshots[identity] != snapshot):
+                        raise invalid
+
+                    snapshots[identity] = snapshot
                 elif event_type in ("response.completed", "response.incomplete"):
                     final = read_mapping(event, "response")
+                    if event_type != "response." + str(final.get("status")):
+                        raise invalid
+
+                    if event_type == "response.completed" and (pending or snapshots):
+                        for row in final.get("output") or []:
+                            if row.get("type") != "function_call":
+                                continue
+
+                            identity = str(row.get("id"))
+                            call_id, name, delta = pending.pop(identity, ("", "", ""))
+                            if (call_id and call_id != row.get("call_id")) or (name and name != row.get("name")):
+                                raise invalid
+
+                            try:
+                                actual = parse_tool_arguments(row.get("arguments") or "")
+                                for sample in (delta, snapshots.pop(identity, None)):
+                                    if sample is not None and sample != "" and parse_tool_arguments(sample) != actual:
+                                        raise invalid
+                            except (ValueError, TypeError, RecursionError) as error:
+                                raise invalid from error
+
+                        if pending or snapshots:
+                            raise invalid
+
                     mapped = map_responses_response(self.name, final, context.trace_id, request_id, include_raw)
                     if final.get("usage") is not None:
                         yield sequencer.usage(mapped.usage)

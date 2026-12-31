@@ -89,7 +89,11 @@ def validate_model_request(request: ModelRequest, provider: str) -> None:
 
     validate_reasoning(request.reasoning, provider)
     pending: set[str] = set()
+    invalid = build_error(ErrorCategory.CONFIG_INVALID, "工具调用与结果不匹配", provider=provider)
     for message in request.messages:
+        if pending and message.role != "tool":
+            raise invalid
+
         if not message.content:
             raise build_error(ErrorCategory.CONFIG_INVALID, "每条消息的 content 至少包含 1 个片段", provider=provider)
 
@@ -99,15 +103,29 @@ def validate_model_request(request: ModelRequest, provider: str) -> None:
                 if is_blank_tool_field(part.id) or is_blank_tool_field(part.name) or part.id in pending:
                     raise build_error(ErrorCategory.CONFIG_INVALID, "工具调用标识或名称为空，或标识重复", provider=provider)
 
+                if message.role != "assistant":
+                    raise invalid
+
+                try:
+                    parse_tool_arguments(part.arguments)
+                except (ValueError, RecursionError) as error:
+                    raise invalid from error
+
                 pending.add(part.id)
             elif isinstance(part, ToolResultPart):
-                pending.discard(part.tool_call_id)
+                if message.role != "tool" or part.tool_call_id not in pending:
+                    raise invalid
+
+                pending.remove(part.tool_call_id)
             elif isinstance(part, ImagePart):
                 validate_image_part(part, provider)
             elif isinstance(part, FilePart):
                 validate_file_part(part, message.role, provider)
             elif isinstance(part, ReasoningPart) and message.role != "assistant":
                 raise build_error(ErrorCategory.CONFIG_INVALID, "reasoning 片段只能出现在 assistant 消息中", provider=provider)
+
+    if pending:
+        raise invalid
 
     validate_request_cache_control(request, provider)
 
@@ -316,7 +334,7 @@ def build_tool_calls(content_parts: Iterable[ResponseContentPart]) -> list[ToolC
     tool_calls: list[ToolCall] = []
     for part in content_parts:
         if isinstance(part, ToolCallPart):
-            tool_calls.append(ToolCall(id=part.id, name=part.name, arguments=part.arguments))
+            tool_calls.append(ToolCall(id=part.id, name=part.name, arguments=part.arguments, id_source=part.id_source or "vendor"))
 
     return tool_calls
 

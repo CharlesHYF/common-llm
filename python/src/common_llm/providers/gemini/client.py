@@ -244,6 +244,8 @@ def collect_response_parts(response: types.GenerateContentResponse, used_ids: se
             used_ids.add(call_id)
             tool_part = ToolCallPart(
                 id=call_id,
+                id_source="vendor" if function_call.id else "local",
+                vendor_id=function_call.id or None,
                 name=function_call.name or "",
                 arguments=encode_arguments(function_call.args or {}),
             )
@@ -355,7 +357,10 @@ def resolve_vendor_call_id(part: ToolCallPart) -> str | None:
     """
     本地生成的 gemini_call_<序号> 回传时为空，其余标识原样回传
     """
-    if re.fullmatch(r"gemini_call_[0-9]+", part.id):
+    if part.id_source == "vendor":
+        return part.vendor_id or part.id
+
+    if part.id_source == "local" or re.fullmatch(r"gemini_call_[0-9]+", part.id):
         return None
 
     return part.id or None

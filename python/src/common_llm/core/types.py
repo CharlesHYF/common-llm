@@ -110,6 +110,8 @@ class ToolCallPart(ContractModel):
     id: str
     name: str
     arguments: str
+    id_source: Literal["vendor", "local"] | None = Field(default=None, exclude=True)
+    vendor_id: str | None = Field(default=None, exclude=True)
     cache_control: CacheControl | None = Field(default=None, exclude_if=is_unset_value)
 
 
@@ -264,6 +266,7 @@ class ToolCall(ContractModel):
     id: str
     name: str
     arguments: str
+    id_source: Literal["vendor", "local"] = Field(default="vendor", exclude=True)
 
 
 class Usage(ContractModel):

@@ -490,6 +490,7 @@ class AnthropicModelClient(BaseModelClient):
         raw_usage: dict[str, Any] = {}
         blocks: dict[int, dict[str, Any]] = {}
         tool_indexes: dict[int, int] = {}
+        invalid = build_error(ErrorCategory.PROVIDER_ERROR, "工具调用内容块不完整", provider=self.name, request_id=request_id)
         stop_reason: str | None = None
         try:
             async for raw_event in stream:
@@ -504,6 +505,9 @@ class AnthropicModelClient(BaseModelClient):
                 elif event_type == "content_block_start":
                     block = read_mapping(event, "content_block")
                     block_index = int(event.get("index") or 0)
+                    if block_index in blocks:
+                        raise invalid
+
                     if block.get("type") == "text":
                         blocks[block_index] = {"type": "text", "text": block.get("text") or ""}
                         text_event = sequencer.text(block.get("text"))
@@ -517,9 +521,12 @@ class AnthropicModelClient(BaseModelClient):
                     elif block.get("type") == "redacted_thinking":
                         blocks[block_index] = {"type": "redacted_thinking", "data": block.get("data")}
                     elif block.get("type") == "tool_use":
+                        if not isinstance(block.get("input"), dict) or len(tool_indexes) >= 1024:
+                            raise invalid
+
                         tool_index = len(tool_indexes)
                         tool_indexes[block_index] = tool_index
-                        blocks[block_index] = {"type": "tool_call", "id": block.get("id") or "", "name": block.get("name") or "", "arguments": ""}
+                        blocks[block_index] = {"type": "tool_call", "id": block.get("id") or "", "name": block.get("name") or "", "arguments": "", "input": block["input"]}
                         delta_event = sequencer.tool_delta(tool_index, block.get("id"), block.get("name"), "")
                         if delta_event is not None:
                             yield delta_event
@@ -538,11 +545,24 @@ class AnthropicModelClient(BaseModelClient):
                             yield reasoning_event
                     elif delta.get("type") == "signature_delta" and block_index in blocks:
                         blocks[block_index]["signature"] += delta.get("signature") or ""
-                    elif delta.get("type") == "input_json_delta" and block_index in tool_indexes:
+                    elif delta.get("type") == "input_json_delta":
+                        if block_index not in tool_indexes or blocks[block_index].get("closed") or blocks[block_index]["input"]:
+                            raise invalid
+
                         blocks[block_index]["arguments"] += delta.get("partial_json") or ""
+                        if len(blocks[block_index]["arguments"]) > 1048576:
+                            raise invalid
+
                         delta_event = sequencer.tool_delta(tool_indexes[block_index], None, None, delta.get("partial_json"))
                         if delta_event is not None:
                             yield delta_event
+                elif event_type == "content_block_stop":
+                    block_index = int(event.get("index") or 0)
+                    if block_index in tool_indexes:
+                        if blocks[block_index].get("closed"):
+                            raise invalid
+
+                        blocks[block_index]["closed"] = True
                 elif event_type == "message_delta":
                     stop_reason = read_mapping(event, "delta").get("stop_reason")
                     # message_delta 的非空用量字段覆盖 message_start 中的值
@@ -550,6 +570,11 @@ class AnthropicModelClient(BaseModelClient):
                         if value is not None:
                             raw_usage[key] = value
                 elif event_type == "message_stop":
+                    if stop_reason == "tool_use":
+                        for index in tool_indexes:
+                            if not blocks[index].get("closed"):
+                                raise invalid
+
                     usage = map_anthropic_usage(raw_usage)
                     yield sequencer.usage(usage)
                     response = build_model_response(
@@ -571,7 +596,7 @@ class AnthropicModelClient(BaseModelClient):
 
     def build_stream_parts(self, blocks: dict[int, dict[str, Any]]) -> list[ResponseContentPart]:
         """
-        按 block 序号组装累积内容，无参数的工具调用补为空对象
+        按内容块序号组装参数增量或起始输入
         """
         content_parts: list[ResponseContentPart] = []
         for block_index in sorted(blocks.keys()):
@@ -584,7 +609,7 @@ class AnthropicModelClient(BaseModelClient):
                 content_parts.append(map_thinking_block(block))
                 continue
 
-            content_parts.append(ToolCallPart(id=block["id"], name=block["name"], arguments=block["arguments"] or "{}"))
+            content_parts.append(ToolCallPart(id=block["id"], name=block["name"], arguments=block["arguments"] or compact_json(block["input"])))
 
         return content_parts
 
