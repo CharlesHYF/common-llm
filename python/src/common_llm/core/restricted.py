@@ -262,6 +262,7 @@ class _Conversation:
         self.factory = run.factory
         self.execution = run.factory.execution
         self.quota = QuotaWatch(settings.name, lambda: True)
+        self.is_key_login = False
         self.claude_error: str | None = None
         self.claude_status: int | None = None
         self.remaining = settings.max_output_bytes
@@ -295,9 +296,13 @@ class _Conversation:
         if packet.get("method") == "remoteControl/status/changed" and (packet.get("params") or {}).get("status") != "disabled":
             raise self.denied
 
-        if self.settings.auth_mode == "api_key" and packet.get("method") == "account/login/completed":
-            if (packet.get("params") or {}).get("success") is not True:
+        if self.is_key_login:
+            params = packet.get("params") or {}
+            if packet.get("method") == "account/login/completed" and (params.get("success") is not True or params.get("error") is not None):
                 raise build_error(ErrorCategory.AUTH_FAILED, "Codex API 密钥登录失败", provider="codex")
+
+            if packet.get("method") == "account/updated" and "authMode" in params and params["authMode"] not in ("apikey", "apiKey"):
+                raise build_error(ErrorCategory.AUTH_FAILED, "Codex 登录方式与指定密钥不一致", provider="codex")
 
         if packet.get("type") == "rate_limit_event" or packet.get("method") == "account/rateLimits/updated":
             self.quota.observe(packet, self.run.request.model or "")
@@ -477,7 +482,11 @@ class _Conversation:
             if packet.get("method") and "id" in packet:
                 raise self.denied
 
-            if packet.get("id") == index:
+            if "id" in packet:
+                # 受限调用串行等待单个回复，其他编号可能是重复或错配的回执。
+                if type(packet["id"]) is not int or packet["id"] != index:
+                    raise self.invalid
+
                 if method == "account/login/start" and isinstance(packet.get("error"), dict):
                     info = self._failure(packet)
                     if info.category == ErrorCategory.PROVIDER_ERROR:
@@ -490,7 +499,7 @@ class _Conversation:
                     self.execution.vendor_finish_reason = "error"
                     raise CommonLlmError(self._failure(packet))
 
-                if packet.get("error") or not isinstance(packet.get("result"), dict):
+                if packet.get("error") is not None or not isinstance(packet.get("result"), dict):
                     raise self.invalid
 
                 return dict(packet["result"])
@@ -507,6 +516,7 @@ class _Conversation:
             if not self.settings.api_key:
                 raise build_error(ErrorCategory.AUTH_MISSING, "未配置 Codex API 密钥", provider="codex")
 
+            self.is_key_login = True
             login = await self.call(2, "account/login/start", {
                 "type": "apiKey",
                 "apiKey": self.settings.api_key,
