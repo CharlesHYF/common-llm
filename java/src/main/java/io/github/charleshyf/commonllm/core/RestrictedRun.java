@@ -31,6 +31,7 @@ import java.util.concurrent.TimeUnit;
 public final class RestrictedRun {
 	private static final int MAX_IMAGE = 10 * 1024 * 1024;
 	private final AgentConfig config;
+	private final QuotaWatch quota;
 	private final AgentRequest request;
 	private final AgentEventEmitter emitter;
 	private final AgentRunTracker tracker;
@@ -53,6 +54,7 @@ public final class RestrictedRun {
 
 	private RestrictedRun(AgentConfig config, AgentRequest request, AgentEventEmitter emitter, AgentRunTracker tracker) {
 		this.config = config;
+		this.quota = new QuotaWatch(config.getName(), () -> true);
 		this.request = request;
 		this.emitter = emitter;
 		this.tracker = tracker;
@@ -273,6 +275,10 @@ public final class RestrictedRun {
 					throw denied();
 				}
 
+				if ("rate_limit_event".equals(packet.path("type").asText()) || "account/rateLimits/updated".equals(packet.path("method").asText())) {
+					quota.observe(JsonSupport.toMap(packet), request.getModel() == null ? "" : request.getModel());
+				}
+
 				return packet;
 			}
 
@@ -291,6 +297,10 @@ public final class RestrictedRun {
 			}
 
 			if (reply.path("id").asInt(-1) == index) {
+				if ("turn/start".equals(method) && reply.path("error").isObject()) {
+					finish("error", false, reply);
+				}
+
 				if (!reply.path("result").isObject() || reply.hasNonNull("error")) {
 					throw invalid();
 				}
@@ -300,10 +310,51 @@ public final class RestrictedRun {
 		}
 	}
 
-	private void finish(String reason, boolean success) {
+	private ErrorInfo buildFailure(JsonNode packet) {
+		JsonNode detail = packet.path("error").isObject() ? packet.get("error") : packet;
+		JsonNode raw = detail.path("codexErrorInfo");
+		String code = raw.isObject() && raw.size() == 1 ? raw.properties().iterator().next().getKey() :
+			raw.asText(detail.path("code").asText(detail.path("error").asText("")));
+		String model = request.getModel() == null ? "" : request.getModel();
+		var snapshot = quota.snapshot();
+		var availability = snapshot.getAvailability(model);
+		String message = detail.path("message").asText() + packet.path("result").asText() + packet.path("errors");
+		ErrorCategory category = ErrorCategory.PROVIDER_ERROR;
+		boolean hasWindow = false;
+		if (List.of("invalid_api_key", "authentication_error", "unauthorized", "authenticationFailed", "401").contains(code) || Recovery.isLoginError(message)) {
+			category = ErrorCategory.AUTH_FAILED;
+		} else if (List.of("insufficient_quota", "insufficient_balance", "credit_balance_exhausted", "billing_error", "organization_spend_limit_exceeded", "organization_usage_limit_exceeded", "project_spend_limit_exceeded", "api_key_spend_limit_exceeded").contains(code)) {
+			category = ErrorCategory.QUOTA_EXCEEDED;
+		} else if ("blocked".equals(availability.status()) || List.of("usageLimitExceeded", "usage_limit_reached").contains(code)) {
+			category = ErrorCategory.QUOTA_EXCEEDED;
+			hasWindow = "blocked".equals(availability.status());
+		} else if (List.of("rate_limit_exceeded", "rate_limit_error", "rateLimitExceeded", "rate_limit", "429").contains(code)) {
+			category = ErrorCategory.RATE_LIMITED;
+		}
+
+		var failure = ErrorInfo.builder(category, "CLI 明确返回任务失败").provider(config.getName()).retriable(false);
+		if (category != ErrorCategory.PROVIDER_ERROR && code.matches("[a-zA-Z_]{1,64}")) {
+			failure.vendorCode(code);
+		}
+
+		if (hasWindow) {
+			for (var window : snapshot.windows()) {
+				if ("blocked".equals(window.status()) && java.util.Objects.equals(window.resetAt(), availability.availableAt())
+					&& ("account".equals(window.scope()) || ("model:" + model).equals(window.scope())
+						|| Arrays.asList(model.toLowerCase(java.util.Locale.ROOT).split("[.-]")).contains(window.scope()))) {
+					failure.limit(window.name(), availability.availableAt());
+					break;
+				}
+			}
+		}
+
+		return failure.build();
+	}
+
+	private void finish(String reason, boolean success, JsonNode packet) {
 		execution.recordTerminal(reason, !success);
 		if (!success) {
-			throw CommonLlmException.of(ErrorCategory.PROVIDER_ERROR, "CLI 明确返回任务失败", config.getName());
+			throw new CommonLlmException(buildFailure(packet));
 		}
 	}
 
@@ -402,7 +453,7 @@ public final class RestrictedRun {
 					throw invalid();
 				}
 
-				finish(reason, !failed.asBoolean());
+				finish(reason, !failed.asBoolean(), reply);
 				text = reply.path("result").asText("");
 				return;
 			}
@@ -603,7 +654,7 @@ public final class RestrictedRun {
 					saveImage(home, threadId, turnId, imageId, image);
 				}
 
-				finish(status, "completed".equals(status));
+				finish(status, "completed".equals(status), turn);
 				return;
 			}
 
