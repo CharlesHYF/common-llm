@@ -36,7 +36,7 @@ export function readProbe(program: string, args: string[], env: NodeJS.ProcessEn
 			maxBuffer: 65536,
 			killSignal: "SIGKILL",
 		}, (error, stdout, stderr) => {
-			const result = (stdout || stderr).trim();
+			const result = (args[0] === "--version" ? stdout : stdout || stderr).trim();
 			if (error && !/^not logged in/i.test(result)) {
 				reject(createError(signal.aborted ? "TIMEOUT" : "CLI_PROTOCOL_ERROR", "CLI 未能完成检查"));
 				return;
