@@ -4,10 +4,29 @@
 
 package core
 
-import "slices"
+import (
+	"slices"
+	"time"
+)
+
+// ModelOrigin 用独立标识关联当前客户端，不保存客户端配置。
+type ModelOrigin struct {
+	marker byte
+}
+
+// ModelIdentity 为支持目录查询的客户端提供本地标识。
+type ModelIdentity struct {
+	origin ModelOrigin
+}
+
+func (identity *ModelIdentity) ModelOrigin() *ModelOrigin {
+	return &identity.origin
+}
 
 // ModelInfo 具体版本及其别名，未声明档位为 nil，明确不支持为空列表。
 type ModelInfo struct {
+	origin             *ModelOrigin
+	allowedEfforts     []string
 	Provider           string            `json:"provider"`
 	SourceType         string            `json:"sourceType"`
 	Source             string            `json:"source"`
@@ -36,6 +55,8 @@ type ModelInfo struct {
 
 // ModelCatalog 一次查询得到的目录与应用中的设置。
 type ModelCatalog struct {
+	ObservedAt    int64 `json:"-"`
+	origin        *ModelOrigin
 	NextCursor    *string     `json:"nextCursor"`
 	Warnings      []string    `json:"warnings"`
 	Provider      string      `json:"provider"`
@@ -67,6 +88,7 @@ func (catalog *ModelCatalog) GetModelCapabilities(name string, allowed []string)
 	}
 	result := *model
 	result.RequestedModel = name
+	result.allowedEfforts = slices.Clone(allowed)
 	if name != result.ID {
 		pinned := false
 		result.IsPinned = &pinned
@@ -132,4 +154,45 @@ func (catalog *ModelCatalog) ResolveEfforts(protocols ...string) {
 			}
 		}
 	}
+}
+
+func (catalog *ModelCatalog) Bind(client any, observedAt int64) {
+	owner, ok := client.(interface{ ModelOrigin() *ModelOrigin })
+	if !ok {
+		return
+	}
+	if observedAt == 0 {
+		observedAt = time.Now().Unix()
+	}
+	catalog.ObservedAt = observedAt
+	catalog.origin = owner.ModelOrigin()
+	for index := range catalog.Models {
+		catalog.Models[index].origin = catalog.origin
+	}
+}
+
+func (catalog *ModelCatalog) Matches(client any) bool {
+	owner, ok := client.(interface{ ModelOrigin() *ModelOrigin })
+	return ok && catalog.origin != nil && catalog.origin == owner.ModelOrigin()
+}
+
+func (model *ModelInfo) ValidateSelection(provider, kind, name string, reasoning *Reasoning, origin *ModelOrigin) error {
+	if model == nil {
+		return nil
+	}
+	if (model.Provider != "" && model.Provider != provider) || (model.SourceType != "" && model.SourceType != kind) ||
+		(model.Source != "" && model.origin == nil) || (model.origin != nil && model.origin != origin) {
+		return NewError(CategoryConfigInvalid, "模型能力来源或配置已失效", provider)
+	}
+	if name != model.ID && !slices.Contains(model.Aliases, name) && !(name == "default" && model.IsDefault) {
+		return NewError(CategoryConfigInvalid, "目录模型与请求不一致", provider)
+	}
+	if reasoning != nil && reasoning.Effort != "" {
+		for _, levels := range [][]string{model.DeclaredEfforts, model.SelectableEfforts, model.allowedEfforts} {
+			if levels != nil && !slices.Contains(levels, string(reasoning.Effort)) {
+				return NewError(CategoryConfigInvalid, "模型不支持请求的思考档位", provider)
+			}
+		}
+	}
+	return nil
 }

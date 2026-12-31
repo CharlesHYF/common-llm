@@ -64,6 +64,7 @@ type Options struct {
 
 // Client Codex 适配器，实现 core.AgentClient。
 type Client struct {
+	core.ModelIdentity
 	config     config.AgentConfig
 	logger     *slog.Logger
 	ids        core.IDGenerator
@@ -236,7 +237,7 @@ func (c *Client) prepareRun(ctx context.Context, request *core.AgentRequest) (*r
 		c.logger.Warn("Codex 以 danger-full-access 沙箱模式运行，不限制文件与网络访问", slog.String("agent", core.AgentCodex))
 	}
 
-	if err := request.ValidateAgentReasoning(c.config.NativeOptions); err != nil {
+	if err := request.ValidateAgentReasoning(c.config.NativeOptions, c.ModelOrigin()); err != nil {
 		return nil, err
 	}
 

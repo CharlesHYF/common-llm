@@ -13,12 +13,13 @@ import (
 )
 
 type modelRefresh struct {
-	mutex   sync.Mutex
-	waiters int
-	done    chan struct{}
-	cancel  context.CancelFunc
-	result  []byte
-	failure error
+	observedAt int64
+	mutex      sync.Mutex
+	waiters    int
+	done       chan struct{}
+	cancel     context.CancelFunc
+	result     []byte
+	failure    error
 }
 
 func (c *CommonLlm) RefreshModels(ctx context.Context, kind, provider, scope string) (*core.ModelCatalog, error) {
@@ -48,6 +49,7 @@ func (c *CommonLlm) RefreshModels(ctx context.Context, kind, provider, scope str
 				query.failure = err
 				return
 			}
+			query.observedAt = result.ObservedAt
 			query.result, query.failure = json.Marshal(result)
 		}()
 	}
@@ -80,5 +82,6 @@ func (c *CommonLlm) RefreshModels(ctx context.Context, kind, provider, scope str
 	if err := json.Unmarshal(query.result, &result); err != nil {
 		return nil, core.NewError(core.CategoryInternalError, "模型刷新失败", provider)
 	}
+	result.Bind(generation.catalogClient(kind, provider), query.observedAt)
 	return &result, nil
 }

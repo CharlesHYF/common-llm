@@ -410,8 +410,22 @@ func (c *CommonLlm) ListModels(ctx context.Context, sourceType, provider, scope 
 	if err != nil {
 		return nil, err
 	}
+	catalog.Bind(generation.catalogClient(sourceType, provider), 0)
 	catalog.ResolveEfforts(api.Type)
 	return catalog, nil
+}
+
+func (s *clientSet) catalogClient(kind, name string) any {
+	if kind == "api" {
+		return s.models[name]
+	}
+	return s.agents[name]
+}
+
+func (c *CommonLlm) IsCatalogCurrent(catalog *core.ModelCatalog) bool {
+	c.mutex.RLock()
+	defer c.mutex.RUnlock()
+	return !c.isClosed && catalog != nil && catalog.Matches(c.current.catalogClient(catalog.SourceType, catalog.Provider))
 }
 
 // ListModelsAll 保留成功来源，失败来源仅返回脱敏分类。

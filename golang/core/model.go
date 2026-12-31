@@ -97,6 +97,7 @@ const (
 
 // ModelRequest 统一的模型调用请求。
 type ModelRequest struct {
+	ModelInfo          *ModelInfo        `json:"-"`
 	Provider           string            `json:"provider"`
 	Model              string            `json:"model,omitempty"`
 	Messages           []Message         `json:"messages"`

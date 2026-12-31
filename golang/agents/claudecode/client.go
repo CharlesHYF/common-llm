@@ -90,6 +90,7 @@ type Options struct {
 
 // Client Claude Code 适配器，实现 core.AgentClient。
 type Client struct {
+	core.ModelIdentity
 	config     config.AgentConfig
 	logger     *slog.Logger
 	ids        core.IDGenerator
@@ -301,7 +302,7 @@ func (c *Client) buildArgs(request *core.AgentRequest, probe *probeResult) ([]st
 		args = append(args, "--model", request.Model)
 	}
 
-	if err := request.ValidateAgentReasoning(c.config.NativeOptions); err != nil {
+	if err := request.ValidateAgentReasoning(c.config.NativeOptions, c.ModelOrigin()); err != nil {
 		return nil, err
 	}
 

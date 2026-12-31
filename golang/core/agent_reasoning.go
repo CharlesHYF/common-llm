@@ -6,7 +6,14 @@ package core
 
 import "slices"
 
-func (request *AgentRequest) ValidateAgentReasoning(config map[string]any) error {
+func (request *AgentRequest) ValidateAgentReasoning(config map[string]any, origins ...*ModelOrigin) error {
+	var origin *ModelOrigin
+	if len(origins) > 0 {
+		origin = origins[0]
+	}
+	if err := request.ModelInfo.ValidateSelection(request.Agent, "cli", request.Model, request.Reasoning, origin); err != nil {
+		return err
+	}
 	reasoning := request.Reasoning
 	if reasoning == nil {
 		return nil
@@ -17,18 +24,6 @@ func (request *AgentRequest) ValidateAgentReasoning(config map[string]any) error
 
 	effort := string(reasoning.Effort)
 	isClaude := request.Agent == AgentClaudeCode
-	if model := request.ModelInfo; model != nil {
-		if request.Model != model.ID && !slices.Contains(model.Aliases, request.Model) {
-			return NewError(CategoryConfigInvalid, "目录模型与请求不一致", request.Agent)
-		}
-
-		for _, levels := range [][]string{model.DeclaredEfforts, model.SelectableEfforts} {
-			if levels != nil && effort != "" && !slices.Contains(levels, effort) {
-				return NewError(CategoryConfigInvalid, "模型不支持请求的思考档位", request.Agent)
-			}
-		}
-	}
-
 	if isClaude {
 		if reasoning.SummaryMode != "" || slices.Contains([]string{"none", "minimal", "ultra", "persistent"}, effort) || (reasoning.Ultracode != nil && *reasoning.Ultracode && effort != "xhigh") {
 			return NewError(CategoryConfigInvalid, "Claude Code 思考参数无效", request.Agent)
