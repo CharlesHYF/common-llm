@@ -2,11 +2,12 @@
 """
 基于官方 openai SDK 的 OpenAI 适配器，支持 Responses 与 Chat Completions 两种协议
 创建日期：2026-11-16
-修改日期：2026-12-17
+修改日期：2026-12-31
 """
 from collections.abc import AsyncGenerator
 from typing import Any
 
+import httpx2
 import openai
 from openai import AsyncOpenAI
 
@@ -53,6 +54,16 @@ from common_llm.providers.openai.responses_mapping import (
     map_responses_response,
     map_responses_usage,
 )
+
+_QUOTA_CODES = frozenset({
+    "insufficient_quota",
+    "insufficient_balance",
+    "credit_balance_exhausted",
+    "organization_spend_limit_exceeded",
+    "organization_usage_limit_exceeded",
+    "project_spend_limit_exceeded",
+    "api_key_spend_limit_exceeded",
+})
 
 
 def read_request_id(source: Any) -> str | None:
@@ -162,6 +173,41 @@ def validate_chat_tools(message: Any, is_delta: bool) -> None:
                 raise openai.OpenAIError("工具调用标识、名称或参数类型无效")
 
 
+def _is_quota_error(status_code: int, body: dict[str, Any]) -> bool:
+    """
+    核对结构化额度错误，兼容服务仅在 HTTP 402 时匹配余额不足的固定文案
+    """
+    for key in ("code", "type"):
+        value = body.get(key)
+        if isinstance(value, str) and value in _QUOTA_CODES:
+            return True
+
+    if status_code == 402:
+        for key in ("code", "type", "message"):
+            value = body.get(key)
+            if isinstance(value, str) and value.strip().lower() == "insufficient balance":
+                return True
+
+    return False
+
+
+async def _prevent_quota_retry(response: httpx2.Response) -> None:
+    """
+    在 SDK 决定是否重试前读取错误体，保留原始响应供异常映射使用
+    """
+    if response.status_code not in (402, 429):
+        return
+
+    await response.aread()
+    try:
+        body = read_error_body(response.json())
+    except ValueError:
+        return
+
+    if _is_quota_error(response.status_code, body):
+        response.headers["x-should-retry"] = "false"
+
+
 class OpenAiBaseClient(BaseModelClient):
     """
     OpenAI 两种协议共用的 SDK 客户端创建与错误映射
@@ -173,6 +219,7 @@ class OpenAiBaseClient(BaseModelClient):
             "api_key": settings.api_key,
             "timeout": openai.Timeout(settings.timeout_seconds, connect=settings.connect_timeout_seconds),
             "max_retries": settings.max_retries,
+            "http_client": openai.DefaultAsyncHttpx2Client(event_hooks={"response": [_prevent_quota_retry]}),
         }
         if settings.base_url:
             client_options["base_url"] = settings.base_url
@@ -190,7 +237,7 @@ class OpenAiBaseClient(BaseModelClient):
             body = read_error_body(error.body)
             code = body.get("code")
             vendor_code = code or body.get("type")
-            category, retriable = classify_http_status(error.status_code, code == "insufficient_quota", False)
+            category, retriable = classify_http_status(error.status_code, _is_quota_error(error.status_code, body), False)
             return build_error(
                 category,
                 f"OpenAI 返回 HTTP {error.status_code}：{body.get('message') or error.message}",

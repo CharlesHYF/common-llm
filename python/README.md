@@ -684,7 +684,7 @@ async def generate_or_none(llm: CommonLlm) -> str | None:
 | `PERMISSION_DENIED` | HTTP 403 | 否 |
 | `MODEL_UNAVAILABLE` | HTTP 404 | 否 |
 | `RATE_LIMITED` | HTTP 429（非额度类）、Agent 同时运行数达到上限 | 是 |
-| `QUOTA_EXCEEDED` | HTTP 429 且 OpenAI 错误码为 `insufficient_quota` | 否 |
+| `QUOTA_EXCEEDED` | HTTP 402 或 429，且厂商明确返回额度、余额、预算或账单错误 | 否 |
 | `TIMEOUT` | 请求或 run 超时、HTTP 408 | 是 |
 | `CANCELLED` | 调用方取消 | 否 |
 | `NETWORK_ERROR` | 连接失败、连接中断 | 是 |
@@ -697,6 +697,8 @@ async def generate_or_none(llm: CommonLlm) -> str | None:
 | `AGENT_APPROVAL_REQUIRED` | 操作需要审批但被拒绝导致 run 失败 | 否 |
 | `SANDBOX_DENIED` | 沙箱拒绝导致 run 失败 | 否 |
 | `INTERNAL_ERROR` | 本库自身缺陷 | 否 |
+
+OpenAI Responses 和 Chat Completions 会在 SDK 重试前检查错误体。`insufficient_quota`、`credit_balance_exhausted` 和组织、项目、密钥预算耗尽只请求一次，保留厂商错误码。普通 429 仍按 `max_retries` 处理。兼容端的 HTTP 402 与 `Insufficient Balance`、Anthropic 的 HTTP 402 与 `billing_error` 也会归入额度错误。仅凭 402 无法确定欠费原因，此时保留 `PROVIDER_ERROR`。
 
 ## 依赖版本
 | 依赖 | 锁定版本 | 用途 |

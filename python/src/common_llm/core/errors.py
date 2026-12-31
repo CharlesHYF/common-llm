@@ -2,7 +2,7 @@
 """
 统一错误分类、ErrorInfo 结构与 CommonLlmError 异常
 创建日期：2026-11-16
-修改日期：2026-11-16
+修改日期：2026-12-31
 """
 from enum import StrEnum
 
@@ -166,7 +166,7 @@ def classify_http_status(status_code: int, is_quota: bool, is_auth_failure: bool
     if status_code == 408:
         return ErrorCategory.TIMEOUT, True
 
-    if status_code == 429 and is_quota:
+    if status_code in (402, 429) and is_quota:
         return ErrorCategory.QUOTA_EXCEEDED, False
 
     if status_code == 429:

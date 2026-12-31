@@ -2,7 +2,7 @@
 """
 基于官方 anthropic SDK 的 Messages API 适配器
 创建日期：2026-11-16
-修改日期：2026-11-30
+修改日期：2026-12-31
 """
 import json
 from collections.abc import AsyncGenerator
@@ -587,7 +587,7 @@ class AnthropicModelClient(BaseModelClient):
         if isinstance(error, anthropic.APIStatusError):
             body = read_error_body(error.body)
             vendor_code = body.get("type")
-            category, retriable = classify_http_status(error.status_code, False, False)
+            category, retriable = classify_http_status(error.status_code, vendor_code == "billing_error", False)
             return build_error(
                 category,
                 f"Anthropic 返回 HTTP {error.status_code}：{body.get('message') or error.message}",
