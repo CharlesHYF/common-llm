@@ -1,6 +1,6 @@
 // Agent 事件缓冲队列与 run 结果汇总
 // 创建日期：2026-11-16
-// 修改日期：2026-11-16
+// 修改日期：2026-12-31
 
 package agentruntime
 
@@ -8,6 +8,7 @@ import (
 	"context"
 	"iter"
 	"sync"
+	"time"
 
 	"github.com/CharlesHYF/common-llm/golang/core"
 )
@@ -116,10 +117,35 @@ func IterateEvents(queue *EventQueue, stop func()) iter.Seq[core.AgentEvent] {
 
 // CollectResult 消费全部事件并返回终止事件携带的 AgentResult，collectEvents 为 true 时结果附带全部事件。
 func CollectResult(events iter.Seq[core.AgentEvent], collectEvents bool, agent string) *core.AgentResult {
+	startedAt := time.Now()
+	var firstText *int64
+	var thinkingAt time.Time
+	var thinking time.Duration
+	active := map[string]bool{}
 	collected := []core.AgentEvent{}
 	var result *core.AgentResult
 
 	for event := range events {
+		now := time.Now()
+		switch event.Type {
+		case core.AgentEventMessage:
+			if event.Role == "assistant" && event.Text != "" && firstText == nil {
+				elapsed := now.Sub(startedAt).Milliseconds()
+				firstText = &elapsed
+			}
+		case core.AgentEventReasoningStarted:
+			if len(active) == 0 {
+				thinkingAt = now
+			}
+			active[event.SegmentID] = true
+		case core.AgentEventReasoningCompleted:
+			if active[event.SegmentID] {
+				delete(active, event.SegmentID)
+				if len(active) == 0 {
+					thinking += now.Sub(thinkingAt)
+				}
+			}
+		}
 		if collectEvents {
 			collected = append(collected, event)
 		}
@@ -138,6 +164,13 @@ func CollectResult(events iter.Seq[core.AgentEvent], collectEvents bool, agent s
 	}
 
 	copied := *result
+	elapsed := time.Since(startedAt).Milliseconds()
+	copied.ElapsedMs = &elapsed
+	copied.FirstTextMs = firstText
+	if !thinkingAt.IsZero() && len(active) == 0 {
+		duration := thinking.Milliseconds()
+		copied.ReasoningMs = &duration
+	}
 	if collectEvents {
 		copied.Events = collected
 	}

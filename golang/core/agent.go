@@ -98,6 +98,7 @@ type AgentRequest struct {
 
 // AgentUsage Agent 用量，取不到的统计值为 nil。
 type AgentUsage struct {
+	CacheWriteTokens  *int64   `json:"-"`
 	InputTokens       *int64   `json:"inputTokens"`
 	OutputTokens      *int64   `json:"outputTokens"`
 	CachedInputTokens *int64   `json:"cachedInputTokens"`
@@ -109,6 +110,9 @@ type AgentUsage struct {
 
 // AgentResult 一次 run 的结果。
 type AgentResult struct {
+	FirstTextMs    *int64               `json:"firstTextMs,omitempty"`
+	ReasoningMs    *int64               `json:"reasoningMs,omitempty"`
+	ElapsedMs      *int64               `json:"elapsedMs,omitempty"`
 	ReasoningParts []AgentReasoningPart `json:"reasoningParts,omitempty"`
 	RunID          string               `json:"runId"`
 	SessionID      *string              `json:"sessionId"`

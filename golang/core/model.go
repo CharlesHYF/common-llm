@@ -452,6 +452,7 @@ type ToolCall struct {
 
 // Usage 模型用量，取不到的统计值为 nil。
 type Usage struct {
+	CacheWriteTokens  *int64 `json:"-"`
 	InputTokens       *int64 `json:"inputTokens"`
 	OutputTokens      *int64 `json:"outputTokens"`
 	CachedInputTokens *int64 `json:"cachedInputTokens"`

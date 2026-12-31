@@ -432,6 +432,7 @@ func buildUsage(message *claudeMessage) *core.AgentUsage {
 
 	usage.OutputTokens = raw.OutputTokens
 	usage.CachedInputTokens = raw.CacheReadInputTokens
+	usage.CacheWriteTokens = raw.CacheCreationInputTokens
 
 	if raw.OutputTokensDetails != nil {
 		usage.ReasoningTokens = raw.OutputTokensDetails.ThinkingTokens

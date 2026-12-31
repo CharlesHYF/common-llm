@@ -626,6 +626,7 @@ func buildUsage(counts usageCounts) core.Usage {
 		InputTokens:       totalInput,
 		OutputTokens:      counts.output,
 		CachedInputTokens: counts.cacheRead,
+		CacheWriteTokens:  counts.cacheCreation,
 		ReasoningTokens:   counts.thinking,
 		TotalTokens:       core.SumCounts(totalInput, counts.output),
 	}
