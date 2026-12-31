@@ -32,7 +32,7 @@ public final class AgentEventEmitter {
 		return List.copyOf(parts.values());
 	}
 
-	public void reasoning(String messageId, int index, String parent, String text, boolean isFinal) {
+	public synchronized void reasoning(String messageId, int index, String parent, String text, boolean isFinal) {
 		String key = (parent == null ? "" : parent) + ":" + messageId + ":" + index;
 
 		if (!includeReasoning || messageId == null || completedParts.contains(key) || text == null || (text.isEmpty() && !parts.containsKey(key))) {
@@ -104,11 +104,21 @@ public final class AgentEventEmitter {
 			}
 
 			event = builder.build(traceId, runId, sessionId, nextSequence, agent);
-			nextSequence++;
-
 			if (event.getType().isTerminal()) {
+				for (AgentReasoningPart part : parts.values()) {
+					if (completedParts.add(part.segmentId())) {
+						buffer.add(AgentEvent.builder(AgentEventType.REASONING_COMPLETED)
+							.field("segmentId", part.segmentId()).field("parentToolUseId", part.parentToolUseId())
+							.field("delta", null).field("interrupted", true)
+							.build(traceId, runId, sessionId, nextSequence++, agent));
+					}
+				}
+
+				event = builder.build(traceId, runId, sessionId, nextSequence, agent);
 				hasTerminalEvent = true;
 			}
+
+			nextSequence++;
 		}
 
 		buffer.add(event);
