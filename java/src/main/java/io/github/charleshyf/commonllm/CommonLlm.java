@@ -85,6 +85,14 @@ public final class CommonLlm implements AutoCloseable {
 		this.currentGeneration = generation;
 	}
 
+	public static CliInstallation discoverCli(String agent) {
+		return discoverCli(agent, null);
+	}
+
+	public static CliInstallation discoverCli(String agent, String executablePath) {
+		return CliInstallation.discover(agent, executablePath);
+	}
+
 	/**
 	 * 从默认路径加载文件配置：环境变量 COMMON_LLM_CONFIG，其次当前目录的 common-llm.yaml
 	 */
