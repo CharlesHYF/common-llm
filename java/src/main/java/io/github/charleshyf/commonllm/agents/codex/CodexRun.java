@@ -2,6 +2,7 @@ package io.github.charleshyf.commonllm.agents.codex;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.github.charleshyf.commonllm.CommonLlm;
 import io.github.charleshyf.commonllm.config.AgentConfig;
 import io.github.charleshyf.commonllm.core.AgentEvent;
 import io.github.charleshyf.commonllm.core.AgentEventBuffer;
@@ -43,7 +44,7 @@ import java.util.concurrent.TimeoutException;
 final class CodexRun {
 
 	static final String CLIENT_NAME = "common_llm";
-	static final String CLIENT_VERSION = "1.0.1";
+	static final String CLIENT_VERSION = CommonLlm.VERSION;
 
 	private final String runId;
 	private final AgentRequest request;

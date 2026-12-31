@@ -2,6 +2,7 @@ package io.github.charleshyf.commonllm.core;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.github.charleshyf.commonllm.CommonLlm;
 import io.github.charleshyf.commonllm.config.AgentConfig;
 import io.github.charleshyf.commonllm.core.process.AgentRunTracker;
 
@@ -542,7 +543,7 @@ public final class RestrictedRun {
 	}
 
 	private void runCodex(Path home) throws IOException {
-		call(1, "initialize", Map.of("clientInfo", Map.of("name", "common-llm", "version", "1")));
+		call(1, "initialize", Map.of("clientInfo", Map.of("name", "common-llm", "version", CommonLlm.VERSION)));
 		send(Map.of("method", "initialized"), false);
 		if ("current_account".equals(request.getScope())) {
 			JsonNode account = call(2, "account/read", Map.of("refreshToken", false));

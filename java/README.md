@@ -3,7 +3,7 @@
 
 <div align="center">
 
-![Java](https://img.shields.io/badge/Java-17%2B-orange) ![version](https://img.shields.io/badge/version-1.0.1-blue) ![License](https://img.shields.io/badge/License-MIT-green) ![Maven](https://img.shields.io/badge/Maven-io.github.charleshyf%3Acommon--llm-red) ![build](https://img.shields.io/badge/build-Maven%203.9%2B-blue)
+![Java](https://img.shields.io/badge/Java-17%2B-orange) ![version](https://img.shields.io/badge/version-1.0.2-blue) ![License](https://img.shields.io/badge/License-MIT-green) ![Maven](https://img.shields.io/badge/Maven-io.github.charleshyf%3Acommon--llm-red) ![build](https://img.shields.io/badge/build-Maven%203.9%2B-blue)
 
 </div>
 
@@ -46,7 +46,7 @@ mvn -q install
 <dependency>
 	<groupId>io.github.charleshyf</groupId>
 	<artifactId>common-llm</artifactId>
-	<version>1.0.1</version>
+	<version>1.0.2</version>
 </dependency>
 ```
 
@@ -896,7 +896,9 @@ OpenAI Responses 和 Chat Completions 会在 SDK 重试前检查错误体。`ins
 
 重试交给各 SDK 的内置机制（`max_retries`），本库不再额外重试；流式请求收到首个事件后不重试。
 
-## CLI 发现与受限调用（v1.0.1 之后的源码，未发布）
+## CLI 发现与受限调用（v1.0.2）
+
+Codex 发送正文或附件前会核对握手期间的限制通知、工具配置和指定型号。使用别名时请同时传入目录返回的模型信息，以便核实实际型号。临时执行会保留本轮确认的额度窗口和恢复时间。遇到冲突的工具快照或重复结束原因时，请停止执行整组工具，并从错误的执行信息读取可用的计量数据。
 
 1. 调用 `CommonLlm.discoverCli("codex")` 只读查找安装位置，Claude Code 使用 `claude_code`。按 PATH、版本管理器、用户目录、系统目录与桌面应用查找。未找到时返回空值。安装版本可以未知，实际版本由运行时探测核对。
 2. 宿主核验可执行文件后，把核准的绝对路径写入对应 Agent 的 `executable_path`。指定路径不可用时直接拒绝。启用 `cli_existing_session` 并取得授权后，用 `commonLlm.agent("codex").loginStatus("current_account")` 检查登录。仅返回状态和可得的到期时间。`isolated` 不读取本机身份。
