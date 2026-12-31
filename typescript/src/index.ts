@@ -4,6 +4,7 @@
  * 修改日期：2026-12-31
  */
 
+export { discoverCli } from "./core/installation.js";
 export { ClaudeCodeAgentClient, MIN_CLAUDE_CODE_VERSION } from "./agents/claude-code/index.js";
 export { CodexAgentClient, MIN_CODEX_VERSION } from "./agents/codex/index.js";
 export { getModel, getModelCapabilities } from "./core/catalog.js";
@@ -59,3 +60,5 @@ export type { AgentClientOptions, EmbeddingClient, ImageClient, ProviderClientOp
 
 export type { Recovery } from "./core/recovery.js";
 export type { QuotaSnapshot, QuotaWindow, Availability } from "./core/quota.js";
+
+export type { CliInstallation } from "./core/installation.js";
