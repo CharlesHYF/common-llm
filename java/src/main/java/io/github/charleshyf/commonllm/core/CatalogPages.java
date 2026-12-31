@@ -125,7 +125,7 @@ public final class CatalogPages {
 			return true;
 		}
 
-		for (String key : List.of("tools", "reasoning", "vision", "file_input")) {
+		for (String key : List.of("tools", "reasoning", "vision", "file_input", "fast")) {
 			if (row.has("supports_" + key) && !row.path("supports_" + key).isBoolean()) {
 				return true;
 			}
@@ -346,8 +346,18 @@ public final class CatalogPages {
 			fast = second.supportsFastMode();
 			tiers = second.serviceTiers();
 		} else if (second.supportsFastMode() != null) {
-			tiers = intersect(tiers, second.serviceTiers());
-			fast = fast && second.supportsFastMode() && (tiers.contains("fast") || tiers.contains("priority"));
+			if (tiers.isEmpty() && fast) {
+				tiers = second.serviceTiers();
+			} else if (!second.serviceTiers().isEmpty() || !second.supportsFastMode()) {
+				tiers = intersect(tiers, second.serviceTiers());
+			}
+
+			boolean hasFastTier = tiers.isEmpty() && second.serviceTiers().isEmpty() || tiers.contains("fast") || tiers.contains("priority");
+			fast = fast && second.supportsFastMode() && hasFastTier;
+		}
+
+		if (Boolean.FALSE.equals(fast) && flags.containsKey("fast")) {
+			flags.put("fast", false);
 		}
 
 		return new ModelInfo(first.id(), first.displayName(), first.description(), first.aliases(), first.isDefault(), levels, fast, first.supportsAutoMode(),
@@ -474,12 +484,23 @@ public final class CatalogPages {
 			}
 		}
 
-		for (String key : List.of("tools", "reasoning", "vision", "file_input")) {
+		for (String key : List.of("tools", "reasoning", "vision", "file_input", "fast")) {
 			for (JsonNode flag : List.of(features.path(key), row.path("supports_" + key))) {
 				if (flag.isBoolean()) {
 					capabilities.put(key, flag.booleanValue() && capabilities.getOrDefault(key, true));
 				}
 			}
+		}
+
+		for (String key : List.of("supportsFastMode", "supports_fast_mode")) {
+			if (row.path(key).isBoolean()) {
+				capabilities.put("fast", row.get(key).booleanValue() && capabilities.getOrDefault("fast", true));
+			}
+		}
+
+		if (capabilities.containsKey("fast")) {
+			fast = capabilities.get("fast") && !Boolean.FALSE.equals(fast);
+			capabilities.put("fast", fast);
 		}
 
 		if (row.path("reasoning_efforts").isArray()) {

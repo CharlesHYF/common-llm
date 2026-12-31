@@ -133,6 +133,10 @@ public record ModelInfo(
 			defaultEffort, effortDescriptions, methods, serviceTiers, maxInputTokens, maxOutputTokens, selectableEfforts == null ? null : levels, lifecycle, version, capabilities, provider, sourceType, source, requestedModel, resolvedId, isPinned, origin, List.copyOf(allowed), contextWindowTokens);
 	}
 
+	boolean isFastDisabled() {
+		return Boolean.FALSE.equals(supportsFastMode) || Boolean.FALSE.equals(capabilities.get("fast"));
+	}
+
 	public void validateNativeTier(Map<String, Object> options, String instance) {
 		for (Object values : java.util.Arrays.asList(options, options.get("turn"), options.get("config"), options.get("settings"), options.get("extra_args"))) {
 			if (!(values instanceof Map<?, ?> entries)) {
@@ -142,7 +146,7 @@ public record ModelInfo(
 			for (String key : List.of("service_tier", "serviceTier", "serviceTierForTurn", "fastMode", "fast_mode", "speed")) {
 				Object value = entries.get(key);
 				boolean isTier = "fast".equals(value) || "priority".equals(value);
-				if ((isTier || Boolean.TRUE.equals(value) || "true".equals(value)) && (Boolean.FALSE.equals(supportsFastMode) || (isTier && !serviceTiers.isEmpty() && !serviceTiers.contains(value)))) {
+				if ((isTier || Boolean.TRUE.equals(value) || "true".equals(value)) && (isFastDisabled() || (isTier && !serviceTiers.isEmpty() && !serviceTiers.contains(value)))) {
 					throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "模型不支持原生快速参数", instance);
 				}
 			}

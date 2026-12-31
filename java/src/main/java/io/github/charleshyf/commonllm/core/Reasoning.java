@@ -40,7 +40,7 @@ public final class Reasoning {
 
 		boolean isFast = Boolean.TRUE.equals(fast) || "fast".equals(serviceTier) || "priority".equals(serviceTier);
 
-		if ((fast != null && serviceTier != null) || (isFast && model != null && Boolean.FALSE.equals(model.supportsFastMode()))) {
+		if ((fast != null && serviceTier != null) || (isFast && model != null && model.isFastDisabled())) {
 			throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "快速模式不可用或与服务等级冲突", provider);
 		}
 
