@@ -36,6 +36,15 @@ _DISABLED = (
     "tool_suggest", "apply_patch_freeform", "js_repl", "web_search_request", "request_rule", "memories",
 )
 _MAX_IMAGE = 10 * 1024 * 1024
+_AUTH_CODES = ("invalid_api_key", "authentication_error", "authentication_failed", "unauthorized", "authenticationFailed")
+_BILLING_CODES = ("insufficient_balance", "credit_balance_exhausted", "billing_error")
+_QUOTA_CODES = (
+    "insufficient_quota", "organization_spend_limit_exceeded", "organization_usage_limit_exceeded",
+    "project_spend_limit_exceeded", "api_key_spend_limit_exceeded",
+)
+_USAGE_CODES = ("usageLimitExceeded", "usage_limit_reached")
+_RATE_CODES = ("rate_limit_exceeded", "rate_limit_error", "rateLimitExceeded", "rate_limit")
+_KNOWN_CODES = _AUTH_CODES + _BILLING_CODES + _QUOTA_CODES + _USAGE_CODES + _RATE_CODES
 
 
 def _build_turn(request: AgentRequest, settings: AgentSettings) -> dict[str, Any]:
@@ -221,6 +230,26 @@ def _count(row: dict[str, Any], key: str) -> int | None:
     return value if type(value) is int and value >= 0 else None
 
 
+def _claude_error_code(code: object, message: str) -> str | None:
+    text = message.lower()
+    if code in _AUTH_CODES + _BILLING_CODES + _QUOTA_CODES + _USAGE_CODES:
+        return str(code)
+
+    if is_login_error(text) or "invalid api key" in text or "invalid x-api-key" in text:
+        return "authentication_failed"
+
+    if "credit balance is too low" in text or "insufficient balance" in text:
+        return "insufficient_balance"
+
+    if "hit your limit" in text or "hit your usage limit" in text or "usage limit reached" in text:
+        return "usage_limit_reached"
+
+    if code in _RATE_CODES:
+        return str(code)
+
+    return None
+
+
 class _Conversation:
     """
     每个任务只处理本轮协议信息，拒绝交互式授权和跨线程事件
@@ -233,6 +262,8 @@ class _Conversation:
         self.factory = run.factory
         self.execution = run.factory.execution
         self.quota = QuotaWatch(settings.name, lambda: True)
+        self.claude_error: str | None = None
+        self.claude_status: int | None = None
         self.remaining = settings.max_output_bytes
         self.invalid = build_error(ErrorCategory.CLI_PROTOCOL_ERROR, "受限 CLI 响应不完整", provider=settings.name)
         self.denied = build_error(ErrorCategory.SANDBOX_DENIED, "CLI 未满足受限执行要求", provider=settings.name)
@@ -282,25 +313,39 @@ class _Conversation:
         snapshot = self.quota.snapshot
         availability = snapshot.get_availability(model)
         message = str(detail.get("message") or packet.get("errors") or packet.get("result") or "")
-        category = ErrorCategory.PROVIDER_ERROR
-        has_window = False
-        if code in ("invalid_api_key", "authentication_error", "unauthorized", "authenticationFailed", 401) or is_login_error(message):
-            category = ErrorCategory.AUTH_FAILED
-        elif code in (
-            "insufficient_quota", "insufficient_balance", "credit_balance_exhausted", "billing_error",
-            "organization_spend_limit_exceeded", "organization_usage_limit_exceeded", "project_spend_limit_exceeded", "api_key_spend_limit_exceeded",
-        ):
-            category = ErrorCategory.QUOTA_EXCEEDED
-        elif availability.status == "blocked" or code in ("usageLimitExceeded", "usage_limit_reached"):
-            category = ErrorCategory.QUOTA_EXCEEDED
-            has_window = availability.status == "blocked"
-        elif code in ("rate_limit_exceeded", "rate_limit_error", "rateLimitExceeded", "rate_limit", 429):
-            category = ErrorCategory.RATE_LIMITED
-        else:
-            code = None
+        status = None
+        if self.settings.name == "claude_code":
+            status = _count(packet, "api_error_status") or self.claude_status
+            if status is not None and not 400 <= status <= 599:
+                status = None
 
-        vendor = code if isinstance(code, str) and code.isidentifier() and len(code) <= 64 else None
-        info = build_error_info(category, "CLI 明确返回任务失败", provider=self.settings.name, vendor_code=vendor, retriable=False)
+            if detail is not packet and code is None:
+                code = detail.get("type")
+
+            code = _claude_error_code(code, message) or self.claude_error
+
+        category = ErrorCategory.PROVIDER_ERROR
+        description = "CLI 明确返回任务失败"
+        has_window = False
+        if code in _AUTH_CODES or code == 401 or status == 401 or is_login_error(message):
+            category = ErrorCategory.AUTH_FAILED
+            description = "CLI 登录失效或 API 密钥无效"
+        elif code in _BILLING_CODES:
+            category = ErrorCategory.QUOTA_EXCEEDED
+            description = "CLI 账户余额不足或账单受限"
+        elif code in _QUOTA_CODES:
+            category = ErrorCategory.QUOTA_EXCEEDED
+            description = "CLI 账户额度或预算耗尽"
+        elif availability.status == "blocked" or code in _USAGE_CODES:
+            category = ErrorCategory.QUOTA_EXCEEDED
+            description = "CLI 使用额度已达上限"
+            has_window = availability.status == "blocked"
+        elif code in _RATE_CODES or code == 429 or status == 429:
+            category = ErrorCategory.RATE_LIMITED
+            description = "CLI 请求受到限流"
+
+        vendor = code if isinstance(code, str) and code in _KNOWN_CODES else None
+        info = build_error_info(category, description, provider=self.settings.name, vendor_code=vendor, status_code=status, retriable=False)
         if has_window:
             info.available_at = availability.available_at
             for window in snapshot.windows:
@@ -386,6 +431,11 @@ class _Conversation:
             if packet.get("type") == "control_request":
                 raise self.denied
 
+            if packet.get("type") == "assistant":
+                self.claude_error = _claude_error_code(packet.get("error"), "")
+                self.claude_status = _count(packet, "api_error_status")
+                continue
+
             if packet.get("type") != "result":
                 continue
 
@@ -409,7 +459,8 @@ class _Conversation:
 
             reason = str(packet.get("subtype") or "")
             is_error = packet.get("is_error")
-            if not ((is_error is True and reason.startswith("error_")) or (is_error is False and reason == "success")):
+            # Claude Code 完成请求处理时仍可能用 success 报告上游调用失败。
+            if not isinstance(is_error, bool) or (reason != "success" and not (is_error and reason.startswith("error_"))):
                 raise self.invalid
 
             self.finish(reason, not is_error, str(packet.get("result") or ""), packet)

@@ -714,6 +714,8 @@ Codex 发送正文或附件前会核对握手期间的限制通知、工具配�
 3. `AgentRequest` 的 `execution_mode` 默认 `standard`。设置 `ephemeral` 后直接通过 CLI 协议运行单轮任务。`scope` 默认为 `isolated`，使用本机登录须显式选择 `current_account`。受限模式不接受恢复会话、工作目录、工具白名单或原生配置覆盖。Claude Code 禁用持久化和内置工具，Codex 请求临时只读线程并禁止联网。握手不满足限制时拒绝发送提示词。
 4. Codex 生图须单独选择 `ephemeral_image`，将 `output_directory` 指向宿主授权且存在的绝对目录。成功时从 `result.artifacts` 读取本轮 PNG 文件的路径、线程和任务标识。只接收单个不超过 10 MiB 的普通文件。宿主复核归属和访问权限后使用，并负责清理交付文件。
 
+Claude Code 的受限请求以 `result.status` 和 `result.error` 判断是否失败。CLI 返回 `subtype=success` 且 `is_error=true` 时仍是明确失败。`execution.vendor_finish_reason` 保留原值，`execution.failure_confirmed` 为真。根据本轮证据读取 `error.status_code`、`vendor_code`、`limit`、`available_at` 和用量，避免在登录失效、额度或余额不足时重复发送。
+
 ### 图文和附件的限制
 同一条 user 消息可以按顺序放置多段文本、多张图片与文件。API 的 `ImagePart` 接受 URL 或带 MIME 类型的 Base64，文件来源按上表选择。库只构造请求，不主动下载或检查外部引用的内容。传输方式受协议限制，文件类型和上限还会受实际端点与模型约束。
 
