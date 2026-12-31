@@ -1,11 +1,45 @@
 package io.github.charleshyf.commonllm.core;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import java.util.Set;
+
 /**
  * 按 HTTP 状态码与厂商错误标记映射统一错误分类
  * 创建日期：2026-11-16
  * 修改日期：2026-12-31
  */
 public final class HttpErrorClassifier {
+
+	private static final Set<String> QUOTA_CODES = Set.of(
+		"insufficient_quota",
+		"insufficient_balance",
+		"credit_balance_exhausted",
+		"organization_spend_limit_exceeded",
+		"organization_usage_limit_exceeded",
+		"project_spend_limit_exceeded",
+		"api_key_spend_limit_exceeded"
+	);
+	/**
+	 * 核对结构化额度错误，兼容服务仅在 HTTP 402 时匹配余额不足的固定文案
+	 */
+	public static boolean isQuotaError(int statusCode, JsonNode body) {
+		JsonNode error = body.has("error") ? body.path("error") : body;
+		String code = error.path("code").asText("");
+		String type = error.path("type").asText("");
+
+		if (QUOTA_CODES.contains(code) || QUOTA_CODES.contains(type)) {
+			return true;
+		}
+
+		if (statusCode != 402) {
+			return false;
+		}
+
+		String message = error.path("message").asText("");
+		return "Insufficient Balance".equalsIgnoreCase(code.trim())
+			|| "Insufficient Balance".equalsIgnoreCase(type.trim())
+			|| "Insufficient Balance".equalsIgnoreCase(message.trim());
+	}
 
 	private HttpErrorClassifier() {
 	}

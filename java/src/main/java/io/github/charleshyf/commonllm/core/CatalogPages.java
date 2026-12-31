@@ -79,11 +79,26 @@ public final class CatalogPages {
 		call.timeout().deadlineNanoTime(deadline);
 
 		try (Response response = call.execute()) {
-			if (response.code() != 200 || response.body() == null) {
-				throw new CommonLlmException(HttpErrorClassifier.buildError(provider, response.code(), null, "模型目录请求失败", null, false, false, null));
-			}
+			byte[] body = response.body() == null ? new byte[0] : response.body().byteStream().readNBytes(MAX_BYTES + 1);
 
-			byte[] body = response.body().byteStream().readNBytes(MAX_BYTES + 1);
+			if (response.code() != 200) {
+				JsonNode failure = JsonSupport.mapper().createObjectNode();
+				if (body.length <= MAX_BYTES) {
+					try {
+						JsonNode payload = JsonSupport.mapper().readTree(body);
+						if (payload != null) {
+							failure = payload.has("error") ? payload.path("error") : payload;
+						}
+					} catch (IOException ignored) {
+						// 无结构化错误时沿用状态码
+					}
+				}
+
+				String code = failure.path("code").asText(failure.path("type").asText(failure.path("status").asText(null)));
+				boolean isQuota = HttpErrorClassifier.isQuotaError(response.code(), failure) || (response.code() == 402 && "billing_error".equals(code));
+				String requestId = response.header("x-request-id", response.header("request-id"));
+				throw new CommonLlmException(HttpErrorClassifier.buildError(provider, response.code(), code, "模型目录请求失败", requestId, isQuota, false, null).withRetryAfter(response.headers("retry-after")));
+			}
 
 			if (body.length > MAX_BYTES) {
 				throw CommonLlmException.of(ErrorCategory.PROVIDER_ERROR, "模型目录超过上限", provider);

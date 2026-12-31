@@ -1,6 +1,7 @@
 package io.github.charleshyf.commonllm.providers.openai;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import io.github.charleshyf.commonllm.core.HttpErrorClassifier;
 import com.openai.client.OpenAIClient;
 import com.openai.core.JsonValue;
 import com.openai.core.RequestOptions;
@@ -38,7 +39,7 @@ import java.util.Set;
 /**
  * OpenAI Responses API image_generation 工具路径：对话模型调用图片工具生成图片
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-12-31
  */
 final class OpenAiResponsesImageApi {
 
@@ -262,9 +263,9 @@ final class OpenAiResponsesImageApi {
 				completedResponses.add(mapResponse(provider, imageModel, responseNode, requestId, traceId, false));
 			} else if ("response.failed".equals(eventType) || "error".equals(eventType)) {
 				JsonNode errorNode = JsonSupport.fieldOrNull(JsonSupport.fieldOrNull(eventNode, "response"), "error");
-				JsonNode sourceNode = errorNode == null ? eventNode : errorNode;
+				JsonNode sourceNode = errorNode != null ? errorNode : eventNode.has("error") ? eventNode.path("error") : eventNode;
 				String message = JsonSupport.textOrNull(sourceNode, "message");
-				throw new CommonLlmException(ErrorInfo.builder(ErrorCategory.PROVIDER_ERROR, message == null ? "OpenAI 图片生成失败" : message).provider(provider).vendorCode(JsonSupport.textOrNull(sourceNode, "code")).requestId(requestId).build());
+				throw new CommonLlmException(ErrorInfo.builder(HttpErrorClassifier.isQuotaError(200, sourceNode) ? ErrorCategory.QUOTA_EXCEEDED : ErrorCategory.PROVIDER_ERROR, message == null ? "OpenAI 图片生成失败" : message).provider(provider).vendorCode(JsonSupport.textOrNull(sourceNode, "code")).requestId(requestId).build());
 			}
 		}
 

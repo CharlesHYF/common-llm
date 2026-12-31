@@ -1,6 +1,7 @@
 package io.github.charleshyf.commonllm.providers.openai;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import io.github.charleshyf.commonllm.core.HttpErrorClassifier;
 import com.openai.client.OpenAIClient;
 import com.openai.core.JsonValue;
 import com.openai.core.RequestOptions;
@@ -582,11 +583,11 @@ final class OpenAiResponsesApi {
 			JsonNode errorNode = JsonSupport.fieldOrNull(JsonSupport.fieldOrNull(eventNode, "response"), "error");
 
 			if (errorNode == null) {
-				errorNode = eventNode;
+				errorNode = eventNode.has("error") ? eventNode.path("error") : eventNode;
 			}
 
 			String message = JsonSupport.textOrNull(errorNode, "message");
-			return ErrorInfo.builder(ErrorCategory.PROVIDER_ERROR, message == null ? "OpenAI 流式响应失败" : message)
+			return ErrorInfo.builder(HttpErrorClassifier.isQuotaError(200, errorNode) ? ErrorCategory.QUOTA_EXCEEDED : ErrorCategory.PROVIDER_ERROR, message == null ? "OpenAI 流式响应失败" : message)
 				.provider(provider)
 				.vendorCode(JsonSupport.textOrNull(errorNode, "code"))
 				.requestId(requestId)
