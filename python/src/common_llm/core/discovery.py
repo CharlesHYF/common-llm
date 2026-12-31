@@ -19,6 +19,7 @@ from common_llm.core.agent_support import resolve_executable
 from common_llm.core.catalog import DEFAULT_CATALOG_OPTIONS, CatalogOptions, ModelCatalog, ModelInfo
 from common_llm.core.errors import CommonLlmError, ErrorCategory, build_error, classify_http_status, is_quota_error
 from common_llm.core.settings import ProviderSettings
+from common_llm.version import __version__
 
 _ENDPOINTS = {
     "openai": "https://api.openai.com/v1",
@@ -79,7 +80,7 @@ class CodexProbe:
                 limit=min(self.config.max_line_bytes, self.config.max_output_bytes), start_new_session=os.name == "posix",
             )
             await self.call("initialize", {
-                "clientInfo": {"name": "common_llm", "version": "1.0.0"},
+                "clientInfo": {"name": "common_llm", "version": __version__},
                 "capabilities": {"experimentalApi": True},
             })
             await self._send({"method": "initialized"})

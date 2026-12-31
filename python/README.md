@@ -3,7 +3,7 @@
 
 <div align="center">
 
-![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB) ![version](https://img.shields.io/badge/version-1.0.0-blue) ![License](https://img.shields.io/badge/License-MIT-green) ![uv](https://img.shields.io/badge/package%20manager-uv-DE5FE9) ![typed](https://img.shields.io/badge/typing-mypy%20strict-informational)
+![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB) ![version](https://img.shields.io/badge/version-1.0.1-blue) ![License](https://img.shields.io/badge/License-MIT-green) ![uv](https://img.shields.io/badge/package%20manager-uv-DE5FE9) ![typed](https://img.shields.io/badge/typing-mypy%20strict-informational)
 
 </div>
 
@@ -11,6 +11,9 @@
 common-llm 是一个可直接复制进项目的 Python 库，把三家模型 API、OpenAI 与 Gemini 图片生成、Embeddings 和两个 Coding Agent 的调用、流式事件、错误与配置统一成同一套契约，底层全部经由各厂商官方 SDK 调用。它解决的是每个项目重复封装 SDK、CLI、凭证与错误处理的问题。它不是 HTTP 网关，不做自动模型路由、成本优化或 Agent 编排，调用方始终显式指定 Provider 与模型。
 
 ## 特性
+- [查询模型与可选档位](#查询模型与可选档位) 使用 `list_models` 获取 CLI 和 API 的模型版本、别名和默认项。
+- [思考参数与内容](#思考参数与内容) 按型号选择思考档位，单独读取公开思考片段。
+- [额度与恢复](#额度与恢复) 区分 5 小时限额、周额度、余额不足与普通限流。
 - 模型 API：OpenAI（Responses 与 Chat Completions）、Anthropic Messages、Gemini generateContent；支持非流式与流式生成、工具调用、结构化输出、图片输入、文件输入、思考（reasoning）参数与思考内容回传、Anthropic 显式缓存断点（prompt caching），厂商原生参数经 SDK 的 extra body 机制透传。
 - 图片生成：OpenAI（Images API 或 Responses `image_generation` 工具，可配置）与 Gemini（generateContent 原生出图）；支持文生图、图生图、蒙版、流式部分图片与多张生成，路径不支持原生多张时按配置并发库内循环。
 - Embeddings：OpenAI（`embeddings.create`）与 Gemini（`embed_content`，即 `batchEmbedContents`）；一次请求多条文本，支持 `dimensions` 与 Gemini 的 `task_type`，向量按输入顺序返回。
