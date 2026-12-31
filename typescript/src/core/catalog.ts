@@ -118,13 +118,15 @@ export interface CatalogOptions {
 	maxPages?: number;
 	includeHidden?: boolean;
 	timeoutSeconds?: number;
+	maxResponseBytes?: number;
 }
 
 export function validateCatalogOptions(kind: string, provider: string, options: CatalogOptions): void {
 	const source = kind === "api" ? "models" : provider === "codex" ? "model/list" : "list_models";
-	const { limit, cursor, maxPages, includeHidden, timeoutSeconds } = options;
+	const { limit, cursor, maxPages, includeHidden, timeoutSeconds, maxResponseBytes } = options;
 
 	if ((options.source !== undefined && source !== options.source)
+		|| (maxResponseBytes !== undefined && (kind !== "api" || !Number.isInteger(maxResponseBytes) || maxResponseBytes < 1 || maxResponseBytes > 4194304))
 		|| (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 1000))
 		|| (maxPages !== undefined && (!Number.isInteger(maxPages) || maxPages < 1 || maxPages > 64))
 		|| (includeHidden !== undefined && typeof includeHidden !== "boolean")
@@ -173,6 +175,7 @@ export interface ModelCatalog {
 	status: "complete" | "partial" | "unavailable";
 	nextCursor?: string | null;
 	warnings?: string[];
+	discardedRows?: number;
 	models: ModelInfo[];
 	currentModel: string | null;
 	currentEffort: string | null;

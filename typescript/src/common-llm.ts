@@ -254,7 +254,7 @@ export class CommonLlm {
 	async refreshModels(sourceType: string, provider: string, scope: ModelCatalog["scope"] = "isolated", options: CatalogOptions = {}): Promise<ModelCatalog> {
 		const generation = this.generation;
 		validateCatalogOptions(sourceType, provider, options);
-		const key = JSON.stringify([sourceType, provider, scope, options.source, options.cursor, options.limit, options.maxPages, options.includeHidden, options.timeoutSeconds]);
+		const key = JSON.stringify([sourceType, provider, scope, options.source, options.cursor, options.limit, options.maxPages, options.includeHidden, options.timeoutSeconds, options.maxResponseBytes]);
 		const pending = this.refreshes.get(generation) ?? new Map<string, Promise<ModelCatalog>>();
 		this.refreshes.set(generation, pending);
 		let query = pending.get(key);

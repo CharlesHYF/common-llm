@@ -302,10 +302,43 @@ export function resolveEfforts(catalog: ModelCatalog, protocol = ""): ModelCatal
 
 type ReadPage = (cursor: string | null) => Promise<JsonRecord>;
 
+function hasInvalidDeclaration(row: JsonRecord): boolean {
+	const flags = row.capabilities === undefined ? {} : row.capabilities;
+	if (!isRecord(flags)) {
+		return true;
+	}
+
+	for (const key of ["tools", "reasoning"]) {
+		if ("supports_" + key in row && typeof row["supports_" + key] !== "boolean") {
+			return true;
+		}
+
+		const value = flags[key];
+		if (key in flags && typeof (isRecord(value) ? value.supported : value) !== "boolean") {
+			return true;
+		}
+	}
+
+	if ("reasoning_efforts" in row) {
+		if (!Array.isArray(row.reasoning_efforts)) {
+			return true;
+		}
+
+		for (const level of row.reasoning_efforts) {
+			if (typeof level !== "string" || !level.trim()) {
+				return true;
+			}
+		}
+	}
+
+	return false;
+}
+
 async function readPages(provider: string, kind: string, scope: ModelCatalog["scope"], currentModel: string | null, options: CatalogOptions, read: ReadPage): Promise<ModelCatalog> {
 	const seen = new Set<string>();
 	const models = new Map<string, ModelInfo>();
 	const warnings = new Set<string>();
+	let discardedRows = 0;
 	let cursor: string | null = options.cursor ?? null;
 	let pageCount = 0;
 
@@ -347,8 +380,12 @@ async function readPages(provider: string, kind: string, scope: ModelCatalog["sc
 			const model = isRecord(row) ? readModel(row, kind) : null;
 
 			if (!model) {
-				warnings.add("invalid_model");
+				discardedRows += 1;
 				continue;
+			}
+
+			if (!isCodex && isRecord(row) && hasInvalidDeclaration(row)) {
+				warnings.add("invalid_capabilities");
 			}
 
 			const methods = model.methods;
@@ -404,6 +441,7 @@ async function readPages(provider: string, kind: string, scope: ModelCatalog["sc
 		ultracode: null,
 		nextCursor: cursor,
 		warnings: [...warnings],
+		...(discardedRows ? { discardedRows } : {}),
 	};
 }
 
@@ -454,7 +492,7 @@ export async function listApiModels(provider: string, config: ProviderConfig, sc
 		for await (const chunk of response.body ?? []) {
 			total += chunk.length;
 
-			if (total > MAX_BYTES) {
+			if (total > (options.maxResponseBytes ?? MAX_BYTES)) {
 				if (response.status !== 200) {
 					chunks.length = 0;
 					break;
