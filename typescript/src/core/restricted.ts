@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { dirname, extname, isAbsolute, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
+import { DEFAULT_CLAUDE_MAX_INPUT_IMAGE_BYTES, DEFAULT_CODEX_MAX_INPUT_IMAGE_BYTES } from "../config/defaults.js";
 import { getAvailability, QuotaWatch } from "./quota.js";
 import { isLoginError } from "./recovery.js";
 import { VERSION } from "../version.js";
@@ -83,18 +84,37 @@ function validateConfig(packet: Packet, options: Packet): void {
 	}
 }
 
-function buildTurn(request: AgentRequest): { input: Packet[]; outputSchema?: Packet; names: string[] } {
+function buildTurn(request: AgentRequest, config: AgentConfig): { input: Packet[]; outputSchema?: Packet; names: string[] } {
 	const flags = request.modelInfo?.capabilities;
 	const conflict = createError("CONFIG_INVALID", "工具定义或图片输入不符合受限模式要求");
-	if ((request.tools?.length || request.images?.length) && (request.agent !== "codex" || request.executionMode !== "ephemeral")
-		|| (request.tools?.length && flags?.tools === false) || (request.images?.length && flags?.vision !== true)) {
+	const isClaude = request.agent === "claude_code";
+	const canReadImages = isClaude ? flags?.vision !== false : flags?.vision === true;
+	if ((request.tools?.length || request.images?.length) && request.executionMode !== "ephemeral"
+		|| (request.tools?.length && (request.agent !== "codex" || flags?.tools === false))
+		|| (request.images?.length && !canReadImages)) {
 		throw createError("SDK_UNSUPPORTED_FEATURE", "当前模式或模型未开放所选能力");
 	}
 
-	const input: Packet[] = [{ type: "text", text: request.prompt, text_elements: [] }];
-	let remaining = 4194304;
+	if (config.max_input_images != null && (request.images?.length ?? 0) > config.max_input_images) {
+		throw createError("CONFIG_INVALID", "输入图片最多 " + config.max_input_images + " 张");
+	}
+
+	const text: Packet = {
+		type: "text",
+		text: request.prompt,
+	};
+	if (!isClaude) {
+		text.text_elements = [];
+	}
+
+	const input: Packet[] = [text];
+	let remaining = config.max_input_image_bytes ?? (isClaude ? DEFAULT_CLAUDE_MAX_INPUT_IMAGE_BYTES : DEFAULT_CODEX_MAX_INPUT_IMAGE_BYTES);
 	for (const image of request.images ?? []) {
-		if (image.type !== "image" || image.url != null || !["image/png", "image/jpeg"].includes(image.mimeType ?? "") || !image.base64 || image.base64.length > 5592408) {
+		if (image.type !== "image" || image.url != null || typeof image.base64 !== "string" || !image.base64 || image.base64.length > 4 * Math.ceil(remaining / 3)) {
+			throw conflict;
+		}
+
+		if (image.mimeType !== "image/png" && image.mimeType !== "image/jpeg" && !(isClaude && image.mimeType === "image/webp")) {
 			throw conflict;
 		}
 
@@ -102,6 +122,18 @@ function buildTurn(request: AgentRequest): { input: Packet[]; outputSchema?: Pac
 		remaining -= bytes.length;
 		if (remaining < 0 || bytes.toString("base64") !== image.base64) {
 			throw conflict;
+		}
+
+		if (isClaude) {
+			input.push({
+				type: "image",
+				source: {
+					type: "base64",
+					media_type: image.mimeType,
+					data: image.base64,
+				},
+			});
+			continue;
 		}
 
 		input.push({
@@ -386,7 +418,7 @@ export async function* executeRestricted(request: AgentRequest, config: AgentCon
 		return info;
 	};
 	try {
-		const task = buildTurn(request);
+		const task = buildTurn(request, config);
 		const output = await validateLimits(request, config);
 		const isClaude = request.agent === "claude_code";
 		const env = buildIsolatedEnvironment(home);
@@ -513,7 +545,7 @@ export async function* executeRestricted(request: AgentRequest, config: AgentCon
 					parent_tool_use_id: null,
 					message: {
 						role: "user",
-						content: request.prompt,
+						content: request.images?.length ? task.input : request.prompt,
 					},
 				}, true);
 

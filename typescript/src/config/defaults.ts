@@ -1,7 +1,7 @@
 /**
  * 定义配置字段默认值并把合并后的输入补全为完整配置
  * 创建日期：2026-11-16
- * 修改日期：2026-11-30
+ * 修改日期：2026-12-31
  */
 
 import type { LogLevel } from "../observability/logger.js";
@@ -25,6 +25,9 @@ export const DEFAULT_AGENT_TIMEOUT_SECONDS = 600;
 export const DEFAULT_PERMISSION_MODE = "default";
 export const DEFAULT_MAX_CONCURRENT_RUNS = 4;
 export const DEFAULT_MAX_OUTPUT_BYTES = 10 * 1024 * 1024;
+export const DEFAULT_CLAUDE_MAX_INPUT_IMAGES = 90;
+export const DEFAULT_CLAUDE_MAX_INPUT_IMAGE_BYTES = 20_000_000;
+export const DEFAULT_CODEX_MAX_INPUT_IMAGE_BYTES = 4 * 1024 * 1024;
 export const DEFAULT_MAX_LINE_BYTES = 8 * 1024 * 1024;
 export const DEFAULT_MAX_STDERR_BYTES = 64 * 1024;
 export const DEFAULT_MAX_BUFFERED_EVENTS = 10000;
@@ -126,6 +129,8 @@ function applyAgentDefaults(input: AgentConfigInput, defaultExecutable: string):
 		],
 		max_concurrent_runs: input.max_concurrent_runs ?? DEFAULT_MAX_CONCURRENT_RUNS,
 		max_output_bytes: input.max_output_bytes ?? DEFAULT_MAX_OUTPUT_BYTES,
+		max_input_images: input.max_input_images ?? (defaultExecutable === "claude" ? DEFAULT_CLAUDE_MAX_INPUT_IMAGES : undefined),
+		max_input_image_bytes: input.max_input_image_bytes ?? (defaultExecutable === "claude" ? DEFAULT_CLAUDE_MAX_INPUT_IMAGE_BYTES : DEFAULT_CODEX_MAX_INPUT_IMAGE_BYTES),
 		max_line_bytes: input.max_line_bytes ?? DEFAULT_MAX_LINE_BYTES,
 		max_stderr_bytes: input.max_stderr_bytes ?? DEFAULT_MAX_STDERR_BYTES,
 		max_buffered_events: input.max_buffered_events ?? DEFAULT_MAX_BUFFERED_EVENTS,

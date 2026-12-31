@@ -1,7 +1,7 @@
 /**
  * 校验配置来源的字段结构与取值，以及合并后配置的必填项与认证条件
  * 创建日期：2026-11-16
- * 修改日期：2026-11-30
+ * 修改日期：2026-12-31
  */
 
 import { createError } from "../core/errors.js";
@@ -171,6 +171,12 @@ const AGENT_RULES: Record<string, FieldRule> = {
 		kind: "positive_integer",
 	},
 	max_output_bytes: {
+		kind: "positive_integer",
+	},
+	max_input_images: {
+		kind: "positive_integer",
+	},
+	max_input_image_bytes: {
 		kind: "positive_integer",
 	},
 	max_line_bytes: {

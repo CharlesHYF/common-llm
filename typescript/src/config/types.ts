@@ -1,7 +1,7 @@
 /**
  * 定义配置文件结构、合并输入与解析后的完整配置类型
  * 创建日期：2026-11-16
- * 修改日期：2026-11-30
+ * 修改日期：2026-12-31
  */
 
 import type { SandboxMode } from "../core/types.js";
@@ -53,6 +53,8 @@ export interface AgentConfig {
 	env_allowlist: string[];
 	max_concurrent_runs: number;
 	max_output_bytes: number;
+	max_input_images?: number;
+	max_input_image_bytes?: number;
 	max_line_bytes: number;
 	max_stderr_bytes: number;
 	max_buffered_events: number;
