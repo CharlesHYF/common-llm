@@ -2,6 +2,8 @@ package io.github.charleshyf.commonllm.agents.claudecode;
 
 import io.github.charleshyf.commonllm.config.AgentConfig;
 import io.github.charleshyf.commonllm.core.AgentCapability;
+import io.github.charleshyf.commonllm.core.CliSession;
+import io.github.charleshyf.commonllm.core.LoginStatus;
 import io.github.charleshyf.commonllm.core.AgentClient;
 import io.github.charleshyf.commonllm.core.AgentEvent;
 import io.github.charleshyf.commonllm.core.AgentEventBuffer;
@@ -84,6 +86,15 @@ public final class ClaudeCodeAgentClient implements AgentClient {
 			thread.setDaemon(true);
 			return thread;
 		});
+	}
+
+	@Override
+	public LoginStatus loginStatus(String scope) {
+		if (isClosed) {
+			throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "客户端关闭后不能检查登录状态", config.getName());
+		}
+
+		return CliSession.loginStatus(config, scope);
 	}
 
 	@Override
