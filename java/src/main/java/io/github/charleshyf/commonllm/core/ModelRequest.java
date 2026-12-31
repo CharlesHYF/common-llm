@@ -9,7 +9,7 @@ import java.util.Map;
 /**
  * 统一模型调用请求
  * 创建日期：2026-11-16
- * 修改日期：2026-11-30
+ * 修改日期：2026-12-31
  */
 public final class ModelRequest {
 
@@ -22,6 +22,7 @@ public final class ModelRequest {
 	private final List<ToolDefinition> tools;
 	private final ToolChoice toolChoice;
 	private final ResponseFormat responseFormat;
+	private final ModelInfo modelInfo;
 	private final Reasoning reasoning;
 	private final Map<String, Object> providerOptions;
 	private final boolean shouldIncludeRawResponse;
@@ -39,6 +40,7 @@ public final class ModelRequest {
 		this.tools = Collections.unmodifiableList(new ArrayList<>(builder.tools));
 		this.toolChoice = builder.toolChoice;
 		this.responseFormat = builder.responseFormat;
+		this.modelInfo = builder.modelInfo;
 		this.reasoning = builder.reasoning;
 		this.providerOptions = Collections.unmodifiableMap(new LinkedHashMap<>(builder.providerOptions));
 		this.shouldIncludeRawResponse = builder.shouldIncludeRawResponse;
@@ -87,6 +89,16 @@ public final class ModelRequest {
 		return responseFormat;
 	}
 
+	public ModelInfo getModelInfo() {
+		return modelInfo;
+	}
+
+	public void validateSelection(String instance, String name, Object client) {
+		if (modelInfo != null) {
+			modelInfo.validateSelection(instance, "api", name, reasoning, client);
+		}
+	}
+
 	public Reasoning getReasoning() {
 		return reasoning;
 	}
@@ -132,6 +144,7 @@ public final class ModelRequest {
 		builder.tools = new ArrayList<>(tools);
 		builder.toolChoice = toolChoice;
 		builder.responseFormat = responseFormat;
+		builder.modelInfo = modelInfo;
 		builder.reasoning = reasoning;
 		builder.providerOptions = new LinkedHashMap<>(providerOptions);
 		builder.shouldIncludeRawResponse = shouldIncludeRawResponse;
@@ -160,6 +173,7 @@ public final class ModelRequest {
 		private List<ToolDefinition> tools = new ArrayList<>();
 		private ToolChoice toolChoice;
 		private ResponseFormat responseFormat;
+		private ModelInfo modelInfo;
 		private Reasoning reasoning;
 		private Map<String, Object> providerOptions = new LinkedHashMap<>();
 		private boolean shouldIncludeRawResponse;
@@ -222,6 +236,11 @@ public final class ModelRequest {
 
 		public Builder responseFormat(ResponseFormat responseFormat) {
 			this.responseFormat = responseFormat;
+			return this;
+		}
+
+		public Builder modelInfo(ModelInfo modelInfo) {
+			this.modelInfo = modelInfo;
 			return this;
 		}
 

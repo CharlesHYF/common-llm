@@ -210,7 +210,7 @@ public final class CodexAgentClient implements AgentClient {
 
 		Map<String, Object> nativeOptions = new LinkedHashMap<>(config.getNativeOptions());
 		nativeOptions.putAll(request.getNativeOptions());
-		request.validateReasoning(nativeOptions);
+		request.validateReasoning(nativeOptions, this);
 
 		for (String key : nativeOptions.keySet()) {
 			if (!NATIVE_OPTION_KEYS.contains(key)) {

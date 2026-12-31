@@ -34,13 +34,15 @@ public record ModelInfo(
 	String source,
 	String requestedModel,
 	String resolvedId,
-	Boolean isPinned
+	Boolean isPinned,
+	@com.fasterxml.jackson.annotation.JsonIgnore ModelOrigin origin,
+	@com.fasterxml.jackson.annotation.JsonIgnore List<String> allowedEfforts
 ) {
 	public ModelInfo(String id, String displayName, String description, List<String> aliases, boolean isDefault, List<String> declaredEfforts, Boolean supportsFastMode, Boolean supportsAutoMode, String defaultEffort, Map<String, String> effortDescriptions, List<String> methods, List<String> serviceTiers, Long maxInputTokens, Long maxOutputTokens, List<String> selectableEfforts) {
-		this(id, displayName, description, aliases, isDefault, declaredEfforts, supportsFastMode, supportsAutoMode, defaultEffort, effortDescriptions, methods, serviceTiers, maxInputTokens, maxOutputTokens, selectableEfforts, null, null, Map.of(), null, null, null, null, null, null);
+		this(id, displayName, description, aliases, isDefault, declaredEfforts, supportsFastMode, supportsAutoMode, defaultEffort, effortDescriptions, methods, serviceTiers, maxInputTokens, maxOutputTokens, selectableEfforts, null, null, Map.of(), null, null, null, null, null, null, null, null);
 	}
 
-	ModelInfo withSource(String provider, String sourceType, String source, String requested) {
+	ModelInfo withSource(String provider, String sourceType, String source, String requested, ModelOrigin binding) {
 		Boolean pinned = null;
 		if (!id.equals(requested)) {
 			pinned = false;
@@ -48,7 +50,7 @@ public record ModelInfo(
 			pinned = true;
 		}
 
-		return new ModelInfo(id, displayName, description, aliases, isDefault, declaredEfforts, supportsFastMode, supportsAutoMode, defaultEffort, effortDescriptions, methods, serviceTiers, maxInputTokens, maxOutputTokens, selectableEfforts, lifecycle, version, capabilities, provider, sourceType, source, requested, id, pinned);
+		return new ModelInfo(id, displayName, description, aliases, isDefault, declaredEfforts, supportsFastMode, supportsAutoMode, defaultEffort, effortDescriptions, methods, serviceTiers, maxInputTokens, maxOutputTokens, selectableEfforts, lifecycle, version, capabilities, provider, sourceType, source, requested, id, pinned, binding, allowedEfforts);
 	}
 
 	public ModelInfo(String id, String displayName, String description, List<String> aliases, boolean isDefault, List<String> declaredEfforts, Boolean supportsFastMode, Boolean supportsAutoMode) {
@@ -79,20 +81,39 @@ public record ModelInfo(
 	}
 
 	public ModelInfo restrictEfforts(List<String> allowed) {
-		if (allowed == null || selectableEfforts == null) {
+		if (allowed == null) {
 			return this;
 		}
 
 		List<String> levels = new ArrayList<>();
 
-		for (String level : selectableEfforts) {
+		for (String level : selectableEfforts == null ? List.<String>of() : selectableEfforts) {
 			if (allowed.contains(level)) {
 				levels.add(level);
 			}
 		}
 
 		return new ModelInfo(id, displayName, description, aliases, isDefault, declaredEfforts, supportsFastMode, supportsAutoMode,
-			defaultEffort, effortDescriptions, methods, serviceTiers, maxInputTokens, maxOutputTokens, levels, lifecycle, version, capabilities, provider, sourceType, source, requestedModel, resolvedId, isPinned);
+			defaultEffort, effortDescriptions, methods, serviceTiers, maxInputTokens, maxOutputTokens, selectableEfforts == null ? null : levels, lifecycle, version, capabilities, provider, sourceType, source, requestedModel, resolvedId, isPinned, origin, List.copyOf(allowed));
+	}
+
+	public void validateSelection(String instance, String kind, String name, Reasoning reasoning, Object client) {
+		if ((provider != null && !provider.equals(instance)) || (sourceType != null && !sourceType.equals(kind))
+			|| (source != null && origin == null) || (origin != null && !origin.matches(client))) {
+			throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "模型能力来源或配置已失效", instance);
+		}
+
+		if (name == null || (!id.equals(name) && !aliases.contains(name) && !("default".equals(name) && isDefault))) {
+			throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "目录模型与请求不一致", instance);
+		}
+
+		if (reasoning != null && reasoning.getEffort() != null) {
+			for (List<String> levels : java.util.Arrays.asList(declaredEfforts, selectableEfforts, allowedEfforts)) {
+				if (levels != null && !levels.contains(reasoning.getEffort().getValue())) {
+					throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "模型不支持请求的思考档位", instance);
+				}
+			}
+		}
 	}
 
 	public ModelInfo {

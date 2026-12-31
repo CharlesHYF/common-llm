@@ -118,6 +118,7 @@ public final class GeminiModelClient implements ModelClient {
 		}
 
 		String model = ModelRequestValidator.validateAndResolveModel(request, config.getDefaultModel(), provider);
+		request.validateSelection(provider, model, this);
 		ModelRequestValidator.validateProtocolReasoning(request.getReasoning(), provider, "gemini");
 		ModelRequestValidator.validateCacheControlUnsupported(request, provider);
 		String traceId = ModelRequestValidator.resolveTraceId(request, idGenerator.newTraceId());
@@ -148,6 +149,7 @@ public final class GeminiModelClient implements ModelClient {
 			}
 
 			String model = ModelRequestValidator.validateAndResolveModel(request, config.getDefaultModel(), provider);
+			request.validateSelection(provider, model, this);
 			ModelRequestValidator.validateProtocolReasoning(request.getReasoning(), provider, "gemini");
 			ModelRequestValidator.validateCacheControlUnsupported(request, provider);
 			GeminiStreamSource source = new GeminiStreamSource(model, buildContents(request), buildConfig(request), provider, traceId);

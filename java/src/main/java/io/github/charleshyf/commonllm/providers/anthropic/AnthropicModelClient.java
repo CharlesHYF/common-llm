@@ -83,6 +83,7 @@ public final class AnthropicModelClient implements ModelClient {
 		}
 
 		String model = ModelRequestValidator.validateAndResolveModel(request, config.getDefaultModel(), provider);
+		request.validateSelection(provider, model, this);
 		ModelRequestValidator.validateProtocolReasoning(request.getReasoning(), provider, "anthropic");
 		String traceId = ModelRequestValidator.resolveTraceId(request, idGenerator.newTraceId());
 		MessageCreateParams params = buildParams(request, model);
@@ -111,6 +112,7 @@ public final class AnthropicModelClient implements ModelClient {
 			}
 
 			String model = ModelRequestValidator.validateAndResolveModel(request, config.getDefaultModel(), provider);
+			request.validateSelection(provider, model, this);
 			ModelRequestValidator.validateProtocolReasoning(request.getReasoning(), provider, "anthropic");
 			MessageCreateParams params = buildParams(request, model);
 			MessagesStreamSource source = new MessagesStreamSource(params, buildRequestOptions(request), provider, traceId);

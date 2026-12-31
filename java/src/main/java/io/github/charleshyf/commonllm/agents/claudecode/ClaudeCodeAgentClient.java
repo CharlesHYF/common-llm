@@ -293,7 +293,7 @@ public final class ClaudeCodeAgentClient implements AgentClient {
 			command.add(request.getModel());
 		}
 
-		request.validateReasoning(nativeOptions);
+		request.validateReasoning(nativeOptions, this);
 		var reasoning = request.getReasoning();
 
 		if (reasoning != null) {

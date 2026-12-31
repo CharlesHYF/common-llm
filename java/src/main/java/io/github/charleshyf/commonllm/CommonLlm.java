@@ -325,10 +325,16 @@ public final class CommonLlm implements AutoCloseable {
 				throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "模型查询期间配置已失效", provider);
 			}
 
-			return result;
+			return result.bind("api".equals(sourceType) ? generation.getModelClient(provider) : generation.getAgentClient(provider));
 		} finally {
 			generation.release();
 		}
+	}
+
+	public boolean isCatalogCurrent(ModelCatalog catalog) {
+		ClientGeneration generation = currentGeneration;
+		Object client = "api".equals(catalog.sourceType()) ? generation.modelClients.get(catalog.provider()) : generation.agentClients.get(catalog.provider());
+		return !isClosed && catalog.origin() != null && catalog.origin().matches(client);
 	}
 
 	public List<ModelCatalog> listModelsAll(String scope) {

@@ -302,6 +302,6 @@ public final class CatalogPages {
 
 		return new ModelInfo(id, label == null ? id : label, text(row, "description"), List.of(), row.path("isDefault").asBoolean(),
 			levels, fast, null, text(row, "defaultReasoningEffort"), descriptions, methods, tiers, limit(row, "inputTokenLimit", "max_input_tokens"),
-			limit(row, "outputTokenLimit", "max_tokens"), ModelInfo.select(levels, kind), text(row, "lifecycle"), text(row, "version"), capabilities, null, null, null, null, null, null);
+			limit(row, "outputTokenLimit", "max_tokens"), ModelInfo.select(levels, kind), text(row, "lifecycle"), text(row, "version"), capabilities, null, null, null, null, null, null, null, null);
 	}
 }

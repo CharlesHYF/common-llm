@@ -18,8 +18,18 @@ public record ModelCatalog(
 	String currentEffort,
 	Boolean ultracode,
 	String nextCursor,
-	List<String> warnings
+	List<String> warnings,
+	@com.fasterxml.jackson.annotation.JsonIgnore ModelOrigin origin,
+	@com.fasterxml.jackson.annotation.JsonIgnore Long observedAt
 ) {
+	public ModelCatalog(String provider, String sourceType, String source, String scope, String status, List<ModelInfo> models, String currentModel, String currentEffort, Boolean ultracode, String nextCursor, List<String> warnings) {
+		this(provider, sourceType, source, scope, status, models, currentModel, currentEffort, ultracode, nextCursor, warnings, null, null);
+	}
+
+	public ModelCatalog bind(Object client) {
+		return new ModelCatalog(provider, sourceType, source, scope, status, models, currentModel, currentEffort, ultracode, nextCursor, warnings, new ModelOrigin(client), java.time.Instant.now().getEpochSecond());
+	}
+
 	public ModelCatalog(String provider, String sourceType, String source, String scope, String status, List<ModelInfo> models, String currentModel, String currentEffort, Boolean ultracode) {
 		this(provider, sourceType, source, scope, status, models, currentModel, currentEffort, ultracode, null, List.of());
 	}
@@ -36,11 +46,11 @@ public record ModelCatalog(
 
 	public ModelInfo getModelCapabilities(String name, List<String> allowed) {
 		ModelInfo model = getModel(name);
-		return model == null ? null : model.withSource(provider, sourceType, source, name).restrictEfforts(allowed);
+		return model == null ? null : model.withSource(provider, sourceType, source, name, origin).restrictEfforts(allowed);
 	}
 
 	public ModelCatalog {
 		warnings = List.copyOf(warnings);
-		models = models.stream().map(model -> model.withSource(provider, sourceType, source, model.id())).toList();
+		models = models.stream().map(model -> model.withSource(provider, sourceType, source, model.id(), origin)).toList();
 	}
 }

@@ -56,6 +56,14 @@ public final class AgentRequest {
 	}
 
 	public void validateReasoning(Map<String, Object> options) {
+		validateReasoning(options, null);
+	}
+
+	public void validateReasoning(Map<String, Object> options, Object client) {
+		if (modelInfo != null) {
+			modelInfo.validateSelection(agent, "cli", model, reasoning, client);
+		}
+
 		if (reasoning == null) {
 			return;
 		}
@@ -63,18 +71,6 @@ public final class AgentRequest {
 		ModelRequestValidator.validateReasoning(reasoning, agent);
 		String effort = reasoning.getEffort() == null ? "" : reasoning.getEffort().getValue();
 		boolean isClaude = "claude_code".equals(agent);
-
-		if (modelInfo != null) {
-			if (model == null || (!model.equals(modelInfo.id()) && !modelInfo.aliases().contains(model))) {
-				throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "目录模型与请求不一致", agent);
-			}
-
-			for (var levels : java.util.Arrays.asList(modelInfo.declaredEfforts(), modelInfo.selectableEfforts())) {
-				if (levels != null && !effort.isEmpty() && !levels.contains(effort)) {
-					throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "模型不支持请求的思考档位", agent);
-				}
-			}
-		}
 
 		if (isClaude) {
 			if (reasoning.getSummaryMode() != null || List.of("none", "minimal", "ultra", "persistent").contains(effort)
