@@ -1,7 +1,7 @@
 /**
  * 在统一图片契约与 OpenAI Images API、Responses image_generation 工具之间转换请求、响应与流式事件
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-12-31
  */
 
 import { toFile } from "openai";
@@ -12,7 +12,7 @@ import {
 	resolveImageExtension,
 	resolveImageMimeType,
 } from "../../core/image-support.js";
-import { createError } from "../../core/errors.js";
+import { createError, isQuotaError } from "../../core/errors.js";
 import {
 	isRecord,
 	readArray,
@@ -313,7 +313,7 @@ export async function* convertImagesStream(events: AsyncIterable<unknown>, conte
 		}
 
 		if (eventType === "error") {
-			throw buildStreamError(event, context.provider);
+			throw buildStreamError(event, context.provider, context.requestId);
 		}
 	}
 
@@ -441,19 +441,20 @@ export async function* convertResponsesImageStream(events: AsyncIterable<unknown
 		}
 
 		if (eventType === "response.failed" || eventType === "error") {
-			throw buildStreamError(event, context.provider);
+			throw buildStreamError(event, context.provider, context.requestId);
 		}
 	}
 }
 
-function buildStreamError(event: unknown, provider: string): Error {
-	const responseError = readRecord(readRecord(event, "response"), "error");
-	const nestedError = readRecord(event, "error");
-	const code = readString(responseError, "code") ?? readString(nestedError, "code") ?? readString(event, "code");
-	const message = readString(responseError, "message") ?? readString(nestedError, "message") ?? readString(event, "message") ?? "OpenAI 图片流式响应失败";
+function buildStreamError(event: unknown, provider: string, requestId: string | null): Error {
+	const response = readRecord(event, "response");
+	const failure = response.error ?? (isRecord(event) ? event.error ?? event : event);
+	const code = readString(failure, "code") ?? readString(failure, "type");
+	const message = readString(failure, "message") ?? "OpenAI 流式响应失败";
 
-	return createError("PROVIDER_ERROR", message, {
+	return createError(isQuotaError(200, failure) ? "QUOTA_EXCEEDED" : "PROVIDER_ERROR", message, {
 		provider,
+		requestId,
 		vendorCode: code,
 	});
 }

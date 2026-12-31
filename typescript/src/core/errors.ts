@@ -6,6 +6,7 @@
 
 import { inspect } from "node:util";
 
+import { readString } from "./json.js";
 import { retryAfter } from "./recovery.js";
 import { redactText } from "./redaction.js";
 
@@ -236,4 +237,37 @@ export function classifyHttpStatus(statusCode: number, isQuotaExceeded: boolean,
 		category: "PROVIDER_ERROR",
 		retriable: false,
 	};
+}
+
+const QUOTA_CODES = new Set([
+	"insufficient_quota",
+	"insufficient_balance",
+	"credit_balance_exhausted",
+	"organization_spend_limit_exceeded",
+	"organization_usage_limit_exceeded",
+	"project_spend_limit_exceeded",
+	"api_key_spend_limit_exceeded",
+]);
+
+/**
+ * 核对结构化额度错误，兼容服务仅在 HTTP 402 时匹配余额不足的固定文案
+ */
+export function isQuotaError(status: number, body: unknown): boolean {
+	for (const key of ["code", "type"]) {
+		const value = readString(body, key);
+
+		if (value && QUOTA_CODES.has(value)) {
+			return true;
+		}
+	}
+
+	if (status === 402) {
+		for (const key of ["code", "type", "message"]) {
+			if (readString(body, key)?.trim().toLowerCase() === "insufficient balance") {
+				return true;
+			}
+		}
+	}
+
+	return false;
 }

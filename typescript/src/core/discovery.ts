@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
-import { classifyHttpStatus, createError, isCommonLlmError } from "./errors.js";
+import { classifyHttpStatus, createError, isCommonLlmError, isQuotaError } from "./errors.js";
 import { isRecord, readString } from "./json.js";
 import { resolveExecutable } from "./process.js";
 
@@ -297,30 +297,50 @@ export async function listApiModels(provider: string, config: ProviderConfig, sc
 			redirect: "manual",
 		});
 
-		if (response.status !== 200 || !response.body) {
-			await response.body?.cancel();
-			const classification = classifyHttpStatus(response.status, false, false);
-			throw createError(classification.category, "模型目录请求失败", {
-				provider,
-				statusCode: response.status,
-				retriable: classification.retriable,
-			});
-		}
-
 		const chunks: Uint8Array[] = [];
 		let total = 0;
 
-		for await (const chunk of response.body) {
+		for await (const chunk of response.body ?? []) {
 			total += chunk.length;
 
 			if (total > MAX_BYTES) {
+				if (response.status !== 200) {
+					chunks.length = 0;
+					break;
+				}
+
 				throw createError("PROVIDER_ERROR", "模型目录超过上限", { provider });
 			}
 
 			chunks.push(chunk);
 		}
 
-		return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+		const text = Buffer.concat(chunks).toString("utf8");
+
+		if (response.status === 200) {
+			return JSON.parse(text);
+		}
+
+		let failure: unknown;
+
+		try {
+			const payload: unknown = JSON.parse(text);
+			failure = isRecord(payload) ? payload.error ?? payload : null;
+		} catch {
+			failure = null;
+		}
+
+		const vendorCode = readString(failure, "code") ?? readString(failure, "type") ?? readString(failure, "status");
+		const isQuota = isQuotaError(response.status, failure) || (response.status === 402 && vendorCode === "billing_error");
+		const classification = classifyHttpStatus(response.status, isQuota, false);
+		throw createError(classification.category, "模型目录请求失败", {
+			provider,
+			vendorCode,
+			statusCode: response.status,
+			requestId: response.headers.get("x-request-id") ?? response.headers.get("request-id"),
+			retryHeader: response.headers.get("retry-after"),
+			retriable: classification.retriable,
+		});
 	});
 }
 

@@ -4,7 +4,7 @@
  * 修改日期：2026-12-31
  */
 
-import { createError } from "../../core/errors.js";
+import { createError, isQuotaError } from "../../core/errors.js";
 import {
 	isRecord,
 	readArray,
@@ -580,18 +580,20 @@ export async function* convertResponsesStream(
 		}
 
 		if (eventType === "response.failed" || eventType === "error") {
-			throw buildStreamFailure(event, context.provider);
+			throw buildStreamFailure(event, context.provider, context.requestId);
 		}
 	}
 }
 
-function buildStreamFailure(event: unknown, provider: string): Error {
-	const responseError = readRecord(readRecord(event, "response"), "error");
-	const code = readString(responseError, "code") ?? readString(event, "code");
-	const message = readString(responseError, "message") ?? readString(event, "message") ?? "OpenAI 流式响应失败";
+function buildStreamFailure(event: unknown, provider: string, requestId: string | null): Error {
+	const response = readRecord(event, "response");
+	const failure = response.error ?? (isRecord(event) ? event.error ?? event : event);
+	const code = readString(failure, "code") ?? readString(failure, "type");
+	const message = readString(failure, "message") ?? "OpenAI 流式响应失败";
 
-	return createError("PROVIDER_ERROR", message, {
+	return createError(isQuotaError(200, failure) ? "QUOTA_EXCEEDED" : "PROVIDER_ERROR", message, {
 		provider,
+		requestId,
 		vendorCode: code,
 	});
 }
