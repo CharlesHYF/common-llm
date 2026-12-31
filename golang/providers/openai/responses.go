@@ -396,7 +396,7 @@ func (c *Client) streamResponses(ctx context.Context, request *core.ModelRequest
 			yield(builder.Completed(response))
 			return
 		case "response.failed", "error":
-			streamErr := core.NewError(core.CategoryProviderError, core.FirstNonEmpty(event.Message, event.Response.Error.Message, "OpenAI 流式响应失败"), c.config.Name).WithVendorCode(core.FirstNonEmpty(event.Code, string(event.Response.Error.Code)))
+			streamErr := streamFailure(c.config.Name, core.FirstNonEmpty(event.Code, string(event.Response.Error.Code)), core.FirstNonEmpty(event.Message, event.Response.Error.Message, "OpenAI 流式响应失败"), prepared.requestID())
 			yield(builder.ErrorEvent(streamErr))
 			return
 		}

@@ -1,6 +1,6 @@
 // OpenAI 图片生成：Images API（generate / edit）与 Responses API image_generation 工具两条路径
 // 创建日期：2026-11-16
-// 修改日期：2026-12-17
+// 修改日期：2026-12-31
 
 package openai
 
@@ -667,7 +667,7 @@ func (c *ImageClient) streamWithResponses(ctx context.Context, plan *imagePlan, 
 
 			return response, nil
 		case "response.failed", "error":
-			return nil, core.NewError(core.CategoryProviderError, core.FirstNonEmpty(event.Message, event.Response.Error.Message, "OpenAI 图片流式响应失败"), c.client.config.Name).WithVendorCode(core.FirstNonEmpty(event.Code, string(event.Response.Error.Code)))
+			return nil, streamFailure(c.client.config.Name, core.FirstNonEmpty(event.Code, string(event.Response.Error.Code)), core.FirstNonEmpty(event.Message, event.Response.Error.Message, "OpenAI 图片流式响应失败"), readRequestID(httpResult))
 		}
 	}
 

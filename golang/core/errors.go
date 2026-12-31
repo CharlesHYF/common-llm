@@ -9,7 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/url"
+	"strings"
 )
 
 // ErrorCategory 统一错误分类，取值与接口契约第 5.2 节一致。
@@ -231,4 +233,26 @@ func AsError(err error, provider string) *Error {
 	}
 
 	return WrapError(CategoryInternalError, "未分类的内部错误", provider, err)
+}
+
+// IsQuotaError 核对结构化额度错误，兼容服务仅在 HTTP 402 时匹配余额不足的固定文案
+func IsQuotaError(statusCode int, code, errorType, message string) bool {
+	for _, value := range []string{code, errorType} {
+		switch value {
+		case "insufficient_quota", "insufficient_balance", "credit_balance_exhausted",
+			"organization_spend_limit_exceeded", "organization_usage_limit_exceeded",
+			"project_spend_limit_exceeded", "api_key_spend_limit_exceeded":
+			return true
+		}
+	}
+
+	if statusCode == http.StatusPaymentRequired {
+		for _, value := range []string{code, errorType, message} {
+			if strings.EqualFold(strings.TrimSpace(value), "Insufficient Balance") {
+				return true
+			}
+		}
+	}
+
+	return false
 }

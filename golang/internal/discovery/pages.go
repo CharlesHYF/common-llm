@@ -243,14 +243,27 @@ func ListAPIModels(ctx context.Context, settings config.ProviderConfig, scope st
 		}
 
 		defer response.Body.Close()
-		if response.StatusCode != http.StatusOK {
-			category, retry := core.ClassifyHTTPStatus(response.StatusCode, false, false)
-			return nil, core.NewError(category, "模型目录请求失败", settings.Name).WithStatusCode(response.StatusCode).WithRetriable(retry)
-		}
-
 		const maxBytes = 4 * 1024 * 1024
 		body, err := io.ReadAll(io.LimitReader(response.Body, maxBytes+1))
 		var page map[string]any
+		if response.StatusCode != http.StatusOK {
+			if len(body) <= maxBytes && err == nil && json.Unmarshal(body, &page) == nil {
+				if nested, ok := page["error"].(map[string]any); ok {
+					page = nested
+				}
+			} else {
+				page = nil
+			}
+			code, _ := page["code"].(string)
+			kind, _ := page["type"].(string)
+			status, _ := page["status"].(string)
+			message, _ := page["message"].(string)
+			vendor := core.FirstNonEmpty(code, kind, status)
+			isQuota := core.IsQuotaError(response.StatusCode, code, kind, message) || (response.StatusCode == http.StatusPaymentRequired && vendor == "billing_error")
+			category, retry := core.ClassifyHTTPStatus(response.StatusCode, isQuota, false)
+			requestID := core.FirstNonEmpty(response.Header.Get("x-request-id"), response.Header.Get("request-id"))
+			return nil, core.NewError(category, "模型目录请求失败", settings.Name).WithStatusCode(response.StatusCode).WithRetriable(retry).WithVendorCode(vendor).WithRequestID(requestID).WithRetryAfter(response)
+		}
 		if err != nil || len(body) > maxBytes || json.Unmarshal(body, &page) != nil {
 			return nil, core.NewError(core.CategoryProviderError, "无效的模型目录响应", settings.Name)
 		}

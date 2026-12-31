@@ -280,7 +280,7 @@ func (c *Client) mapError(ctx context.Context, err error) *core.Error {
 	var apiErr *sdk.Error
 	if errors.As(err, &apiErr) {
 		vendorCode := core.FirstNonEmpty(apiErr.Code, apiErr.Type)
-		category, isRetriable := core.ClassifyHTTPStatus(apiErr.StatusCode, isQuotaError(apiErr.StatusCode, apiErr.Code, apiErr.Type, apiErr.Message), false)
+		category, isRetriable := core.ClassifyHTTPStatus(apiErr.StatusCode, core.IsQuotaError(apiErr.StatusCode, apiErr.Code, apiErr.Type, apiErr.Message), false)
 		requestID := ""
 
 		if apiErr.Response != nil {
