@@ -78,6 +78,9 @@ type ApprovalHandler func(ctx context.Context, request ApprovalRequest) (Approva
 
 // AgentRequest 统一的 Coding Agent 调用请求。
 type AgentRequest struct {
+	ExecutionMode    string         `json:"executionMode,omitempty"`
+	Scope            string         `json:"scope,omitempty"`
+	OutputDirectory  string         `json:"outputDirectory,omitempty"`
 	Reasoning        *Reasoning     `json:"reasoning,omitempty"`
 	ModelInfo        *ModelInfo     `json:"-"`
 	Agent            string         `json:"agent"`
@@ -110,6 +113,8 @@ type AgentUsage struct {
 
 // AgentResult 一次 run 的结果。
 type AgentResult struct {
+	Artifacts      []AgentArtifact      `json:"artifacts,omitempty"`
+	ToolCalls      []ToolCall           `json:"toolCalls,omitempty"`
 	Execution      *ExecutionInfo       `json:"-"`
 	FirstTextMs    *int64               `json:"firstTextMs,omitempty"`
 	ReasoningMs    *int64               `json:"reasoningMs,omitempty"`
@@ -309,4 +314,13 @@ func (b *AgentEventBuilder) BuildResult(status AgentStatus, finalText string, us
 		ExitCode:       exitCode,
 		Error:          errorInfo,
 	}
+}
+
+// AgentArtifact 指向宿主核准目录中的本轮图片。
+type AgentArtifact struct {
+	ThreadID  string `json:"threadId"`
+	TurnID    string `json:"turnId"`
+	ItemID    string `json:"itemId"`
+	MediaType string `json:"mediaType"`
+	Path      string `json:"path"`
 }

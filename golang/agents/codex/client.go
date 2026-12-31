@@ -191,6 +191,10 @@ func (c *Client) RunStream(ctx context.Context, request *core.AgentRequest) iter
 	}
 
 	builder.IncludeReasoning = request != nil && request.Reasoning != nil && request.Reasoning.IncludeContent
+	if request != nil && ((request.ExecutionMode != "" && request.ExecutionMode != "standard") || (request.Scope != "" && request.Scope != "isolated") || request.OutputDirectory != "") {
+		return agentruntime.RunRestricted(ctx, c.config, request, builder, c.limiter, c.registry, c.ModelOrigin())
+	}
+
 	plan, err := c.prepareRun(ctx, request)
 	if err != nil {
 		return agentruntime.FailedBeforeStart(builder, err, core.AgentCodex)
