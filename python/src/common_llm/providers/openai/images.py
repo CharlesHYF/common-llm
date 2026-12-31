@@ -2,14 +2,14 @@
 """
 OpenAI 图片生成适配器，支持 Images API 与 Responses API image_generation 工具两条路径
 创建日期：2026-11-16
-修改日期：2026-11-16
+修改日期：2026-12-31
 """
 from collections.abc import AsyncGenerator
 from typing import Any
 
 from openai import AsyncOpenAI
 
-from common_llm.core.errors import ErrorCategory, build_error
+from common_llm.core.errors import ErrorCategory, build_error, is_quota_error
 from common_llm.core.image_client import (
     BaseImageClient,
     ImageCallContext,
@@ -374,10 +374,10 @@ class OpenAiResponsesImageClient(BaseImageClient):
                     yield StreamFinished(response=self.map_response(final, context, request_id), has_usage=final.get("usage") is not None)
                     return
                 elif event_type in ("response.failed", "error"):
-                    error_body = read_mapping(read_mapping(event, "response"), "error") or event
-                    code = error_body.get("code")
+                    error_body = read_mapping(read_mapping(event, "response"), "error") or read_mapping(event, "error") or event
+                    code = error_body.get("code") or error_body.get("type")
                     raise build_error(
-                        ErrorCategory.PROVIDER_ERROR,
+                        ErrorCategory.QUOTA_EXCEEDED if is_quota_error(200, error_body) else ErrorCategory.PROVIDER_ERROR,
                         f"OpenAI 图片生成失败：{error_body.get('message') or code}",
                         provider=self.name,
                         request_id=request_id,

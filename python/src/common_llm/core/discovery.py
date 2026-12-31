@@ -17,7 +17,7 @@ import httpx2
 from common_llm.config.models import AgentConfig
 from common_llm.core.agent_support import resolve_executable
 from common_llm.core.catalog import ModelCatalog, ModelInfo
-from common_llm.core.errors import CommonLlmError, ErrorCategory, build_error, classify_http_status
+from common_llm.core.errors import CommonLlmError, ErrorCategory, build_error, classify_http_status, is_quota_error
 from common_llm.core.settings import ProviderSettings
 
 _ENDPOINTS = {
@@ -309,16 +309,35 @@ async def list_api_models(settings: ProviderSettings, scope: str) -> ModelCatalo
             while True:
                 cursor = pages.catalog.next_cursor
                 async with client.stream("GET", base + "/models", headers=headers, params={param: cursor} if cursor else {}) as response:
-                    if response.status_code != 200:
-                        category, retry = classify_http_status(response.status_code, False, False)
-                        raise build_error(category, "模型目录请求失败", provider=settings.name, status_code=response.status_code, retriable=retry)
-
                     body = bytearray()
                     async for chunk in response.aiter_bytes():
                         if len(body) + len(chunk) > _MAX_BYTES:
+                            if response.status_code != 200:
+                                body.clear()
+                                break
+
                             raise ValueError("模型列表超出上限")
 
                         body.extend(chunk)
+
+                    if response.status_code != 200:
+                        try:
+                            payload = json.loads(body)
+                        except ValueError:
+                            payload = {}
+
+                        error_body = payload.get("error", payload) if isinstance(payload, dict) else {}
+                        if not isinstance(error_body, dict):
+                            error_body = {}
+
+                        code = error_body.get("code") or error_body.get("type") or error_body.get("status")
+                        status = response.status_code
+                        category, retry = classify_http_status(status, is_quota_error(status, error_body) or (status == 402 and code == "billing_error"), False)
+                        raise build_error(
+                            category, "模型目录请求失败", provider=settings.name, status_code=status, retriable=retry,
+                            vendor_code=str(code) if code is not None else None, retry_header=response.headers.get("retry-after"),
+                            request_id=response.headers.get("x-request-id") or response.headers.get("request-id"),
+                        )
 
                     page = json.loads(body)
                     if not isinstance(page, dict):

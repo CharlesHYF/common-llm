@@ -6,6 +6,7 @@
 """
 import time
 from enum import StrEnum
+from typing import Any
 
 from pydantic import Field
 
@@ -190,3 +191,31 @@ def classify_http_status(status_code: int, is_quota: bool, is_auth_failure: bool
         return ErrorCategory.PROVIDER_ERROR, True
 
     return ErrorCategory.PROVIDER_ERROR, False
+
+_QUOTA_CODES = frozenset({
+    "insufficient_quota",
+    "insufficient_balance",
+    "credit_balance_exhausted",
+    "organization_spend_limit_exceeded",
+    "organization_usage_limit_exceeded",
+    "project_spend_limit_exceeded",
+    "api_key_spend_limit_exceeded",
+})
+
+
+def is_quota_error(status_code: int, body: dict[str, Any]) -> bool:
+    """
+    核对结构化额度错误，兼容服务仅在 HTTP 402 时匹配余额不足的固定文案
+    """
+    for key in ("code", "type"):
+        value = body.get(key)
+        if isinstance(value, str) and value in _QUOTA_CODES:
+            return True
+
+    if status_code == 402:
+        for key in ("code", "type", "message"):
+            value = body.get(key)
+            if isinstance(value, str) and value.strip().lower() == "insufficient balance":
+                return True
+
+    return False
