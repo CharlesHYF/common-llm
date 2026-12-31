@@ -18,6 +18,7 @@ import (
 	"github.com/CharlesHYF/common-llm/golang/config"
 	"github.com/CharlesHYF/common-llm/golang/core"
 	"github.com/CharlesHYF/common-llm/golang/internal/agentruntime"
+	"github.com/CharlesHYF/common-llm/golang/internal/discovery"
 )
 
 var catalogModelID = regexp.MustCompile(`^claude-([a-z]+)-([0-9]+)(?:-([0-9]{1,3}))?(?:-[0-9]{8})?(\[.+\])?$`)
@@ -269,6 +270,7 @@ func parseCatalog(replies map[string]map[string]any, scope string) (*core.ModelC
 			model.DisplayName = catalogDisplayName(id, catalogText(row["displayName"]))
 			model.Description = core.NonEmptyStringPtr(catalogText(row["description"]))
 			model.DeclaredEfforts = catalogEfforts(row)
+			model.ContextWindowTokens = discovery.ReadContextWindow(row)
 			model.SupportsFastMode = catalogFlag(row["supportsFastMode"])
 			model.SupportsAutoMode = catalogFlag(row["supportsAutoMode"])
 		}

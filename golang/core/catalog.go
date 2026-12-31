@@ -60,32 +60,33 @@ func (identity *ModelIdentity) ModelOrigin() *ModelOrigin {
 
 // ModelInfo 具体版本及其别名，未声明档位为 nil，明确不支持为空列表。
 type ModelInfo struct {
-	origin             *ModelOrigin
-	allowedEfforts     []string
-	Provider           string            `json:"provider"`
-	SourceType         string            `json:"sourceType"`
-	Source             string            `json:"source"`
-	RequestedModel     string            `json:"requestedModel"`
-	ResolvedID         string            `json:"resolvedId"`
-	IsPinned           *bool             `json:"isPinned"`
-	Lifecycle          *string           `json:"lifecycle"`
-	Version            *string           `json:"version"`
-	Capabilities       map[string]bool   `json:"capabilities"`
-	DefaultEffort      *string           `json:"defaultEffort"`
-	SelectableEfforts  []string          `json:"selectableEfforts"`
-	EffortDescriptions map[string]string `json:"effortDescriptions"`
-	Methods            []string          `json:"methods"`
-	ServiceTiers       []string          `json:"serviceTiers"`
-	MaxInputTokens     *int64            `json:"maxInputTokens"`
-	MaxOutputTokens    *int64            `json:"maxOutputTokens"`
-	ID                 string            `json:"id"`
-	DisplayName        string            `json:"displayName"`
-	Description        *string           `json:"description"`
-	Aliases            []string          `json:"aliases"`
-	IsDefault          bool              `json:"isDefault"`
-	DeclaredEfforts    []string          `json:"declaredEfforts"`
-	SupportsFastMode   *bool             `json:"supportsFastMode"`
-	SupportsAutoMode   *bool             `json:"supportsAutoMode"`
+	origin              *ModelOrigin
+	allowedEfforts      []string
+	Provider            string            `json:"provider"`
+	SourceType          string            `json:"sourceType"`
+	Source              string            `json:"source"`
+	RequestedModel      string            `json:"requestedModel"`
+	ResolvedID          string            `json:"resolvedId"`
+	IsPinned            *bool             `json:"isPinned"`
+	Lifecycle           *string           `json:"lifecycle"`
+	Version             *string           `json:"version"`
+	Capabilities        map[string]bool   `json:"capabilities"`
+	DefaultEffort       *string           `json:"defaultEffort"`
+	SelectableEfforts   []string          `json:"selectableEfforts"`
+	EffortDescriptions  map[string]string `json:"effortDescriptions"`
+	Methods             []string          `json:"methods"`
+	ServiceTiers        []string          `json:"serviceTiers"`
+	ContextWindowTokens *int64            `json:"contextWindowTokens,omitempty"`
+	MaxInputTokens      *int64            `json:"maxInputTokens"`
+	MaxOutputTokens     *int64            `json:"maxOutputTokens"`
+	ID                  string            `json:"id"`
+	DisplayName         string            `json:"displayName"`
+	Description         *string           `json:"description"`
+	Aliases             []string          `json:"aliases"`
+	IsDefault           bool              `json:"isDefault"`
+	DeclaredEfforts     []string          `json:"declaredEfforts"`
+	SupportsFastMode    *bool             `json:"supportsFastMode"`
+	SupportsAutoMode    *bool             `json:"supportsAutoMode"`
 }
 
 // ModelCatalog 一次查询得到的目录与应用中的设置。

@@ -5,6 +5,7 @@
 package discovery
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/CharlesHYF/common-llm/golang/config"
 	"github.com/CharlesHYF/common-llm/golang/core"
@@ -33,6 +35,90 @@ func limit(value any) *int64 {
 	return &tokens
 }
 
+func ReadContextWindow(row map[string]any) *int64 {
+	var value *int64
+	for _, key := range []string{"context_window", "contextWindow", "contextWindowTokens", "max_context_window"} {
+		if raw, exists := row[key]; exists {
+			value = limit(raw)
+			break
+		}
+	}
+	if value == nil || *value > 9007199254740991 {
+		return nil
+	}
+	for _, key := range []string{"effective_context_window_percent", "effectiveContextWindowPercent"} {
+		if raw, exists := row[key]; exists {
+			percent := limit(raw)
+			if percent == nil || *percent > 100 {
+				return nil
+			}
+			*value = *value * *percent / 100
+			if *value == 0 {
+				return nil
+			}
+			break
+		}
+	}
+	return value
+}
+
+func intersect(first, second []string) []string {
+	if first == nil {
+		return second
+	}
+	if second == nil {
+		return first
+	}
+	levels := []string{"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"}
+	result := []string{}
+	for _, value := range first {
+		if slices.Contains(second, value) && !slices.Contains(result, value) {
+			result = append(result, value)
+		}
+	}
+	rank := func(value string) int {
+		index := slices.Index(levels, value)
+		if index < 0 {
+			return len(levels)
+		}
+		return index
+	}
+	slices.SortFunc(result, func(left, right string) int {
+		return cmp.Or(cmp.Compare(rank(left), rank(right)), strings.Compare(left, right))
+	})
+	return result
+}
+
+func minimum(first, second *int64) *int64 {
+	if first == nil || second != nil && *second < *first {
+		return second
+	}
+	return first
+}
+
+func mergeDeclarations(model *core.ModelInfo, other core.ModelInfo) {
+	for key, value := range other.Capabilities {
+		current, exists := model.Capabilities[key]
+		model.Capabilities[key] = value && (!exists || current)
+	}
+	model.DeclaredEfforts = intersect(model.DeclaredEfforts, other.DeclaredEfforts)
+	if model.DefaultEffort != nil && (other.DefaultEffort == nil || *other.DefaultEffort != *model.DefaultEffort || model.DeclaredEfforts != nil && !slices.Contains(model.DeclaredEfforts, *model.DefaultEffort)) {
+		model.DefaultEffort = nil
+	}
+	if other.SupportsFastMode != nil {
+		if model.SupportsFastMode == nil {
+			model.SupportsFastMode = other.SupportsFastMode
+			model.ServiceTiers = other.ServiceTiers
+		} else {
+			model.ServiceTiers = intersect(model.ServiceTiers, other.ServiceTiers)
+			*model.SupportsFastMode = *model.SupportsFastMode && *other.SupportsFastMode && (slices.Contains(model.ServiceTiers, "fast") || slices.Contains(model.ServiceTiers, "priority"))
+		}
+	}
+	model.MaxInputTokens = minimum(model.MaxInputTokens, other.MaxInputTokens)
+	model.MaxOutputTokens = minimum(model.MaxOutputTokens, other.MaxOutputTokens)
+	model.ContextWindowTokens = minimum(model.ContextWindowTokens, other.ContextWindowTokens)
+}
+
 func readModel(row map[string]any, kind string) core.ModelInfo {
 	id := text(row, "id")
 	if kind == "gemini" {
@@ -41,18 +127,29 @@ func readModel(row map[string]any, kind string) core.ModelInfo {
 		id = core.FirstNonEmpty(text(row, "model"), id)
 	}
 
+	field := "id"
+	if kind == "gemini" {
+		field = "name"
+	} else if kind == "codex" && text(row, "model") != "" {
+		field = "model"
+	}
+	identity, _ := row[field].(string)
+	if identity != strings.TrimSpace(identity) || id != strings.TrimSpace(id) || strings.IndexFunc(identity, func(char rune) bool { return unicode.IsControl(char) || unicode.Is(unicode.Cf, char) }) >= 0 {
+		return core.ModelInfo{}
+	}
 	model := core.ModelInfo{
-		Lifecycle:          core.NonEmptyStringPtr(text(row, "lifecycle")),
-		Version:            core.NonEmptyStringPtr(text(row, "version")),
-		Capabilities:       map[string]bool{},
-		ID:                 id,
-		DisplayName:        core.FirstNonEmpty(text(row, "displayName"), text(row, "display_name"), id),
-		Description:        core.NonEmptyStringPtr(text(row, "description")),
-		IsDefault:          row["isDefault"] == true,
-		DefaultEffort:      core.NonEmptyStringPtr(text(row, "defaultReasoningEffort")),
-		MaxInputTokens:     limit(row["inputTokenLimit"]),
-		MaxOutputTokens:    limit(row["outputTokenLimit"]),
-		EffortDescriptions: map[string]string{},
+		ContextWindowTokens: ReadContextWindow(row),
+		Lifecycle:           core.NonEmptyStringPtr(text(row, "lifecycle")),
+		Version:             core.NonEmptyStringPtr(text(row, "version")),
+		Capabilities:        map[string]bool{},
+		ID:                  id,
+		DisplayName:         core.FirstNonEmpty(text(row, "displayName"), text(row, "display_name"), id),
+		Description:         core.NonEmptyStringPtr(text(row, "description")),
+		IsDefault:           row["isDefault"] == true,
+		DefaultEffort:       core.NonEmptyStringPtr(text(row, "defaultReasoningEffort")),
+		MaxInputTokens:      limit(row["inputTokenLimit"]),
+		MaxOutputTokens:     limit(row["outputTokenLimit"]),
+		EffortDescriptions:  map[string]string{},
 	}
 
 	if model.MaxInputTokens == nil {
@@ -129,6 +226,28 @@ func readModel(row map[string]any, kind string) core.ModelInfo {
 		model.SupportsFastMode = &fast
 	}
 
+	for _, key := range []string{"tools", "reasoning"} {
+		for _, raw := range []any{row["supports_"+key], features[key]} {
+			if value, ok := raw.(bool); ok {
+				current, exists := model.Capabilities[key]
+				model.Capabilities[key] = value && (!exists || current)
+			}
+		}
+	}
+	if alternate, ok := row["reasoning_efforts"].([]any); ok {
+		levels := []string{}
+		for _, raw := range alternate {
+			level, _ := raw.(string)
+			level = strings.TrimSpace(level)
+			if level != "" && !slices.Contains(levels, level) {
+				levels = append(levels, level)
+			}
+		}
+		model.DeclaredEfforts = intersect(model.DeclaredEfforts, levels)
+	}
+	if value, ok := model.Capabilities["reasoning"]; ok && !value {
+		model.DeclaredEfforts = []string{}
+	}
 	return model
 }
 
@@ -153,7 +272,7 @@ func ReadPages(provider, kind, scope, current string, options core.CatalogOption
 	}
 
 	seen := map[string]bool{}
-	ids := map[string]bool{}
+	ids := map[string]int{}
 	cursor := options.Cursor
 	if cursor != "" {
 		seen[cursor] = true
@@ -193,8 +312,10 @@ func ReadPages(provider, kind, scope, current string, options core.CatalogOption
 			if len(model.Methods) > 0 && !slices.Contains(model.Methods, "generateContent") && !slices.Contains(model.Methods, "streamGenerateContent") {
 				continue
 			}
-			if !ids[model.ID] {
-				ids[model.ID] = true
+			if index, exists := ids[model.ID]; exists {
+				mergeDeclarations(&catalog.Models[index], model)
+			} else {
+				ids[model.ID] = len(catalog.Models)
 				catalog.Models = append(catalog.Models, model)
 			}
 		}
