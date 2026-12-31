@@ -24,6 +24,17 @@ export function resolveTier(reasoning: Reasoning | null | undefined, model: Mode
 		return;
 	}
 
+	if (protocol === "anthropic" || protocol === "gemini") {
+		const accelerated = protocol === "anthropic" ? "fast" : "priority";
+		const selected = serviceTier ?? (fast ? accelerated : "standard");
+
+		if (selected !== "standard" && (selected !== accelerated || (model?.serviceTiers?.length && !model.serviceTiers.includes(selected)))) {
+			throw createError("CONFIG_INVALID", "模型不支持请求的速度", { provider });
+		}
+
+		return selected;
+	}
+
 	if (protocol !== "codex" && protocol !== "openai") {
 		throw createError("CONFIG_INVALID", "当前协议不支持该服务等级", { provider });
 	}

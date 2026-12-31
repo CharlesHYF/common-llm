@@ -166,7 +166,7 @@ export class AnthropicModelClient implements ModelClient {
 		}
 
 		validateModelRequest(request, this.provider, "anthropic");
-		resolveTier(request.reasoning, request.modelInfo, "anthropic", this.provider);
+		const tier = resolveTier(request.reasoning, request.modelInfo, "anthropic", this.provider);
 		validateContinuation(request.messages, this, this.provider);
 		validateSelection(request.modelInfo, this.provider, "api", request.model ?? this.config.default_model, request.reasoning?.effort, this);
 		assertRequestFeatures(request, ANTHROPIC_FEATURES, this.provider);
@@ -200,6 +200,14 @@ export class AnthropicModelClient implements ModelClient {
 		const mappedKeys = hasReasoningSettings(request.reasoning) ? ANTHROPIC_REASONING_MAPPED_KEYS : ANTHROPIC_MAPPED_KEYS;
 		const extraBody = mergeProviderOptions(nativeOptions, request.providerOptions, mappedKeys, this.provider);
 		validateNativeTier(request.modelInfo, extraBody, this.provider);
+
+		if (tier) {
+			if ("speed" in extraBody) {
+				throw createError("CONFIG_INVALID", "速度与原生选项冲突", { provider: this.provider });
+			}
+
+			extraBody.speed = tier;
+		}
 
 		return buildAnthropicBody(request, model, maxTokens, extraBody);
 	}

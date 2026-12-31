@@ -172,13 +172,21 @@ export class GeminiModelClient implements ModelClient {
 		}
 
 		validateModelRequest(request, this.provider, "gemini");
-		resolveTier(request.reasoning, request.modelInfo, "gemini", this.provider);
+		const tier = resolveTier(request.reasoning, request.modelInfo, "gemini", this.provider);
 		validateContinuation(request.messages, this, this.provider);
 		validateSelection(request.modelInfo, this.provider, "api", request.model ?? this.config.default_model, request.reasoning?.effort, this);
 		assertRequestFeatures(request, GEMINI_FEATURES, this.provider);
 		const model = resolveModelName(request, this.config.default_model, this.provider);
 		const extraBody = mergeProviderOptions(this.config.native_options, request.providerOptions, GEMINI_MAPPED_KEYS, this.provider);
 		validateNativeTier(request.modelInfo, extraBody, this.provider);
+
+		if (tier) {
+			if ("serviceTier" in extraBody || "service_tier" in extraBody) {
+				throw createError("CONFIG_INVALID", "速度与原生选项冲突", { provider: this.provider });
+			}
+
+			extraBody.serviceTier = tier;
+		}
 		const geminiRequest = buildGeminiRequest(request, this.provider);
 		const httpOptions: Record<string, unknown> = {
 			timeout: resolveTimeoutMilliseconds(request, this.config.timeout_seconds),
