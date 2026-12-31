@@ -467,6 +467,108 @@ func (c *CommonLlm) ListModelsAll(ctx context.Context, scope string) ([]core.Mod
 	return catalogs, nil
 }
 
+// WatchQuota 创建只在当前配置有效的额度订阅。
+func (c *CommonLlm) WatchQuota(provider string) (*core.QuotaWatch, error) {
+	c.mutex.RLock()
+	defer c.mutex.RUnlock()
+	generation := c.current
+	if _, exists := generation.agents[provider]; !exists || c.isClosed {
+		return nil, core.NewError(core.CategoryConfigInvalid, "额度来源无效", provider)
+	}
+	return core.NewQuotaWatch(provider, func() bool {
+		c.mutex.RLock()
+		defer c.mutex.RUnlock()
+		return generation == c.current && !c.isClosed
+	}), nil
+}
+
+// GetQuota 无读取协议时保留未知，禁止通过生成请求试探余额。
+func (c *CommonLlm) GetQuota(ctx context.Context, kind, provider, scope string) (*core.QuotaSnapshot, error) {
+	c.mutex.RLock()
+	generation := c.current
+	settings, hasAgent := generation.config.Agents[provider]
+	_, hasModel := generation.models[provider]
+	closed := c.isClosed
+	c.mutex.RUnlock()
+
+	if closed || (scope != "" && scope != "isolated" && scope != "current_account") || !(kind == "api" && hasModel || kind == "cli" && hasAgent && settings.Enabled) {
+		return nil, core.NewError(core.CategoryConfigInvalid, "额度来源或作用域无效", provider)
+	}
+	result := core.NewQuotaSnapshot(provider, kind)
+	if kind == "cli" && provider == core.AgentCodex && scope == "current_account" && settings.AuthMode == config.AuthModeCLIExistingSession {
+		watch, err := c.WatchQuota(provider)
+		if err != nil {
+			return nil, err
+		}
+		limits, err := codex.ReadLimits(ctx, settings)
+		if err != nil {
+			return nil, err
+		}
+		if _, err = watch.Observe(limits, ""); err != nil {
+			return nil, err
+		}
+		result = watch.Snapshot()
+	}
+	c.mutex.RLock()
+	defer c.mutex.RUnlock()
+	if generation != c.current || c.isClosed {
+		return nil, core.NewError(core.CategoryConfigInvalid, "额度查询配置已失效", provider)
+	}
+	return &result, nil
+}
+
+func (c *CommonLlm) RefreshQuota(ctx context.Context, kind, provider, scope string) (*core.QuotaSnapshot, error) {
+	return c.GetQuota(ctx, kind, provider, scope)
+}
+
+func (c *CommonLlm) ListQuotas(ctx context.Context, scope string) ([]core.QuotaSnapshot, error) {
+	c.mutex.RLock()
+	generation := c.current
+	c.mutex.RUnlock()
+	if scope == "" {
+		scope = "isolated"
+	}
+	snapshots := []core.QuotaSnapshot{}
+	for _, kind := range []string{"api", "cli"} {
+		names := []string{}
+		if kind == "api" {
+			for name := range generation.models {
+				names = append(names, name)
+			}
+		} else {
+			for name := range generation.agents {
+				names = append(names, name)
+			}
+		}
+		slices.Sort(names)
+		for _, name := range names {
+			result, err := c.GetQuota(ctx, kind, name, scope)
+			if ctx.Err() != nil {
+				return nil, core.ClassifyTransportError(ctx, ctx.Err(), name)
+			}
+			if err != nil {
+				reason := "PROVIDER_ERROR"
+				var failure *core.Error
+				if errors.As(err, &failure) {
+					reason = string(failure.Category())
+				}
+				failed := core.NewQuotaSnapshot(name, kind)
+				failed.Error = &reason
+				failed.Status = "unavailable"
+				result = &failed
+			}
+			snapshots = append(snapshots, *result)
+		}
+	}
+
+	c.mutex.RLock()
+	defer c.mutex.RUnlock()
+	if generation != c.current || c.isClosed {
+		return nil, core.NewError(core.CategoryConfigInvalid, "额度查询期间配置已失效", "")
+	}
+	return snapshots, nil
+}
+
 // ListProviders 返回已启用 Provider 的能力列表，按实例名排序。
 func (c *CommonLlm) ListProviders() []core.ProviderCapability {
 	c.mutex.RLock()

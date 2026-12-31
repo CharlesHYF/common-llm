@@ -115,3 +115,14 @@ func ListModels(ctx context.Context, settings config.AgentConfig, scope string) 
 	})
 	return catalog, failure
 }
+
+// ReadLimits 只读取当前账号的窗口和积分，不创建会话。
+func ReadLimits(ctx context.Context, settings config.AgentConfig) (map[string]any, error) {
+	var limits map[string]any
+	err := withProbe(ctx, settings, "current_account", func(call catalogCall) error {
+		var failure error
+		limits, failure = call("account/rateLimits/read", map[string]any{})
+		return failure
+	})
+	return limits, err
+}
