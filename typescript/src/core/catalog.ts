@@ -5,6 +5,15 @@
  */
 
 export interface ModelInfo {
+	provider?: string | null;
+	sourceType?: string | null;
+	source?: string | null;
+	requestedModel?: string | null;
+	resolvedId?: string | null;
+	isPinned?: boolean | null;
+	lifecycle?: string | null;
+	version?: string | null;
+	capabilities?: Record<string, boolean>;
 	id: string;
 	displayName: string;
 	description: string | null;
@@ -54,6 +63,11 @@ export function getModelCapabilities(catalog: ModelCatalog, name: string, allowe
 	}
 
 	const result = structuredClone(model);
+	result.requestedModel = name;
+
+	if (name !== result.id) {
+		result.isPinned = false;
+	}
 
 	if (allowedEfforts && model.selectableEfforts) {
 		result.selectableEfforts = [];

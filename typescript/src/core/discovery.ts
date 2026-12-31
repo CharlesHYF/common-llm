@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 
 import { classifyHttpStatus, createError, isCommonLlmError, isQuotaError } from "./errors.js";
-import { isRecord, readString } from "./json.js";
+import { isRecord, readRecord, readString } from "./json.js";
 import { resolveExecutable } from "./process.js";
 
 import type { AgentConfig, ProviderConfig } from "../config/types.js";
@@ -99,7 +99,42 @@ export function readModel(row: JsonRecord, kind: string): ModelInfo | null {
 		}
 	}
 
+	const features = readRecord(row, "capabilities");
+	const capabilities: Record<string, boolean> = Object.create(null);
+
+	for (const [feature, detail] of Object.entries(features)) {
+		if (isRecord(detail) && typeof detail.supported === "boolean") {
+			capabilities[feature] = detail.supported;
+		}
+	}
+
+	if (kind === "anthropic" && isRecord(features.effort)) {
+		const effort = features.effort;
+
+		if (effort.supported === false) {
+			declaredEfforts = [];
+		} else {
+			for (const level of ["low", "medium", "high", "xhigh", "max"]) {
+				const choice = readRecord(effort, level);
+
+				if (typeof choice.supported === "boolean") {
+					declaredEfforts ??= [];
+					if (choice.supported && !declaredEfforts.includes(level)) {
+						declaredEfforts.push(level);
+					}
+				}
+			}
+		}
+	}
+
+	if (methods.length) {
+		capabilities.embeddings = methods.includes("embedContent") || methods.includes("batchEmbedContents");
+	}
+
 	return {
+		capabilities,
+		lifecycle: text(row, "lifecycle"),
+		version: text(row, "version"),
 		id,
 		displayName: text(row, "displayName") ?? text(row, "display_name") ?? id,
 		description: text(row, "description"),
@@ -141,6 +176,15 @@ export function resolveEfforts(catalog: ModelCatalog, protocol = ""): ModelCatal
 	catalog.nextCursor ??= null;
 
 	for (const model of catalog.models) {
+		model.provider = catalog.provider;
+		model.sourceType = catalog.sourceType;
+		model.source = catalog.source;
+		model.resolvedId = model.id;
+		model.requestedModel = model.id;
+		model.isPinned = catalog.source === "list_models" && model.aliases.length > 0 ? true : null;
+		model.lifecycle ??= null;
+		model.version ??= null;
+		model.capabilities ??= {};
 		model.defaultEffort ??= null;
 		model.methods ??= [];
 		model.serviceTiers ??= [];
@@ -197,7 +241,7 @@ async function readPages(provider: string, kind: string, scope: ModelCatalog["sc
 		}
 
 		for (const row of rows) {
-			if (isRecord(row) && row.hidden === true) {
+			if (isRecord(row) && (row.hidden === true || row.lifecycle === "retired")) {
 				continue;
 			}
 
