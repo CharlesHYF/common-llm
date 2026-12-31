@@ -295,6 +295,10 @@ class _Conversation:
         if packet.get("method") == "remoteControl/status/changed" and (packet.get("params") or {}).get("status") != "disabled":
             raise self.denied
 
+        if self.settings.auth_mode == "api_key" and packet.get("method") == "account/login/completed":
+            if (packet.get("params") or {}).get("success") is not True:
+                raise build_error(ErrorCategory.AUTH_FAILED, "Codex API 密钥登录失败", provider="codex")
+
         if packet.get("type") == "rate_limit_event" or packet.get("method") == "account/rateLimits/updated":
             self.quota.observe(packet, self.run.request.model or "")
 
@@ -474,6 +478,13 @@ class _Conversation:
                 raise self.denied
 
             if packet.get("id") == index:
+                if method == "account/login/start" and isinstance(packet.get("error"), dict):
+                    info = self._failure(packet)
+                    if info.category == ErrorCategory.PROVIDER_ERROR:
+                        raise build_error(ErrorCategory.AUTH_FAILED, "Codex 未接受 API 密钥登录", provider="codex")
+
+                    raise CommonLlmError(info)
+
                 if method == "turn/start" and isinstance(packet.get("error"), dict):
                     self.execution.failure_confirmed = True
                     self.execution.vendor_finish_reason = "error"
@@ -492,6 +503,16 @@ class _Conversation:
             account = await self.call(2, "account/read", {"refreshToken": False})
             if account.get("requiresOpenaiAuth") and not account.get("account"):
                 raise build_error(ErrorCategory.AUTH_FAILED, "CLI 未登录", provider="codex")
+        elif self.settings.auth_mode == "api_key":
+            if not self.settings.api_key:
+                raise build_error(ErrorCategory.AUTH_MISSING, "未配置 Codex API 密钥", provider="codex")
+
+            login = await self.call(2, "account/login/start", {
+                "type": "apiKey",
+                "apiKey": self.settings.api_key,
+            })
+            if login.get("type") != "apiKey":
+                raise self.invalid
 
         options: dict[str, Any] = {
             "features.image_generation": output is not None,
@@ -624,10 +645,10 @@ async def execute_restricted(run: "AgentRunState", settings: AgentSettings) -> N
             status = await check_identity(settings, program, home, environment)
             if status.status != "authenticated":
                 raise build_error(ErrorCategory.AUTH_FAILED, "指定 CLI 没有可用的本机登录", provider=settings.name)
-        else:
+        elif request.agent == "claude_code":
             environment["CLAUDE_CONFIG_DIR"] = str(home)
             if settings.auth_mode == "api_key" and settings.api_key:
-                environment["ANTHROPIC_API_KEY" if request.agent == "claude_code" else "CODEX_API_KEY"] = settings.api_key
+                environment["ANTHROPIC_API_KEY"] = settings.api_key
 
         if request.agent == "claude_code":
             code, help_text = await read_probe(program, environment, "--help")
@@ -651,6 +672,10 @@ async def execute_restricted(run: "AgentRunState", settings: AgentSettings) -> N
         else:
             args = ["app-server"]
             features = "[analytics]\nenabled = false\n[features]\napps = false\nplugins = false\ntool_suggest = false\nimage_generation = "
+            # 将 API 密钥登录限定在本次临时目录，避免改写系统钥匙串。
+            if settings.auth_mode == "api_key":
+                features = 'cli_auth_credentials_store = "file"\n' + features
+
             await asyncio.to_thread((home / "config.toml").write_text, features + str(output is not None).lower() + "\n")
 
         if run.is_interrupt_requested:

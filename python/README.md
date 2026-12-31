@@ -556,7 +556,7 @@ async def run_with_interrupt(llm: CommonLlm, workspace: str) -> None:
 | Codex 网络访问 | 关闭 | 保持 Codex 默认值，需要时经 `native_options` 开启 |
 | `bypassPermissions` / `danger-full-access` | 不作为默认值 | 只在显式指定时使用，并输出 WARN 日志 |
 
-Agent 认证：Claude Code `auth_mode: api_key` 时向子进程注入 `ANTHROPIC_API_KEY`；Codex `auth_mode: api_key` 时必须配置独立的 `home_directory` 作为 `CODEX_HOME` 并在其中登录，不改写用户 `~/.codex`；`cli_existing_session` 复用本机 CLI 登录。第三方产品不得复用用户的个人订阅登录，Claude Agent SDK 按 Anthropic Commercial Terms 使用 API key。
+Agent 认证：Claude Code `auth_mode: api_key` 时向子进程注入 `ANTHROPIC_API_KEY`；Codex `auth_mode: api_key` 时必须配置独立的 `home_directory`，普通模式在该目录登录。受限任务使用单独的临时 `CODEX_HOME`，建线程前通过 `account/login/start` 传入密钥并核对 `apiKey` 回执。登录失败时不发送正文或附件，任务结束后清理临时目录。`cli_existing_session` 复用本机 CLI 登录。第三方产品不得复用用户的个人订阅登录，Claude Agent SDK 按 Anthropic Commercial Terms 使用 API key。
 
 ### 自定义配置来源
 任何带 `load()` 方法、返回配置部分字段的对象都可以作为 `ConfigProvider` 注入，优先级高于配置文件。`reload()` 重新加载全部来源，校验失败或 `load()` 抛出异常时保留旧配置并抛出 `CONFIG_INVALID`，成功后重建客户端，旧客户端在进行中的请求结束后关闭。
