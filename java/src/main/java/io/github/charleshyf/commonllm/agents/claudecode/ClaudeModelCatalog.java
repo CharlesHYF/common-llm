@@ -226,7 +226,7 @@ public final class ClaudeModelCatalog implements ProcessOutputHandler {
 		JsonNode settings = replies.get("get_settings");
 		JsonNode applied = settings == null ? null : settings.path("applied");
 		boolean isComplete = applied != null && applied.isObject() && replies.containsKey("initialize");
-		Map<String, JsonNode> rows = new LinkedHashMap<>();
+		Map<String, List<JsonNode>> rows = new LinkedHashMap<>();
 		Map<String, List<String>> aliases = new HashMap<>();
 		String defaultId = null;
 
@@ -255,10 +255,8 @@ public final class ClaudeModelCatalog implements ProcessOutputHandler {
 				id += value.substring(value.lastIndexOf('['));
 			}
 
-			if (!rows.containsKey(id) || id.equals(value)) {
-				rows.put(id, row);
-				aliases.putIfAbsent(id, new ArrayList<>());
-			}
+			rows.computeIfAbsent(id, key -> new ArrayList<>()).add(row);
+			aliases.putIfAbsent(id, new ArrayList<>());
 
 			if (!value.equals(id) && !aliases.get(id).contains(value)) {
 				aliases.get(id).add(value);
@@ -271,12 +269,23 @@ public final class ClaudeModelCatalog implements ProcessOutputHandler {
 
 		List<ModelInfo> models = new ArrayList<>();
 
-		for (Map.Entry<String, JsonNode> entry : rows.entrySet()) {
+		for (var entry : rows.entrySet()) {
 			String id = entry.getKey();
-			JsonNode row = entry.getValue();
 			boolean isDefault = id.equals(defaultId) || aliases.get(id).contains(defaultId);
-			models.add(new ModelInfo(id, displayName(id, text(row, "displayName")), text(row, "description"), aliases.get(id), isDefault,
-				readEfforts(row), flag(row, "supportsFastMode"), flag(row, "supportsAutoMode")).withContextWindow(CatalogPages.readContextWindow(row)));
+			ModelInfo model = null;
+			for (JsonNode row : entry.getValue()) {
+				ModelInfo declaration = new ModelInfo(id, displayName(id, text(row, "displayName")), text(row, "description"), aliases.get(id), isDefault,
+					readEfforts(row), flag(row, "supportsFastMode"), flag(row, "supportsAutoMode")).withContextWindow(CatalogPages.readContextWindow(row));
+				if (model == null) {
+					model = declaration;
+				} else if (id.equals(text(row, "value"))) {
+					model = CatalogPages.mergeClaudeLimits(declaration, model);
+				} else {
+					model = CatalogPages.mergeClaudeLimits(model, declaration);
+				}
+			}
+
+			models.add(model);
 		}
 
 		return new ModelCatalog(AGENT, "cli", "list_models", scope, isComplete ? "complete" : "partial", models,

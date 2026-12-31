@@ -312,6 +312,22 @@ public final class CatalogPages {
 		return Math.min(first, second);
 	}
 
+	public static ModelInfo mergeClaudeLimits(ModelInfo first, ModelInfo second) {
+		Boolean fast = first.supportsFastMode();
+		if (fast == null || Boolean.FALSE.equals(second.supportsFastMode())) {
+			fast = second.supportsFastMode();
+		}
+
+		Boolean auto = first.supportsAutoMode();
+		if (auto == null || Boolean.FALSE.equals(second.supportsAutoMode())) {
+			auto = second.supportsAutoMode();
+		}
+
+		return new ModelInfo(first.id(), first.displayName(), first.description(), first.aliases(), first.isDefault(),
+			intersect(first.declaredEfforts(), second.declaredEfforts()), fast, auto)
+			.withContextWindow(minimum(first.contextWindowTokens(), second.contextWindowTokens()));
+	}
+
 	private static ModelInfo mergeDeclarations(ModelInfo first, ModelInfo second, String kind) {
 		Map<String, Boolean> flags = new LinkedHashMap<>(first.capabilities());
 		for (var entry : second.capabilities().entrySet()) {
