@@ -14,6 +14,7 @@ import (
 )
 
 type QuotaWindow struct {
+	LimitID     *string  `json:"limitId"`
 	Name        string   `json:"name"`
 	Minutes     int      `json:"minutes"`
 	Scope       string   `json:"scope"`
@@ -28,6 +29,7 @@ type Availability struct {
 }
 
 type QuotaSnapshot struct {
+	Unlimited      *bool         `json:"unlimited"`
 	Provider       string        `json:"provider"`
 	SourceType     string        `json:"sourceType"`
 	Status         string        `json:"status"`
@@ -54,7 +56,11 @@ func (snapshot QuotaSnapshot) GetAvailability(model string) Availability {
 	result := Availability{Status: "unknown"}
 	families := strings.Split(strings.ReplaceAll(strings.ToLower(model), ".", "-"), "-")
 	for _, window := range snapshot.Windows {
-		if window.Scope != "account" && !slices.Contains(families, window.Scope) {
+		if strings.HasPrefix(window.Scope, "model:") {
+			if strings.TrimPrefix(window.Scope, "model:") != model {
+				continue
+			}
+		} else if window.Scope != "account" && !slices.Contains(families, window.Scope) {
 			continue
 		}
 		if window.ResetAt != nil && *window.ResetAt <= time.Now().Unix() {
@@ -97,13 +103,16 @@ func (row quotaRow) resetTime() *int64 {
 }
 
 type quotaReport struct {
+	LimitID string `json:"limitId"`
+	Model   string `json:"normalModelSlug"`
 	quotaRow
 	Name           string              `json:"rateLimitType"`
 	Windows        map[string]quotaRow `json:"unifiedWindows"`
 	OverageStatus  *string             `json:"overageStatus"`
 	IsUsingOverage *bool               `json:"isUsingOverage"`
 	Credits        struct {
-		Balance *string `json:"balance"`
+		Unlimited *bool   `json:"unlimited"`
+		Balance   *string `json:"balance"`
 	} `json:"credits"`
 	Primary   *quotaRow `json:"primary"`
 	Secondary *quotaRow `json:"secondary"`
@@ -120,6 +129,16 @@ func (snapshot *QuotaSnapshot) readClaude(report quotaReport) {
 		report.Windows = map[string]quotaRow{}
 	}
 	if report.Name != "" {
+		nested := report.Windows[report.Name]
+		if report.Utilization == nil {
+			report.Utilization = nested.Utilization
+		}
+		if report.Status == "" {
+			report.Status = nested.Status
+		}
+		if report.ResetAt == 0 {
+			report.ResetAt = nested.ResetAt
+		}
 		report.Windows[report.Name] = report.quotaRow
 	}
 	statuses := map[string]string{
@@ -162,11 +181,22 @@ func (snapshot *QuotaSnapshot) readClaude(report quotaReport) {
 	}
 }
 
-func (snapshot *QuotaSnapshot) readCodex(report quotaReport) {
-	snapshot.Windows = []QuotaWindow{}
-	if report.Credits.Balance != nil {
-		snapshot.Balance = report.Credits.Balance
-		snapshot.BalanceUnit = StringPtr("credits")
+func (snapshot *QuotaSnapshot) readCodex(report quotaReport, hasCredits bool) {
+	limitID := FirstNonEmpty(report.LimitID, "codex")
+	scope := "account"
+	if report.Model != "" {
+		scope = "model:" + report.Model
+	} else if limitID != "codex" {
+		scope = "model:" + limitID
+	}
+	snapshot.Windows = slices.DeleteFunc(snapshot.Windows, func(window QuotaWindow) bool { return window.LimitID != nil && *window.LimitID == limitID })
+	if hasCredits {
+		snapshot.Unlimited = report.Credits.Unlimited
+		snapshot.Balance, snapshot.BalanceUnit = nil, nil
+		if report.Credits.Balance != nil && (snapshot.Unlimited == nil || !*snapshot.Unlimited) {
+			snapshot.Balance = report.Credits.Balance
+			snapshot.BalanceUnit = StringPtr("credits")
+		}
 	}
 	for index, row := range []*quotaRow{report.Primary, report.Secondary} {
 		if row == nil || row.Minutes <= 0 || row.UsedPercent == nil {
@@ -175,7 +205,8 @@ func (snapshot *QuotaSnapshot) readCodex(report quotaReport) {
 		window := QuotaWindow{
 			Name:        []string{"primary", "secondary"}[index],
 			Minutes:     row.Minutes,
-			Scope:       "account",
+			Scope:       scope,
+			LimitID:     StringPtr(limitID),
 			Status:      "available",
 			ResetAt:     row.resetTime(),
 			UsedPercent: row.UsedPercent,
@@ -248,21 +279,23 @@ func (watch *QuotaWatch) Observe(payload map[string]any, model string) ([]string
 		return nil, NewError(CategoryCLIProtocolError, "额度事件格式无效", candidate.Provider)
 	}
 	if candidate.Provider == AgentCodex {
-		candidate.readCodex(report)
+		_, hasCredits := payload["credits"]
+		candidate.readCodex(report, hasCredits)
 	} else {
 		candidate.readClaude(report)
 	}
-	if len(candidate.Windows) > 0 || candidate.Balance != nil || candidate.OverageStatus != nil {
+	candidate.Status = "unknown"
+	if candidate.Unlimited != nil || len(candidate.Windows) > 0 || candidate.Balance != nil || candidate.OverageStatus != nil {
 		candidate.Status = "known"
 	}
 	current := candidate.GetAvailability(model)
 	events := []string{}
 	if !reflect.DeepEqual(candidate, watch.current) {
 		events = append(events, "quota_updated")
-		switch current.Status {
-		case "warning":
+		switch {
+		case current.Status == "warning" && watch.availability.Status != current.Status:
 			events = append(events, "quota_warning")
-		case "blocked":
+		case current.Status == "blocked" && watch.availability.Status != current.Status:
 			events = append(events, "quota_exhausted")
 		}
 		candidate.ObservedAt = time.Now().Unix()
