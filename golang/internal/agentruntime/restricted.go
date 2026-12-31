@@ -425,11 +425,18 @@ func (run *restrictedRun) claude() error {
 		}
 		break
 	}
+	var content any = run.request.Prompt
+	if len(run.request.Images) > 0 {
+		content = run.turnParams["input"]
+	}
 	if err := run.send(map[string]any{
 		"type":               "user",
 		"session_id":         "",
 		"parent_tool_use_id": nil,
-		"message":            map[string]any{"role": "user", "content": run.request.Prompt},
+		"message": map[string]any{
+			"role":    "user",
+			"content": content,
+		},
 	}, true); err != nil {
 		return err
 	}

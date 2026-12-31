@@ -1,6 +1,6 @@
 // 把合并后的配置文档转换为带默认值的配置结构并逐字段校验
 // 创建日期：2026-11-16
-// 修改日期：2026-11-30
+// 修改日期：2026-12-31
 
 package config
 
@@ -71,6 +71,8 @@ type agentDocument struct {
 	MaxConcurrentRuns  *int           `json:"max_concurrent_runs"`
 	MaxOutputBytes     *int64         `json:"max_output_bytes"`
 	MaxLineBytes       *int64         `json:"max_line_bytes"`
+	MaxInputImages     *int64         `json:"max_input_images"`
+	MaxInputImageBytes *int64         `json:"max_input_image_bytes"`
 	MaxStderrBytes     *int64         `json:"max_stderr_bytes"`
 	MaxBufferedEvents  *int           `json:"max_buffered_events"`
 	MaxToolOutputChars *int           `json:"max_tool_output_chars"`
@@ -268,9 +270,16 @@ func buildProvider(name string, node *providerDocument, common CommonConfig, mis
 func buildAgent(name string, node *agentDocument, missing missingVariables) (AgentConfig, error) {
 	path := "agents." + name
 	defaultExecutable := DefaultClaudeCodeExecutable
+	maxImages := int64(DefaultClaudeMaxInputImages)
+	maxBytes := int64(DefaultClaudeMaxInputImageBytes)
+	if node.MaxInputImages != nil && *node.MaxInputImages < 1 {
+		return AgentConfig{}, invalidField(path + ".max_input_images 不能小于 1")
+	}
 
 	if name == core.AgentCodex {
 		defaultExecutable = DefaultCodexExecutable
+		maxImages = 0
+		maxBytes = DefaultCodexMaxInputImageBytes
 	}
 
 	agent := AgentConfig{
@@ -289,6 +298,8 @@ func buildAgent(name string, node *agentDocument, missing missingVariables) (Age
 		MaxConcurrentRuns:  valueOrInt(node.MaxConcurrentRuns, DefaultMaxConcurrentRuns),
 		MaxOutputBytes:     valueOrInt64(node.MaxOutputBytes, DefaultMaxOutputBytes),
 		MaxLineBytes:       valueOrInt64(node.MaxLineBytes, DefaultMaxLineBytes),
+		MaxInputImages:     valueOrInt64(node.MaxInputImages, maxImages),
+		MaxInputImageBytes: valueOrInt64(node.MaxInputImageBytes, maxBytes),
 		MaxStderrBytes:     valueOrInt64(node.MaxStderrBytes, DefaultMaxStderrBytes),
 		MaxBufferedEvents:  valueOrInt(node.MaxBufferedEvents, DefaultMaxBufferedEvents),
 		MaxToolOutputChars: valueOrInt(node.MaxToolOutputChars, DefaultMaxToolOutputChars),
@@ -328,6 +339,7 @@ func validateAgent(path string, agent AgentConfig, missing missingVariables) err
 	}{
 		{agent.MaxConcurrentRuns >= 1, ".max_concurrent_runs 不能小于 1"},
 		{agent.MaxOutputBytes >= 1, ".max_output_bytes 不能小于 1"},
+		{agent.MaxInputImageBytes >= 1, ".max_input_image_bytes 不能小于 1"},
 		{agent.MaxLineBytes >= 1, ".max_line_bytes 不能小于 1"},
 		{agent.MaxStderrBytes >= 0, ".max_stderr_bytes 不能小于 0"},
 		{agent.MaxBufferedEvents >= 1, ".max_buffered_events 不能小于 1"},

@@ -1,4 +1,4 @@
-// 限定 Codex 单轮图片输入和工具提案，校验模型返回的工具名称与参数
+// 限定 CLI 单轮图片输入和 Codex 工具提案，校验模型返回的工具名称与参数
 // 创建日期：2026-12-31
 // 修改日期：2026-12-31
 
@@ -20,27 +20,56 @@ func (run *restrictedRun) buildTurn() error {
 	if request.ModelInfo != nil {
 		flags = request.ModelInfo.Capabilities
 	}
-	canUseTools, declared := flags["tools"]
-	if (len(request.Tools)+len(request.Images) > 0 && (request.Agent != core.AgentCodex || request.ExecutionMode != "ephemeral")) || (len(request.Tools) > 0 && declared && !canUseTools) || (len(request.Images) > 0 && !flags["vision"]) {
+	isClaude := request.Agent == core.AgentClaudeCode
+	canUseTools, hasTools := flags["tools"]
+	canReadImages, hasVision := flags["vision"]
+	if isClaude && !hasVision {
+		canReadImages = true
+	}
+	if (len(request.Tools)+len(request.Images) > 0 && request.ExecutionMode != "ephemeral") ||
+		(len(request.Tools) > 0 && (request.Agent != core.AgentCodex || (hasTools && !canUseTools))) ||
+		(len(request.Images) > 0 && !canReadImages) {
 		return core.NewError(core.CategorySDKUnsupportedFeature, "当前模式或模型未开放所选能力", request.Agent)
 	}
 
+	if limit := run.settings.MaxInputImages; limit > 0 && int64(len(request.Images)) > limit {
+		return core.NewError(core.CategoryConfigInvalid, "输入图片最多 "+strconv.FormatInt(limit, 10)+" 张", request.Agent)
+	}
 	conflict := core.NewError(core.CategoryConfigInvalid, "工具定义或图片输入不符合受限模式要求", request.Agent)
-	inputs := []any{map[string]any{
-		"type":          "text",
-		"text":          request.Prompt,
-		"text_elements": []any{},
-	}}
-	remaining := 4194304
+	text := map[string]any{
+		"type": "text",
+		"text": request.Prompt,
+	}
+	if !isClaude {
+		text["text_elements"] = []any{}
+	}
+	inputs := []any{text}
+	remaining := run.settings.MaxInputImageBytes
 	for _, image := range request.Images {
-		if image.Type != core.PartImage || image.URL != "" || (image.MimeType != "image/png" && image.MimeType != "image/jpeg") || image.Base64 == "" || len(image.Base64) > 5592408 {
+		// 每组 Base64 对应 3 字节，末组最多含两个填充符，解码后再核对实际字节数。
+		minBytes := int64(len(image.Base64)/4)*3 - 2
+		if image.Type != core.PartImage || image.URL != "" || image.Base64 == "" || len(image.Base64)%4 != 0 || minBytes > remaining {
+			return conflict
+		}
+		if image.MimeType != "image/png" && image.MimeType != "image/jpeg" && !(isClaude && image.MimeType == "image/webp") {
+			return conflict
+		}
+		decoded, err := base64.StdEncoding.Strict().DecodeString(image.Base64)
+		remaining -= int64(len(decoded))
+		if err != nil || remaining < 0 || base64.StdEncoding.EncodeToString(decoded) != image.Base64 {
 			return conflict
 		}
 
-		decoded, err := base64.StdEncoding.Strict().DecodeString(image.Base64)
-		remaining -= len(decoded)
-		if err != nil || remaining < 0 || base64.StdEncoding.EncodeToString(decoded) != image.Base64 {
-			return conflict
+		if isClaude {
+			inputs = append(inputs, map[string]any{
+				"type": "image",
+				"source": map[string]any{
+					"type":       "base64",
+					"media_type": image.MimeType,
+					"data":       image.Base64,
+				},
+			})
+			continue
 		}
 
 		inputs = append(inputs, map[string]any{

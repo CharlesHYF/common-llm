@@ -1,6 +1,6 @@
 // 合并与校验之后的配置结构、字段默认值与密钥脱敏输出
 // 创建日期：2026-11-16
-// 修改日期：2026-11-30
+// 修改日期：2026-12-31
 
 package config
 
@@ -63,24 +63,27 @@ const (
 
 // agents 字段默认值
 const (
-	DefaultAgentTimeoutSeconds    = 600
-	DefaultPermissionMode         = "default"
-	DefaultSandboxMode            = SandboxWorkspaceWrite
-	DefaultMaxConcurrentRuns      = 4
-	DefaultMaxOutputBytes         = 10485760
-	DefaultMaxLineBytes           = 8388608
-	DefaultMaxStderrBytes         = 65536
-	DefaultMaxBufferedEvents      = 10000
-	DefaultMaxToolOutputChars     = 4000
-	DefaultKillGraceSeconds       = 5
-	DefaultClaudeCodeExecutable   = "claude"
-	DefaultCodexExecutable        = "codex"
-	DefaultAuthMode               = AuthModeCLIExistingSession
-	DefaultOpenAIAPI              = OpenAIAPIResponses
-	DefaultImageAPI               = ImageAPIImages
-	DefaultImageConcurrency       = 1
-	DefaultConfigFileName         = "common-llm.yaml"
-	ConfigPathEnvironmentVariable = "COMMON_LLM_CONFIG"
+	DefaultAgentTimeoutSeconds      = 600
+	DefaultPermissionMode           = "default"
+	DefaultSandboxMode              = SandboxWorkspaceWrite
+	DefaultMaxConcurrentRuns        = 4
+	DefaultMaxOutputBytes           = 10485760
+	DefaultMaxLineBytes             = 8388608
+	DefaultClaudeMaxInputImages     = 90
+	DefaultClaudeMaxInputImageBytes = 20_000_000
+	DefaultCodexMaxInputImageBytes  = 4 * 1024 * 1024
+	DefaultMaxStderrBytes           = 65536
+	DefaultMaxBufferedEvents        = 10000
+	DefaultMaxToolOutputChars       = 4000
+	DefaultKillGraceSeconds         = 5
+	DefaultClaudeCodeExecutable     = "claude"
+	DefaultCodexExecutable          = "codex"
+	DefaultAuthMode                 = AuthModeCLIExistingSession
+	DefaultOpenAIAPI                = OpenAIAPIResponses
+	DefaultImageAPI                 = ImageAPIImages
+	DefaultImageConcurrency         = 1
+	DefaultConfigFileName           = "common-llm.yaml"
+	ConfigPathEnvironmentVariable   = "COMMON_LLM_CONFIG"
 )
 
 // CommonLlmConfig 合并、校验之后的完整配置。
@@ -135,6 +138,8 @@ type AgentConfig struct {
 	MaxConcurrentRuns  int
 	MaxOutputBytes     int64
 	MaxLineBytes       int64
+	MaxInputImages     int64
+	MaxInputImageBytes int64
 	MaxStderrBytes     int64
 	MaxBufferedEvents  int
 	MaxToolOutputChars int
