@@ -6,17 +6,27 @@ import java.util.Map;
 /**
  * 模型调用的 token 用量，无法提供的值为 null
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-12-31
  */
 public final class Usage {
 
 	private final Long inputTokens;
 	private final Long outputTokens;
 	private final Long cachedInputTokens;
+	private final Long cacheWriteTokens;
 	private final Long reasoningTokens;
 	private final Long totalTokens;
 
 	public Usage(Long inputTokens, Long outputTokens, Long cachedInputTokens, Long reasoningTokens, Long totalTokens) {
+		this(inputTokens, outputTokens, cachedInputTokens, reasoningTokens, totalTokens, null);
+	}
+
+	public Long getCacheWriteTokens() {
+		return cacheWriteTokens;
+	}
+
+	public Usage(Long inputTokens, Long outputTokens, Long cachedInputTokens, Long reasoningTokens, Long totalTokens, Long cacheWriteTokens) {
+		this.cacheWriteTokens = cacheWriteTokens;
 		this.inputTokens = inputTokens;
 		this.outputTokens = outputTokens;
 		this.cachedInputTokens = cachedInputTokens;

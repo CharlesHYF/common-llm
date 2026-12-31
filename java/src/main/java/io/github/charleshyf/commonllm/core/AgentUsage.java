@@ -6,19 +6,29 @@ import java.util.Map;
 /**
  * Agent 单次运行的用量与成本，无法提供的值为 null
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-12-31
  */
 public final class AgentUsage {
 
 	private final Long inputTokens;
 	private final Long outputTokens;
 	private final Long cachedInputTokens;
+	private final Long cacheWriteTokens;
 	private final Long reasoningTokens;
 	private final Long totalTokens;
 	private final Double costUsd;
 	private final Long numTurns;
 
 	public AgentUsage(Long inputTokens, Long outputTokens, Long cachedInputTokens, Long reasoningTokens, Long totalTokens, Double costUsd, Long numTurns) {
+		this(inputTokens, outputTokens, cachedInputTokens, reasoningTokens, totalTokens, costUsd, numTurns, null);
+	}
+
+	public Long getCacheWriteTokens() {
+		return cacheWriteTokens;
+	}
+
+	public AgentUsage(Long inputTokens, Long outputTokens, Long cachedInputTokens, Long reasoningTokens, Long totalTokens, Double costUsd, Long numTurns, Long cacheWriteTokens) {
+		this.cacheWriteTokens = cacheWriteTokens;
 		this.inputTokens = inputTokens;
 		this.outputTokens = outputTokens;
 		this.cachedInputTokens = cachedInputTokens;

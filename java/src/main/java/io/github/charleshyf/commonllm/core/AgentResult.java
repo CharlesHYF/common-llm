@@ -13,6 +13,9 @@ import java.util.Map;
  */
 public final class AgentResult {
 
+	private final Long firstTextMs;
+	private final Long reasoningMs;
+	private final Long elapsedMs;
 	private final String runId;
 	private final String sessionId;
 	private final AgentStatus status;
@@ -32,6 +35,29 @@ public final class AgentResult {
 	}
 
 	public AgentResult(String runId, String sessionId, AgentStatus status, String finalText, List<AgentEvent> events, AgentUsage usage, Integer exitCode, ErrorInfo error, List<AgentReasoningPart> parts) {
+		this(runId, sessionId, status, finalText, events, usage, exitCode, error, parts, null, null, null);
+	}
+
+	public Long getFirstTextMs() {
+		return firstTextMs;
+	}
+
+	public Long getReasoningMs() {
+		return reasoningMs;
+	}
+
+	public Long getElapsedMs() {
+		return elapsedMs;
+	}
+
+	AgentResult withTiming(Long firstTextMs, Long reasoningMs, Long elapsedMs) {
+		return new AgentResult(runId, sessionId, status, finalText, events, usage, exitCode, error, reasoningParts, firstTextMs, reasoningMs, elapsedMs);
+	}
+
+	private AgentResult(String runId, String sessionId, AgentStatus status, String finalText, List<AgentEvent> events, AgentUsage usage, Integer exitCode, ErrorInfo error, List<AgentReasoningPart> parts, Long firstTextMs, Long reasoningMs, Long elapsedMs) {
+		this.firstTextMs = firstTextMs;
+		this.reasoningMs = reasoningMs;
+		this.elapsedMs = elapsedMs;
 		this.reasoningParts = List.copyOf(parts);
 		this.runId = runId;
 		this.sessionId = sessionId;
@@ -47,7 +73,7 @@ public final class AgentResult {
 	 * 返回附带事件列表与退出码的新结果
 	 */
 	public AgentResult withEventsAndExitCode(List<AgentEvent> collectedEvents, Integer processExitCode) {
-		return new AgentResult(runId, sessionId, status, finalText, collectedEvents, usage, processExitCode, error, reasoningParts);
+		return new AgentResult(runId, sessionId, status, finalText, collectedEvents, usage, processExitCode, error, reasoningParts, firstTextMs, reasoningMs, elapsedMs);
 	}
 
 	public String getRunId() {
@@ -106,6 +132,15 @@ public final class AgentResult {
 			contractMap.put("events", eventMaps);
 		}
 
+		if (elapsedMs != null) {
+			contractMap.put("elapsedMs", elapsedMs);
+		}
+		if (firstTextMs != null) {
+			contractMap.put("firstTextMs", firstTextMs);
+		}
+		if (reasoningMs != null) {
+			contractMap.put("reasoningMs", reasoningMs);
+		}
 		contractMap.put("usage", usage == null ? null : usage.toContractMap());
 		contractMap.put("exitCode", exitCode);
 		contractMap.put("error", error == null ? null : error.toContractMap());

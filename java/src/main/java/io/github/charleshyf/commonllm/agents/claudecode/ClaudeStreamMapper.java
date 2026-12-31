@@ -208,7 +208,7 @@ final class ClaudeStreamMapper {
 
 		Long totalTokens = totalInput != null && outputTokens != null ? totalInput + outputTokens : null;
 		Long reasoningTokens = JsonSupport.longOrNull(JsonSupport.fieldOrNull(usageNode, "output_tokens_details"), "thinking_tokens");
-		return new AgentUsage(totalInput, outputTokens, cacheRead, reasoningTokens, totalTokens, JsonSupport.doubleOrNull(resultMessage, "total_cost_usd"), JsonSupport.longOrNull(resultMessage, "num_turns"));
+		return new AgentUsage(totalInput, outputTokens, cacheRead, reasoningTokens, totalTokens, JsonSupport.doubleOrNull(resultMessage, "total_cost_usd"), JsonSupport.longOrNull(resultMessage, "num_turns"), cacheCreation);
 	}
 
 	private ErrorInfo buildResultError(JsonNode resultMessage, String subtype) {

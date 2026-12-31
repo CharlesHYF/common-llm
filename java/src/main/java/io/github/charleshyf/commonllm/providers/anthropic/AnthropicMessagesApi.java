@@ -60,7 +60,7 @@ import java.util.Set;
 /**
  * Anthropic Messages API 的请求组装与响应解析
  * 创建日期：2026-11-16
- * 修改日期：2026-11-30
+ * 修改日期：2026-12-31
  */
 final class AnthropicMessagesApi {
 
@@ -191,7 +191,7 @@ final class AnthropicMessagesApi {
 
 		Long totalTokens = totalInput != null && outputTokens != null ? totalInput + outputTokens : null;
 		Long thinkingTokens = JsonSupport.longOrNull(JsonSupport.fieldOrNull(usageNode, "output_tokens_details"), "thinking_tokens");
-		return new Usage(totalInput, outputTokens, cacheRead, thinkingTokens, totalTokens);
+		return new Usage(totalInput, outputTokens, cacheRead, thinkingTokens, totalTokens, cacheCreation);
 	}
 
 	/**
