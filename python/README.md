@@ -710,6 +710,55 @@ OpenAI Responses 和 Chat Completions 会在 SDK 重试前检查错误体。`ins
 3. `AgentRequest` 的 `execution_mode` 默认 `standard`。设置 `ephemeral` 后直接通过 CLI 协议运行单轮任务。`scope` 默认为 `isolated`，使用本机登录须显式选择 `current_account`。受限模式不接受恢复会话、工作目录、工具白名单或原生配置覆盖。Claude Code 禁用持久化和内置工具，Codex 请求临时只读线程并禁止联网。握手不满足限制时拒绝发送提示词。
 4. Codex 生图须单独选择 `ephemeral_image`，将 `output_directory` 指向宿主授权且存在的绝对目录。成功时从 `result.artifacts` 读取本轮 PNG 文件的路径、线程和任务标识。只接收单个不超过 10 MiB 的普通文件。宿主复核归属和访问权限后使用，并负责清理交付文件。
 
+### 单轮请求与模型目录
+- API 目录单页默认最多 4194304 字节。通过 `CatalogOptions` 的 `max_response_bytes` 指定 1 至 4194304，例如 2097152。仅丢弃无有效 ID 的记录时，`discarded_rows` 计数增加。分页未完成或能力声明含糊时检查 `partial` 和告警。重复型号明确否定优先，档位取交集，已知容量取小值。
+- 仅 Codex `ephemeral` 支持在 `AgentRequest` 传入 `tools` 与 `images`。`model_info` 需绑定所选模型，读图要求 `vision=true`。提示词在前，多张 `ImagePart` 按原顺序追加。只接受标准 Base64 的 PNG、JPEG，合计按解码后 4 MiB 限制。禁止引用外部 URL、文件或本地路径。`ephemeral_image` 专用于生图。
+- `ToolDefinition` 的名称必须唯一，参数定义须为对象类型。通过 [Codex App Server](https://developers.openai.com/codex/app-server/) 单轮 `outputSchema` 限制提案，成功时从 `result.tool_calls` 读取本地 ID、名称和 JSON 对象字符串。库检查名称和 JSON 完整性，宿主按工具定义校验参数值、确认权限并执行。提案不会注册为 CLI 内置工具。
+- 取消单次 API 流使用 `await stream.aclose()`，CLI 用 `await agent.interrupt(run_id)`。保留发起请求时的客户端引用。断流先核对派发证据和用量，OpenAI 与 Anthropic 的 `request_id` 在响应头可得时保留。Token 缺失记未知。关闭重试须将 `common.max_retries` 设为 0。
+
+以下示例要求调用方先核准 CLI 路径，并授权使用现有账号。模型名和图片由调用方提供。设置 API 目录上限时需另外启用对应的 API 实例。
+
+```python
+from common_llm import AgentRequest, CatalogOptions, CommonLlm, ImagePart, ToolDefinition
+
+
+async def propose(llm: CommonLlm, model_id: str, png_base64: str):
+    catalog = await llm.list_models("cli", "codex", scope="current_account")
+    model = catalog.get_model(model_id)
+    if model is None or model.capabilities.get("vision") is not True:
+        raise ValueError("所选模型缺少读图能力")
+
+    request = AgentRequest(
+        agent="codex",
+        execution_mode="ephemeral",
+        scope="current_account",
+        model=model.id,
+        model_info=model,
+        prompt="根据图中编号提议查询对应记录",
+        images=[ImagePart(mime_type="image/png", base64=png_base64)],
+        tools=[
+            ToolDefinition(
+                name="lookup",
+                parameters={
+                    "type": "object",
+                    "properties": {"number": {"type": "string"}},
+                    "required": ["number"],
+                },
+            ),
+        ],
+    )
+    result = await llm.agent("codex").run(request)
+    if result.status != "completed":
+        return result.status, result.execution, []
+
+    return result.status, result.execution, result.tool_calls or []
+
+
+async def list_api_models(llm: CommonLlm):
+    options = CatalogOptions(max_response_bytes=2097152)
+    return await llm.list_models("api", "openai", options=options)
+```
+
 ### 调用结果与兼容性
 
 - 同一目录中重复型号的能力取更严格的声明，`context_window_tokens` 保存可得的上下文窗口。将选中的模型信息传入请求，`supports_fast_mode` 明确为 false 时拒绝等效的快速等级和原生选项。

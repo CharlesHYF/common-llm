@@ -903,6 +903,12 @@ OpenAI Responses 和 Chat Completions 会在 SDK 重试前检查错误体。`ins
 3. `AgentRequest` 的 `executionMode` 默认 `standard`。设置 `ephemeral` 后直接通过 CLI 协议运行单轮任务。`scope` 默认为 `isolated`，使用本机登录须显式选择 `current_account`。受限模式不接受恢复会话、工作目录、工具白名单或原生配置覆盖。Claude Code 禁用持久化和内置工具，Codex 请求临时只读线程并禁止联网。握手不满足限制时拒绝发送提示词。
 4. Codex 生图须单独选择 `ephemeral_image`，将 `outputDirectory` 指向宿主授权且存在的绝对目录。成功时从 `result.getArtifacts()` 读取本轮 PNG 文件的路径、线程和任务标识。只接收单个不超过 10 MiB 的普通文件。宿主复核归属和访问权限后使用，并负责清理交付文件。
 
+### 单轮请求与模型目录
+- API 目录单页默认最多 4194304 字节。通过 `CatalogOptions` 的 `maxResponseBytes` 指定 1 至 4194304，例如 2097152。仅丢弃无有效 ID 的记录时，`discardedRows()` 计数增加。分页未完成或能力声明含糊时检查 `partial` 和告警。重复型号明确否定优先，档位取交集，已知容量取小值。
+- 仅 Codex `ephemeral` 支持在 `AgentRequest` 传入 `tools(...)` 与 `images(...)`。`modelInfo` 需绑定所选模型，读图要求 `vision=true`。提示词在前，多张 `ContentPart.imageBase64` 按原顺序追加。只接受标准 Base64 的 PNG、JPEG，合计按解码后 4 MiB 限制。禁止引用外部 URL、文件或本地路径。`ephemeral_image` 专用于生图。
+- `ToolDefinition` 的名称必须唯一，参数定义须为对象类型。通过 [Codex App Server](https://developers.openai.com/codex/app-server/) 单轮 `outputSchema` 限制提案，成功时从 `result.getToolCalls()` 读取本地 ID、名称和 JSON 对象字符串。库检查名称和 JSON 完整性，宿主按工具定义校验参数值、确认权限并执行。提案不会注册为 CLI 内置工具。
+- 取消单次 API 流使用 `ModelStream.close()`，CLI 用 `agent.interrupt(runId)`。保留发起请求时的客户端引用。断流先核对派发证据和用量，OpenAI 与 Anthropic 的 `getRequestId()` 在响应头可得时保留。Token 缺失记未知。关闭重试须将 `common.max_retries` 设为 0。
+
 ### 调用结果与兼容性
 
 - 同一目录中重复型号的能力取更严格的声明，`contextWindowTokens()` 保存可得的上下文窗口。将选中的模型信息传入请求，`supportsFastMode()` 明确为 false 时拒绝等效的快速等级和原生选项。

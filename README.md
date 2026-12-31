@@ -19,6 +19,9 @@ It is a library, not an HTTP gateway or an agent orchestration framework: caller
 - The agent rows below describe `standard` mode. All four libraries use the CLI protocol directly for `ephemeral` runs. These runs use a temporary home and disable built-in tools. Only Codex accepts `ephemeral_image`, which requires a dedicated output directory.
 - Duplicate model records use the more restrictive capabilities and context limits. Fast is independent of reasoning effort. A model that explicitly disables Fast also rejects equivalent priority settings before dispatch.
 - Execute tools only from a complete, validated terminal result. Truncated or filtered replies expose no executable calls. Invalid calls can now produce `PROVIDER_ERROR`. Use the runtime execution metadata to distinguish submission, failure confirmation, usage and the returned service tier. A missing receipt leaves the actual speed unknown.
+- API catalogs accept a per-page byte limit up to the 4 MiB default. A row without a usable ID increments the discarded row count. Incomplete pages or ambiguous capabilities still require checking the catalog status.
+- A Codex `ephemeral` request can carry optional tool definitions and inline PNG or JPEG images. The model must explicitly support image input. Decoded images together may occupy up to 4 MiB. Tool proposals use local IDs and require host validation and approval. No proposed tool runs inside the CLI.
+- When a stream breaks, inspect the error for the provider request ID, any observed usage and the dispatch state. Closing one stream or interrupting one run does not require closing the shared client. See [Python integration](python/README.md#单轮请求与模型目录) for a complete example.
 
 ## Upgrading to v1.0.1
 
