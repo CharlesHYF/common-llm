@@ -26,12 +26,17 @@ public record ModelCatalog(
 
 	public ModelInfo getModel(String name) {
 		for (ModelInfo model : models) {
-			if (model.id().equals(name) || model.aliases().contains(name)) {
+			if (model.id().equals(name) || model.aliases().contains(name) || ("default".equals(name) && model.isDefault())) {
 				return model;
 			}
 		}
 
 		return null;
+	}
+
+	public ModelInfo getModelCapabilities(String name, List<String> allowed) {
+		ModelInfo model = getModel(name);
+		return model == null ? null : model.restrictEfforts(allowed);
 	}
 
 	public ModelCatalog {

@@ -38,6 +38,8 @@ public record ModelInfo(
 
 		Set<String> allowed = switch (kind) {
 			case "codex" -> Set.of("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent");
+			case "anthropic" -> Set.of("none", "low", "medium", "high", "xhigh", "max");
+			case "openai" -> Set.of("none", "minimal", "low", "medium", "high", "xhigh", "max");
 			case "claude_code" -> Set.of("low", "medium", "high", "xhigh", "max");
 			default -> Set.of("none", "minimal", "low", "medium", "high");
 		};
@@ -52,17 +54,33 @@ public record ModelInfo(
 		return List.copyOf(result);
 	}
 
+	public ModelInfo restrictEfforts(List<String> allowed) {
+		if (allowed == null || selectableEfforts == null) {
+			return this;
+		}
+
+		List<String> levels = new ArrayList<>();
+
+		for (String level : selectableEfforts) {
+			if (allowed.contains(level)) {
+				levels.add(level);
+			}
+		}
+
+		return new ModelInfo(id, displayName, description, aliases, isDefault, declaredEfforts, supportsFastMode, supportsAutoMode,
+			defaultEffort, effortDescriptions, methods, serviceTiers, maxInputTokens, maxOutputTokens, levels);
+	}
+
 	public ModelInfo {
-		effortDescriptions = Map.copyOf(effortDescriptions);
-		methods = List.copyOf(methods);
-		serviceTiers = List.copyOf(serviceTiers);
+		effortDescriptions = effortDescriptions == null ? Map.of() : Map.copyOf(effortDescriptions);
+		methods = methods == null ? List.of() : List.copyOf(methods);
+		serviceTiers = serviceTiers == null ? List.of() : List.copyOf(serviceTiers);
 
 		if (selectableEfforts != null) {
 			selectableEfforts = List.copyOf(selectableEfforts);
 		}
 
-
-		aliases = List.copyOf(aliases);
+		aliases = aliases == null ? List.of() : List.copyOf(aliases);
 
 		if (declaredEfforts != null) {
 			declaredEfforts = List.copyOf(declaredEfforts);

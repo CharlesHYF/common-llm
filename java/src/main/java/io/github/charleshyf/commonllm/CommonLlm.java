@@ -59,6 +59,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -352,6 +354,54 @@ public final class CommonLlm implements AutoCloseable {
 		return results;
 	}
 
+	public ModelCatalog refreshModels(String sourceType, String provider) {
+		return refreshModels(sourceType, provider, "isolated");
+	}
+
+	public ModelCatalog refreshModels(String sourceType, String provider, String scope) {
+		ClientGeneration generation = currentGeneration();
+		List<String> key = java.util.Arrays.asList(sourceType, provider, scope);
+		CompletableFuture<ModelCatalog> query = new CompletableFuture<>();
+		CompletableFuture<ModelCatalog> pending = generation.refreshes.putIfAbsent(key, query);
+
+		if (pending == null) {
+			try {
+				ModelCatalog catalog = listModels(sourceType, provider, scope);
+
+				if (generation != currentGeneration()) {
+					throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "模型刷新配置已失效", provider);
+				}
+
+				query.complete(catalog);
+				return catalog;
+			} catch (RuntimeException | Error failure) {
+				query.completeExceptionally(failure);
+				throw failure;
+			} finally {
+				generation.refreshes.remove(key, query);
+			}
+		}
+
+		try {
+			ModelCatalog result = pending.get();
+
+			if (generation != currentGeneration()) {
+				throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "模型刷新配置已失效", provider);
+			}
+
+			return result;
+		} catch (InterruptedException failure) {
+			Thread.currentThread().interrupt();
+			throw CommonLlmException.of(ErrorCategory.CANCELLED, "模型刷新已取消", provider);
+		} catch (ExecutionException failure) {
+			if (failure.getCause() instanceof CommonLlmException error) {
+				throw error;
+			}
+
+			throw CommonLlmException.of(ErrorCategory.INTERNAL_ERROR, "模型刷新失败", provider);
+		}
+	}
+
 	public QuotaWatch watchQuota(String provider) {
 		ClientGeneration generation = currentGeneration();
 		generation.getAgentClient(provider);
@@ -548,6 +598,7 @@ public final class CommonLlm implements AutoCloseable {
 	private static final class ClientGeneration {
 
 		private final CommonLlmConfig config;
+		private final Map<List<String>, CompletableFuture<ModelCatalog>> refreshes = new ConcurrentHashMap<>();
 		private final Map<String, ModelClient> modelClients = new LinkedHashMap<>();
 		private final Map<String, ImageClient> imageClients = new LinkedHashMap<>();
 		private final Map<String, EmbeddingClient> embeddingClients = new LinkedHashMap<>();
