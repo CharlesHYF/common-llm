@@ -93,7 +93,7 @@ public final class AnthropicModelClient implements ModelClient {
 			String requestId = readRequestId(rawResponse.headers());
 			ModelResponse response = AnthropicMessagesApi.mapMessage(provider, AnthropicMessagesApi.toNode(rawResponse.parse()), requestId, traceId, request.shouldIncludeRawResponse());
 			CallLogger.logModelCall(provider, model, elapsedMillis(startNanos), traceId, response.getUsage(), null);
-			return response;
+			return response.bindOrigin(this, "anthropic");
 		} catch (RuntimeException exception) {
 			CommonLlmException mappedException = mapException(exception, provider);
 			CallLogger.logModelCall(provider, model, elapsedMillis(startNanos), traceId, null, mappedException.getErrorInfo());
@@ -116,7 +116,7 @@ public final class AnthropicModelClient implements ModelClient {
 			ModelRequestValidator.validateProtocolReasoning(request.getReasoning(), provider, "anthropic");
 			MessageCreateParams params = buildParams(request, model);
 			MessagesStreamSource source = new MessagesStreamSource(params, buildRequestOptions(request), provider, traceId);
-			return new ModelStream(new ModelEventEmitter(traceId, provider), source);
+			return new ModelStream(new ModelEventEmitter(traceId, provider, this, "anthropic"), source);
 		} catch (CommonLlmException exception) {
 			return ModelStream.failed(traceId, provider, exception.getErrorInfo());
 		}

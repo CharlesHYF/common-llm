@@ -94,6 +94,12 @@ public final class ModelRequest {
 	}
 
 	public void validateSelection(String instance, String name, Object client) {
+		for (Message message : messages) {
+			if (message.origin != null && !message.origin.matches(client)) {
+				throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "续传消息来自不同的配置实例", instance);
+			}
+		}
+
 		if (modelInfo != null) {
 			modelInfo.validateSelection(instance, "api", name, reasoning, client);
 		}

@@ -130,7 +130,7 @@ public final class GeminiModelClient implements ModelClient {
 			GenerateContentResponse vendorResponse = client.models.generateContent(model, contents, generateConfig);
 			ModelResponse response = mapResponse(provider, toNode(vendorResponse), traceId, request.shouldIncludeRawResponse());
 			CallLogger.logModelCall(provider, model, elapsedMillis(startNanos), traceId, response.getUsage(), null);
-			return response;
+			return response.bindOrigin(this, "gemini");
 		} catch (RuntimeException exception) {
 			CommonLlmException mappedException = mapException(exception, provider);
 			CallLogger.logModelCall(provider, model, elapsedMillis(startNanos), traceId, null, mappedException.getErrorInfo());
@@ -153,7 +153,7 @@ public final class GeminiModelClient implements ModelClient {
 			ModelRequestValidator.validateProtocolReasoning(request.getReasoning(), provider, "gemini");
 			ModelRequestValidator.validateCacheControlUnsupported(request, provider);
 			GeminiStreamSource source = new GeminiStreamSource(model, buildContents(request), buildConfig(request), provider, traceId);
-			return new ModelStream(new ModelEventEmitter(traceId, provider), source);
+			return new ModelStream(new ModelEventEmitter(traceId, provider, this, "gemini"), source);
 		} catch (CommonLlmException exception) {
 			return ModelStream.failed(traceId, provider, exception.getErrorInfo());
 		}

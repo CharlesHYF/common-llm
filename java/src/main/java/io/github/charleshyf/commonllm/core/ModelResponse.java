@@ -71,12 +71,34 @@ public final class ModelResponse {
 		return List.copyOf(texts);
 	}
 
+	private ModelOrigin origin;
+	private String protocol;
+
+	public ModelResponse bindOrigin(Object client, String protocol) {
+		this.origin = new ModelOrigin(client);
+		this.protocol = protocol;
+		return this;
+	}
+
 	public Message continuation(String target) {
 		if (!provider.equals(target)) {
 			throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "工具续传必须使用原提供商实例", target);
 		}
 
-		return new Message(MessageRole.ASSISTANT, contentParts);
+		String kind = protocol == null ? provider : protocol;
+		for (ContentPart part : contentParts) {
+			if (part.getType() != ContentPartType.REASONING) {
+				continue;
+			}
+			if (("anthropic".equals(kind) || "gemini".equals(kind)) && (part.getSignature() == null || part.getSignature().isBlank())) {
+				throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "思考片段缺少续传签名", target);
+			}
+			if (("responses".equals(kind) || "openai".equals(kind)) && (part.getId() == null || part.getId().isBlank())) {
+				throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "思考片段缺少续传标识", target);
+			}
+		}
+
+		return new Message(MessageRole.ASSISTANT, contentParts, origin);
 	}
 
 	public String getProvider() {

@@ -6,10 +6,12 @@ import java.util.Deque;
 /**
  * 按契约规则生成带序号的模型事件并缓存待读取事件
  * 创建日期：2026-11-16
- * 修改日期：2026-12-17
+ * 修改日期：2026-12-31
  */
 public final class ModelEventEmitter {
 
+	private final Object client;
+	private final String protocol;
 	private final String traceId;
 	private final String provider;
 	private final Deque<ModelEvent> pendingEvents = new ArrayDeque<>();
@@ -17,6 +19,12 @@ public final class ModelEventEmitter {
 	private boolean hasTerminalEvent;
 
 	public ModelEventEmitter(String traceId, String provider) {
+		this(traceId, provider, null, null);
+	}
+
+	public ModelEventEmitter(String traceId, String provider, Object client, String protocol) {
+		this.client = client;
+		this.protocol = protocol;
 		this.traceId = traceId;
 		this.provider = provider;
 	}
@@ -73,6 +81,9 @@ public final class ModelEventEmitter {
 	}
 
 	public void emitCompleted(ModelResponse response) {
+		if (client != null) {
+			response.bindOrigin(client, protocol);
+		}
 		add(newBuilder(ModelEventType.COMPLETED).response(response));
 	}
 

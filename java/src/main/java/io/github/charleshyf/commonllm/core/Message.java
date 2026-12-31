@@ -7,14 +7,20 @@ import java.util.List;
 /**
  * 模型请求中的一条消息
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-12-31
  */
 public final class Message {
 
+	final ModelOrigin origin;
 	private final MessageRole role;
 	private final List<ContentPart> contentParts;
 
 	public Message(MessageRole role, List<ContentPart> contentParts) {
+		this(role, contentParts, null);
+	}
+
+	Message(MessageRole role, List<ContentPart> contentParts, ModelOrigin origin) {
+		this.origin = origin;
 		this.role = role;
 		this.contentParts = Collections.unmodifiableList(new ArrayList<>(contentParts));
 	}
