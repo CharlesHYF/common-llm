@@ -6,7 +6,7 @@
 
 import { isDeepStrictEqual } from "node:util";
 
-import { createError, isQuotaError } from "../../core/errors.js";
+import { createError, isQuotaError, recordTier } from "../../core/errors.js";
 import {
 	isRecord,
 	readArray,
@@ -501,16 +501,29 @@ export async function* convertResponsesStream(
 	const toolIndexes: Map<string, number> = new Map();
 	const pending = new Map<string, { callId: string | null; name: string | null; delta: string }>();
 	const snapshots = new Map<string, string>();
+	const closed = new Map<string, JsonRecord>();
+	const positions = new Map<string, number>();
 	const invalid = createError("PROVIDER_ERROR", "工具参数增量与终态不一致", context);
 	const startedSummaries: Set<string> = new Set();
 
 	let terminal: ModelResponse | undefined;
 	for await (const event of events) {
 		if (terminal) {
-			throw createError("PROVIDER_ERROR", "终态之后仍有响应事件", context);
+			invalid.info.message = "终态之后仍有响应事件";
+			throw invalid;
 		}
 
 		const eventType = readString(event, "type");
+
+		if (eventType?.startsWith("response.output_item.") || eventType?.startsWith("response.function_call_arguments.")) {
+			const item = readRecord(event, "item");
+			const identity = readString(item, "id") ?? readString(event, "item_id");
+			const position = readNumber(event, "output_index");
+			if (identity && position != null && (!item.type || item.type === "function_call")) {
+				const matches = (positions.get(identity) ?? position) === position;
+				positions.set(identity, matches ? position : -1);
+			}
+		}
 
 		if (eventType === "response.created") {
 			const response = readRecord(event, "response");
@@ -583,7 +596,7 @@ export async function* convertResponsesStream(
 			const identity = readString(event, "item_id") ?? "";
 			const toolIndex = toolIndexes.get(identity);
 			const call = pending.get(identity);
-			if (!call || snapshots.has(identity) || call.delta.length + delta.length > 1048576) {
+			if (!call || snapshots.has(identity) || closed.has(identity) || call.delta.length + delta.length > 1048576) {
 				throw invalid;
 			}
 
@@ -604,26 +617,57 @@ export async function* convertResponsesStream(
 
 			const identity = readString(item, "id") ?? readString(event, "item_id");
 			const snapshot = readString(item, "arguments") ?? readString(event, "arguments");
-			if (!identity || !snapshot || (snapshots.has(identity) && snapshots.get(identity) !== snapshot)) {
+			if (!identity || !snapshot || snapshot.length > 1048576) {
 				throw invalid;
 			}
 
-			snapshots.set(identity, snapshot);
+			if (eventType === "response.output_item.done") {
+				if (closed.has(identity) || closed.size >= 1024) {
+					throw invalid;
+				}
+
+				closed.set(identity, item);
+			} else {
+				if (snapshots.has(identity) || snapshots.size >= 1024) {
+					throw invalid;
+				}
+
+				snapshots.set(identity, snapshot);
+			}
 		}
 
 		if (eventType === "response.completed" || eventType === "response.incomplete") {
 			const rawResponse = readRecord(event, "response");
+			const execution = invalid.info.execution;
+			if (execution) {
+				execution.dispatch = "sent";
+				execution.vendorFinishReason = readString(rawResponse, "status");
+				recordTier(execution, rawResponse.service_tier);
+				if (isRecord(rawResponse.usage)) {
+					execution.usage = convertResponsesUsage(rawResponse.usage);
+				}
+			}
+
 			if (eventType !== "response." + rawResponse.status) {
 				throw invalid;
 			}
 
-			if (eventType === "response.completed" && (pending.size || snapshots.size)) {
-				for (const row of readArray(rawResponse, "output")) {
+			if (eventType === "response.completed" && (pending.size || snapshots.size || closed.size)) {
+				const seen = new Set<string>();
+				for (const [position, row] of readArray(rawResponse, "output").entries()) {
 					if (!isRecord(row) || row.type !== "function_call") {
 						continue;
 					}
 
 					const identity = readString(row, "id") ?? "";
+					const done = closed.get(identity);
+					if (seen.has(identity) || (positions.get(identity) ?? position) !== position
+						|| (done && (done.call_id !== row.call_id || done.name !== row.name || (done.status != null && done.status !== "completed")))) {
+						throw invalid;
+					}
+
+					seen.add(identity);
+					closed.delete(identity);
 					const call = pending.get(identity);
 					if ((call?.callId && call.callId !== row.call_id) || (call?.name && call.name !== row.name)) {
 						throw invalid;
@@ -631,7 +675,7 @@ export async function* convertResponsesStream(
 
 					try {
 						const actual = parseArgumentObject(readString(row, "arguments") ?? "");
-						for (const sample of [call?.delta, snapshots.get(identity)]) {
+						for (const sample of [call?.delta, snapshots.get(identity), readString(done, "arguments")]) {
 							if (sample && !isDeepStrictEqual(parseArgumentObject(sample), actual)) {
 								throw invalid;
 							}
@@ -644,7 +688,7 @@ export async function* convertResponsesStream(
 					snapshots.delete(identity);
 				}
 
-				if (pending.size || snapshots.size) {
+				if (pending.size || snapshots.size || closed.size) {
 					throw invalid;
 				}
 			}
