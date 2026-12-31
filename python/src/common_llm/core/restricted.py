@@ -36,7 +36,7 @@ _DISABLED = (
     "tool_suggest", "apply_patch_freeform", "js_repl", "web_search_request", "request_rule", "memories",
 )
 _MAX_IMAGE = 10 * 1024 * 1024
-_AUTH_CODES = ("invalid_api_key", "authentication_error", "authentication_failed", "unauthorized", "authenticationFailed")
+_AUTH_CODES = ("invalid_api_key", "authentication_error", "authentication_failed", "cloud_credential_error", "unauthorized", "authenticationFailed")
 _BILLING_CODES = ("insufficient_balance", "credit_balance_exhausted", "billing_error")
 _QUOTA_CODES = (
     "insufficient_quota", "organization_spend_limit_exceeded", "organization_usage_limit_exceeded",
@@ -44,7 +44,10 @@ _QUOTA_CODES = (
 )
 _USAGE_CODES = ("usageLimitExceeded", "usage_limit_reached")
 _RATE_CODES = ("rate_limit_exceeded", "rate_limit_error", "rateLimitExceeded", "rate_limit")
-_KNOWN_CODES = _AUTH_CODES + _BILLING_CODES + _QUOTA_CODES + _USAGE_CODES + _RATE_CODES
+_PERMISSION_CODES = ("oauth_org_not_allowed", "account_on_hold", "verification_required")
+_OTHER_CODES = ("overloaded", "invalid_request", "server_error", "max_output_tokens")
+_SPECIFIC_CODES = _AUTH_CODES + _BILLING_CODES + _QUOTA_CODES + _USAGE_CODES + _PERMISSION_CODES + ("model_not_found",)
+_KNOWN_CODES = _SPECIFIC_CODES + _RATE_CODES + _OTHER_CODES
 
 
 def _build_turn(request: AgentRequest, settings: AgentSettings) -> dict[str, Any]:
@@ -230,9 +233,9 @@ def _count(row: dict[str, Any], key: str) -> int | None:
     return value if type(value) is int and value >= 0 else None
 
 
-def _claude_error_code(code: object, message: str) -> str | None:
+def _claude_error_code(code: object, message: str, previous: str | None) -> str | None:
     text = message.lower()
-    if code in _AUTH_CODES + _BILLING_CODES + _QUOTA_CODES + _USAGE_CODES:
+    if code in _SPECIFIC_CODES:
         return str(code)
 
     if is_login_error(text) or "invalid api key" in text or "invalid x-api-key" in text:
@@ -241,13 +244,22 @@ def _claude_error_code(code: object, message: str) -> str | None:
     if "credit balance is too low" in text or "insufficient balance" in text:
         return "insufficient_balance"
 
-    if "hit your limit" in text or "hit your usage limit" in text or "usage limit reached" in text:
-        return "usage_limit_reached"
+    if previous in _SPECIFIC_CODES:
+        return previous
 
-    if code in _RATE_CODES:
+    for phrase in ("hit your limit", "hit your usage limit", "hit your session limit", "hit your weekly limit", "usage limit reached"):
+        if phrase in text:
+            return "usage_limit_reached"
+
+    if code in _RATE_CODES or code in _OTHER_CODES:
         return str(code)
 
-    return None
+    return previous
+
+
+def _claude_status(packet: dict[str, Any], previous: int | None) -> int | None:
+    value = _count(packet, "api_error_status")
+    return value if value is not None and 400 <= value <= 599 else previous
 
 
 class _Conversation:
@@ -324,14 +336,12 @@ class _Conversation:
         message = str(detail.get("message") or packet.get("errors") or packet.get("result") or "")
         status = None
         if self.settings.name == "claude_code":
-            status = _count(packet, "api_error_status") or self.claude_status
-            if status is not None and not 400 <= status <= 599:
-                status = None
+            status = _claude_status(packet, self.claude_status)
 
             if detail is not packet and code is None:
                 code = detail.get("type")
 
-            code = _claude_error_code(code, message) or self.claude_error
+            code = _claude_error_code(code, message, self.claude_error)
 
         category = ErrorCategory.PROVIDER_ERROR
         description = "CLI 明确返回任务失败"
@@ -339,12 +349,18 @@ class _Conversation:
         if code in _AUTH_CODES or code == 401 or status == 401 or is_login_error(message):
             category = ErrorCategory.AUTH_FAILED
             description = "CLI 登录失效或 API 密钥无效"
-        elif code in _BILLING_CODES:
+        elif code in _BILLING_CODES or status == 402:
             category = ErrorCategory.QUOTA_EXCEEDED
             description = "CLI 账户余额不足或账单受限"
         elif code in _QUOTA_CODES:
             category = ErrorCategory.QUOTA_EXCEEDED
             description = "CLI 账户额度或预算耗尽"
+        elif code in _PERMISSION_CODES or status == 403:
+            category = ErrorCategory.PERMISSION_DENIED
+            description = "CLI 账户无权执行本次请求"
+        elif code == "model_not_found" or status == 404:
+            category = ErrorCategory.MODEL_UNAVAILABLE
+            description = "CLI 请求的模型不可用"
         elif availability.status == "blocked" or code in _USAGE_CODES:
             category = ErrorCategory.QUOTA_EXCEEDED
             description = "CLI 使用额度已达上限"
@@ -441,8 +457,9 @@ class _Conversation:
                 raise self.denied
 
             if packet.get("type") == "assistant":
-                self.claude_error = _claude_error_code(packet.get("error"), "")
-                self.claude_status = _count(packet, "api_error_status")
+                # 同一回复的多个内容块可能只有一块携带失败原因。
+                self.claude_error = _claude_error_code(packet.get("error"), "", self.claude_error)
+                self.claude_status = _claude_status(packet, self.claude_status)
                 continue
 
             if packet.get("type") != "result":
