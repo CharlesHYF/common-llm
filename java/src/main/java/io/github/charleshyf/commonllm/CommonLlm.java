@@ -7,6 +7,9 @@ import io.github.charleshyf.commonllm.agents.claudecode.ClaudeModelCatalog;
 import io.github.charleshyf.commonllm.agents.codex.CodexAgentClient;
 import io.github.charleshyf.commonllm.agents.codex.CodexProbe;
 import io.github.charleshyf.commonllm.core.CatalogPages;
+import io.github.charleshyf.commonllm.core.QuotaSnapshot;
+import io.github.charleshyf.commonllm.core.QuotaWatch;
+import io.github.charleshyf.commonllm.core.JsonSupport;
 import io.github.charleshyf.commonllm.config.AgentConfig;
 import io.github.charleshyf.commonllm.config.CommonLlmConfig;
 import io.github.charleshyf.commonllm.config.ConfigProvider;
@@ -344,6 +347,74 @@ public final class CommonLlm implements AutoCloseable {
 
 		if (generation != currentGeneration()) {
 			throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "模型查询期间配置已失效", null);
+		}
+
+		return results;
+	}
+
+	public QuotaWatch watchQuota(String provider) {
+		ClientGeneration generation = currentGeneration();
+		generation.getAgentClient(provider);
+		return new QuotaWatch(provider, () -> !isClosed && generation == currentGeneration);
+	}
+
+	public QuotaSnapshot getQuota(String sourceType, String provider) {
+		return getQuota(sourceType, provider, "isolated");
+	}
+
+	public QuotaSnapshot getQuota(String sourceType, String provider, String scope) {
+		ClientGeneration generation = acquireGeneration();
+
+		try {
+			if (!"current_account".equals(scope) && !"isolated".equals(scope)) {
+				throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "额度作用域无效", provider);
+			}
+
+			if ("api".equals(sourceType)) {
+				generation.getModelClient(provider);
+				return QuotaSnapshot.empty(provider, sourceType, null);
+			}
+
+			if (!"cli".equals(sourceType)) {
+				throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "额度来源无效", provider);
+			}
+
+			generation.getAgentClient(provider);
+			AgentConfig config = generation.config.getAgents().get(provider);
+			var watch = new QuotaWatch(provider, () -> !isClosed && generation == currentGeneration);
+
+			if ("current_account".equals(scope) && "codex".equals(provider) && AgentConfig.AUTH_MODE_CLI_EXISTING_SESSION.equals(config.getAuthMode())) {
+				watch.observe(JsonSupport.toMap(CodexProbe.readLimits(config, options.getEnvironment())), "");
+			}
+
+			return watch.snapshot();
+		} finally {
+			generation.release();
+		}
+	}
+
+	public QuotaSnapshot refreshQuota(String sourceType, String provider, String scope) {
+		return getQuota(sourceType, provider, scope);
+	}
+
+	public List<QuotaSnapshot> listQuotas(String scope) {
+		ClientGeneration generation = currentGeneration();
+		List<QuotaSnapshot> results = new ArrayList<>();
+
+		for (String kind : List.of("api", "cli")) {
+			Set<String> names = "api".equals(kind) ? generation.modelClients.keySet() : generation.agentClients.keySet();
+
+			for (String provider : names) {
+				try {
+					results.add(getQuota(kind, provider, scope));
+				} catch (CommonLlmException error) {
+					results.add(QuotaSnapshot.empty(provider, kind, error.getCategory().name()));
+				}
+			}
+		}
+
+		if (generation != currentGeneration()) {
+			throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "额度查询配置已失效", null);
 		}
 
 		return results;
