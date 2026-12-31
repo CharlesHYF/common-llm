@@ -268,7 +268,12 @@ public final class RestrictedRun {
 			}
 
 			if (value == '\n') {
-				return JsonSupport.mapper().readTree(buffer.toByteArray());
+				JsonNode packet = JsonSupport.mapper().readTree(buffer.toByteArray());
+				if ("remoteControl/status/changed".equals(packet.path("method").asText()) && !"disabled".equals(packet.path("params").path("status").asText())) {
+					throw denied();
+				}
+
+				return packet;
 			}
 
 			buffer.write(value);
@@ -324,17 +329,23 @@ public final class RestrictedRun {
 
 		for (Map.Entry<String, JsonNode> option : options.properties()) {
 			String key = option.getKey();
-			if (config.has(key) && !option.getValue().equals(config.get(key))) {
-				throw denied();
-			}
-
-			int index = key.indexOf('.');
-			if (index > 0 && config.has(key.substring(0, index))) {
-				JsonNode section = config.get(key.substring(0, index));
-				String name = key.substring(index + 1);
-				if (!section.isObject() || (section.has(name) && !option.getValue().equals(section.get(name)))) {
+			JsonNode section = config;
+			while (true) {
+				if (section.has(key) && !option.getValue().equals(section.get(key))) {
 					throw denied();
 				}
+
+				int index = key.indexOf('.');
+				if (index < 0 || !section.has(key.substring(0, index))) {
+					break;
+				}
+
+				section = section.get(key.substring(0, index));
+				if (!section.isObject()) {
+					throw denied();
+				}
+
+				key = key.substring(index + 1);
 			}
 		}
 	}
@@ -521,6 +532,11 @@ public final class RestrictedRun {
 			throw denied();
 		}
 
+		String actual = JsonSupport.textOrNull(start, "model");
+		if (request.getModel() != null && !request.getModel().equals(actual) && (request.getModelInfo() == null || !request.getModelInfo().id().equals(actual))) {
+			throw denied();
+		}
+
 		task.put("threadId", threadId);
 		if (execution.getRequestedServiceTier() != null) {
 			task.put("serviceTierForTurn", execution.getRequestedServiceTier());
@@ -545,7 +561,7 @@ public final class RestrictedRun {
 			JsonNode packet = read();
 			String method = packet.path("method").asText("");
 			JsonNode event = packet.path("params");
-			if (packet.has("id") || ("remoteControl/status/changed".equals(method) && !"disabled".equals(event.path("status").asText()))) {
+			if (packet.has("id")) {
 				throw denied();
 			}
 
