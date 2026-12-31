@@ -13,6 +13,12 @@ common-llm wraps three model APIs (OpenAI, Anthropic and Google Gemini) and two 
 
 It is a library, not an HTTP gateway or an agent orchestration framework: callers choose the provider and model explicitly, and the library does no automatic routing, billing or retry orchestration.
 
+## CLI fixes after v1.0.2
+
+- In `ephemeral` mode, Claude Code accepts inline PNG, JPEG and WebP images unless the model explicitly disables vision. The defaults are 90 images and 20,000,000 decoded bytes per request. Codex requires explicit vision support and accepts PNG and JPEG up to 4 MiB in total by default. Set `max_input_images` and `max_input_image_bytes` per agent.
+- A Claude Code result with `is_error=true` reports failure even when the subtype is `success`. The library preserves available usage, quota windows and the underlying error category.
+- With `auth_mode=api_key`, Codex uses `account/login/start` in a temporary home. The library checks the login response before creating the thread.
+
 ## Upgrading to v1.0.2
 
 - Locate Claude Code or Codex without starting a process. Use `discover_cli` in Python, `discoverCli` in TypeScript, `CommonLlm.discoverCli` in Java or `DiscoverCLI` in Go. Verify the executable before configuring its absolute path. Login checks and model queries are separate operations.
@@ -20,7 +26,7 @@ It is a library, not an HTTP gateway or an agent orchestration framework: caller
 - Duplicate model records use the more restrictive capabilities and context limits. Fast is independent of reasoning effort. A model that explicitly disables Fast also rejects equivalent priority settings before dispatch.
 - Execute tools only from a complete, validated terminal result. Truncated or filtered replies expose no executable calls. Invalid calls can now produce `PROVIDER_ERROR`. Use the runtime execution metadata to distinguish submission, failure confirmation, usage and the returned service tier. A missing receipt leaves the actual speed unknown.
 - API catalogs accept a per-page byte limit up to the 4 MiB default. A row without a usable ID increments the discarded row count. Incomplete pages or ambiguous capabilities still require checking the catalog status.
-- A Codex `ephemeral` request can carry optional tool definitions and inline PNG or JPEG images. The model must explicitly support image input. Decoded images together may occupy up to 4 MiB. Tool proposals use local IDs and require host validation and approval. No proposed tool runs inside the CLI.
+- Only Codex can propose tool calls in `ephemeral` mode. Proposal IDs are local to the run. The host validates, approves and executes each proposal.
 - When a stream breaks, inspect the error for the provider request ID, any observed usage and the dispatch state. Closing one stream or interrupting one run does not require closing the shared client. See [Python integration](python/README.md#单轮请求与模型目录) for a complete example.
 
 - Codex checks tool restrictions and the selected model before sending content. Provide the catalog entry when using an alias. Ephemeral runs report available rate-limit, quota window and billing details.

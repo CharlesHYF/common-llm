@@ -705,7 +705,9 @@ async def generate_or_none(llm: CommonLlm) -> str | None:
 
 OpenAI Responses 和 Chat Completions 会在 SDK 重试前检查错误体。`insufficient_quota`、`credit_balance_exhausted` 和组织、项目、密钥预算耗尽只请求一次，保留厂商错误码。普通 429 仍按 `max_retries` 处理。兼容端的 HTTP 402 与 `Insufficient Balance`、Anthropic 的 HTTP 402 与 `billing_error` 也会归入额度错误。仅凭 402 无法确定欠费原因，此时保留 `PROVIDER_ERROR`。
 
-## CLI 发现与受限调用（v1.0.2）
+## CLI 发现与受限调用
+
+> Claude Code 多图输入、图片上限配置、错误终态识别和 Codex 受限任务的密钥登录修复在 `v1.0.2` 标签之后加入。使用这些能力时，请复制包含修复的源码目录。
 
 Codex 发送正文或附件前会核对握手期间的限制通知、工具配置和指定型号。使用别名时请同时传入目录返回的模型信息，以便核实实际型号。临时执行会保留本轮确认的额度窗口和恢复时间。遇到冲突的工具快照或重复结束原因时，请停止执行整组工具，并从错误的执行信息读取可用的计量数据。
 

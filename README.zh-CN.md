@@ -13,6 +13,12 @@ common-llm 把 OpenAI、Anthropic、Google Gemini 三家模型 API，以及 Clau
 
 它是一个库，不是 HTTP 网关，也不是 Agent 编排框架：调用方显式指定 Provider 与模型，本库不做自动路由、计费或重试编排。
 
+## v1.0.2 标签之后的 CLI 修复
+
+- 在 `ephemeral` 模式下，Claude Code 支持内嵌 PNG、JPEG、WebP，默认最多 90 张，解码后合计最多 20000000 字节。模型未声明 `vision` 时允许读图，明确为 `false` 时拒绝。Codex 需要明确声明读图能力，支持 PNG、JPEG，默认合计最多 4 MiB。可为各 Agent 分别配置 `max_input_images` 和 `max_input_image_bytes`。
+- Claude Code 返回 `subtype=success` 且 `is_error=true` 时按失败处理，保留可得的用量、额度窗口和错误类别。
+- Codex 受限任务使用 API 密钥时，在临时目录内通过 `account/login/start` 登录。核对登录回执后才创建线程。
+
 ## 升级至 v1.0.2
 
 - Python 的 `discover_cli`、TypeScript 的 `discoverCli`、Java 的 `CommonLlm.discoverCli` 和 Go 的 `DiscoverCLI` 只读查找 Claude Code 或 Codex。宿主核准程序后再配置绝对路径，按需检查登录、查询模型。
@@ -20,7 +26,7 @@ common-llm 把 OpenAI、Anthropic、Google Gemini 三家模型 API，以及 Clau
 - 重复型号的能力与上下文上限取更严格的声明。Fast 和思考档位独立。模型明确禁止加速时，等效的优先等级也会在请求发出前被拒绝。
 - 只执行终态校验通过的整组工具调用。截断和过滤结果不提供可执行调用，非法调用可能返回 `PROVIDER_ERROR`。从运行时的执行信息读取派发状态、失败确认、用量及实际服务等级，缺失回执时保留未知。
 - API 目录单页字节上限默认 4 MiB，可按需降低。无有效 ID 的行单独计数。分页不完整或能力声明含糊时仍须检查目录状态。
-- Codex 的 `ephemeral` 模式支持单轮工具提案和内嵌 PNG、JPEG。读图需模型明确支持，图片解码后合计不超过 4 MiB。提案 ID 仅用于本地关联，由宿主校验、审批和执行。
+- 单轮工具提案仅限 Codex 的 `ephemeral` 模式，提案 ID 用于本轮关联，由宿主校验、审批和执行。
 - 断流时可从错误中提取厂商返回的请求标识、用量和派发证据。取消单个请求可关闭对应流或中断指定运行。接入示例见 [Python 单轮请求与模型目录](python/README.md#单轮请求与模型目录)。
 
 - Codex 在交付正文前核对工具限制和实际型号。使用别名时传入目录记录。临时任务保留可确认的限流、额度窗口与余额错误。

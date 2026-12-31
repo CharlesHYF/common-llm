@@ -793,6 +793,8 @@ fmt.Println(len(models.Data))
 | `agents.*.sandbox_mode` | `workspace-write` | Codex |
 | `agents.*.env_allowlist` | `[]` | 允许子进程继承的环境变量 |
 | `agents.*.max_concurrent_runs` | `4` | |
+| `agents.*.max_input_images` | Claude Code 90，Codex 不限张数 | `ephemeral` 单次图片数量上限，配置时须为正整数 |
+| `agents.*.max_input_image_bytes` | Claude Code 20000000，Codex 4194304 | `ephemeral` 单次图片解码后合计字节上限，配置时须为正整数 |
 | `agents.*.max_output_bytes` | `10485760` | 单次 run 标准输出累计上限 |
 | `agents.*.max_line_bytes` | `8388608` | 单行 JSONL 上限 |
 | `agents.*.max_tool_output_chars` | `4000` | `tool_completed.output` 截断长度（按码点） |
@@ -806,7 +808,7 @@ fmt.Println(len(models.Data))
 | 模型 API | 各 Provider 的 `api_key`；Anthropic 客户端不读取 `ANTHROPIC_*` 环境变量 |
 | Claude Code `api_key` | 子进程环境注入 `ANTHROPIC_API_KEY` |
 | Claude Code `cli_existing_session` | 复用本机 Claude Code 登录 |
-| Codex `api_key` | 以 `home_directory` 作为 `CODEX_HOME`，在其中调用 `account/login/start` 登录，不改写用户 `~/.codex` |
+| Codex 普通模式 `api_key` | 以 `home_directory` 作为 `CODEX_HOME`，在其中调用 `account/login/start` 登录，不改写用户 `~/.codex` |
 | Codex `cli_existing_session` | 复用本机 Codex 登录，启动时用 `account/read` 校验，未登录报 `AUTH_MISSING` |
 
 第三方产品不得复用用户的个人订阅登录（Claude.ai、ChatGPT 订阅），对外提供服务时请使用 API key；Claude Agent 按 Anthropic Commercial Terms 使用 API key。真实的 `common-llm.yaml` 与 `common-llm.json` 已在本目录 `.gitignore` 中忽略。
@@ -861,7 +863,9 @@ OpenAI Responses 和 Chat Completions 会在 SDK 重试前检查错误体。`ins
 
 图片生成补充：OpenAI 内容审核拒绝（如 `moderation_blocked`）为 `PROVIDER_ERROR`，不可重试，`vendorCode` 为厂商错误码；Gemini 响应中没有图片（如 `finishReason` 为 `IMAGE_SAFETY`）为 `PROVIDER_ERROR`，`vendorCode` 为 finishReason；对 Anthropic 调用图片生成或请求了路径不支持的字段为 `SDK_UNSUPPORTED_FEATURE`；输入图片无法识别 MIME 类型为 `CONFIG_INVALID`。
 
-## CLI 发现与受限调用（v1.0.2）
+## CLI 发现与受限调用
+
+> Claude Code 多图输入、图片上限配置、错误终态识别和 Codex 受限任务的密钥登录修复在 `v1.0.2` 标签之后加入。使用这些能力时，请复制包含修复的源码目录。
 
 Codex 发送正文或附件前会核对握手期间的限制通知、工具配置和指定型号。使用别名时请同时传入目录返回的模型信息，以便核实实际型号。临时执行会保留本轮确认的额度窗口和恢复时间。遇到冲突的工具快照或重复结束原因时，请停止执行整组工具，并从错误的执行信息读取可用的计量数据。
 
@@ -875,7 +879,11 @@ Codex 发送正文或附件前会核对握手期间的限制通知、工具配�
 ### 单轮请求与模型目录
 - API 目录单页默认最多 4194304 字节。通过 `CatalogOptions` 的 `MaxResponseBytes` 指定 1 至 4194304，例如 2097152。Go 中零值表示使用默认上限。仅丢弃无有效 ID 的记录时，`DiscardedRows` 计数增加。分页未完成或能力声明含糊时检查 `partial` 和告警。重复型号明确否定优先，档位取交集，已知容量取小值。
 - API 请求绑定 `ModelInfo` 时，所选模型的 `vision`、`file_input` 或 `tools` 明确为 false，会在发送对应的图片、文件或工具定义前返回 `SDK_UNSUPPORTED_FEATURE`。能力缺失时仍按协议校验，宿主自行决定是否放行。
-- 仅 Codex `ephemeral` 支持在 `AgentRequest` 传入 `Tools` 与 `Images`。`ModelInfo` 需绑定所选模型，读图要求 `vision=true`。提示词在前，多张 `core.ImageBase64Part` 按原顺序追加。只接受标准 Base64 的 PNG、JPEG，合计按解码后 4 MiB 限制。禁止引用外部 URL、文件或本地路径。`ephemeral_image` 专用于生图。
+- 在 `ephemeral` 模式下，用 `AgentRequest` 的 `Images` 传入多张 `core.ImageBase64Part`。提示词在前，图片按原顺序追加。只接受标准 Base64，禁止引用外部 URL、文件或本地路径。传入 `ModelInfo` 时须与所选模型匹配。
+- Claude Code 接受 PNG、JPEG、WebP。目录未声明 `vision` 时允许读图，明确为 `false` 时拒绝。默认最多 90 张，解码后合计最多 20 MB（20000000 字节）。Codex 只接受 PNG、JPEG，需明确声明 `vision=true`，默认合计最多 4 MiB。
+- 在 `agents.claude_code` 或 `agents.codex` 下分别设置 `max_input_images` 和 `max_input_image_bytes`。超限时在启动 CLI 前拒绝，服务端仍可能有更严格的限制。仅 Codex `ephemeral` 支持 `Tools`，`ephemeral_image` 专用于生图。
+- Claude Code 返回 `subtype=success` 且 `is_error=true` 时，任务失败。读取错误类别、用量和可得的额度窗口，区分未登录、余额不足、额度耗尽和临时限流。
+- Codex 受限任务在 `auth_mode=api_key` 时使用临时 `CODEX_HOME`。建线程前通过 `account/login/start` 登录并核对 `apiKey` 回执。登录失败时不发送正文或图片，结束后清理临时目录。
 - `ToolDefinition` 的名称必须唯一，参数定义须为对象类型。通过 [Codex App Server](https://developers.openai.com/codex/app-server/) 单轮 `outputSchema` 限制提案，成功时从 `result.ToolCalls` 读取本地 ID、名称和 JSON 对象字符串。库检查名称和 JSON 完整性，宿主按工具定义校验参数值、确认权限并执行。提案不会注册为 CLI 内置工具。
 - 取消单次 API 流使用 `context.WithCancel`，CLI 用 `agent.Interrupt(ctx, runID)`。保留发起请求时的客户端引用。断流先核对派发证据和用量，OpenAI 与 Anthropic 的 `RequestID` 在响应头可得时保留。Token 缺失记未知。关闭重试须将 `common.max_retries` 设为 0。
 
