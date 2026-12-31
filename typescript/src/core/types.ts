@@ -230,7 +230,18 @@ export type AgentName = "claude_code" | "codex";
 
 export type SandboxMode = "read-only" | "workspace-write" | "danger-full-access";
 
+export interface AgentArtifact {
+	threadId: string;
+	turnId: string;
+	itemId: string;
+	mediaType: string;
+	path: string;
+}
+
 export interface AgentRequest {
+	executionMode?: "standard" | "ephemeral" | "ephemeral_image";
+	scope?: "isolated" | "current_account";
+	outputDirectory?: string;
 	reasoning?: Reasoning | null;
 	modelInfo?: import("./catalog.js").ModelInfo | null;
 	agent: AgentName;
@@ -285,6 +296,8 @@ export interface AgentReasoningEvent extends AgentEventBase {
 }
 
 export interface AgentResult {
+	artifacts?: AgentArtifact[];
+	toolCalls?: ToolCall[];
 	execution?: ExecutionInfo;
 	firstTextMs?: number;
 	reasoningMs?: number;

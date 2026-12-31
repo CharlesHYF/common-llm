@@ -23,6 +23,7 @@ import { probeClaudeCode } from "./claude-code-probe.js";
 import { spawnMonitoredProcess } from "./claude-code-process.js";
 import { VERSION } from "../../version.js";
 
+import { executeRestricted } from "../../core/restricted.js";
 import { getLoginStatus } from "../../core/login.js";
 
 import type { LoginStatus } from "../../core/clients.js";
@@ -266,6 +267,35 @@ export class ClaudeCodeAgentClient implements AgentClient {
 	 * 执行一次 run：预检失败直接发 failed，运行中的事件经队列按顺序交给调用方
 	 */
 	private async *executeRun(request: AgentRequest, options: AgentRunOptions, state: ClaudeRunState): AsyncGenerator<AgentEvent> {
+		if ((request.executionMode ?? "standard") !== "standard" || request.outputDirectory != null || (request.scope ?? "isolated") !== "isolated") {
+			let release: (() => void) | undefined;
+			let acquired = false;
+			try {
+				if (this.isClosed || request.agent !== AGENT_NAME) {
+					throw createError("CONFIG_INVALID", "客户端关闭或程序不匹配");
+				}
+
+				validateAgentReasoning(request, this.config.native_options, this);
+				release = this.acquireRun?.();
+				this.limiter.acquire();
+				acquired = true;
+				this.runs.set(state.runId, state);
+				const signal = options.signal ? AbortSignal.any([options.signal, state.abortController.signal]) : state.abortController.signal;
+				yield* executeRestricted(request, this.config, this.environment, state.factory, signal);
+			} catch (error) {
+				yield state.factory.failed(this.toErrorInfo(error));
+			} finally {
+				if (acquired) {
+					this.runs.delete(state.runId);
+					this.limiter.release();
+				}
+
+				release?.();
+			}
+
+			return;
+		}
+
 		let prepared: PreparedRun;
 		let releaseRun: (() => void) | undefined;
 

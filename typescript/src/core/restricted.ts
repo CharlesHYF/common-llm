@@ -1,0 +1,494 @@
+/**
+ * 在独立目录运行受限 CLI，校验单轮任务的线程、工具限制和图片来源
+ * 创建日期：2026-12-31
+ * 修改日期：2026-12-31
+ */
+
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { constants } from "node:fs";
+import { lstat, mkdtemp, open, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, extname, isAbsolute, join } from "node:path";
+
+import { resolveTier } from "./catalog.js";
+import { createError, isCommonLlmError, recordTier } from "./errors.js";
+import { readRecord, readString } from "./json.js";
+import { buildIsolatedEnvironment, checkIdentity, readProbe, verifyProgram } from "./login.js";
+
+import type { AgentConfig } from "../config/types.js";
+import type { AgentEventFactory } from "./agent-support.js";
+import type { AgentArtifact, AgentEvent, AgentRequest, AgentUsage } from "./types.js";
+
+type Packet = Record<string, unknown>;
+
+const disabled = ["shell_tool", "unified_exec", "goals", "multi_agent", "multi_agent_v2", "view_image", "apps", "plugins", "tool_suggest", "apply_patch_freeform", "js_repl", "web_search_request", "request_rule", "memories"];
+const maxImage = 10 * 1024 * 1024;
+
+function denied(): never {
+	throw createError("SANDBOX_DENIED", "CLI 未满足受限执行要求");
+}
+
+function invalid(): never {
+	throw createError("CLI_PROTOCOL_ERROR", "受限 CLI 响应不完整");
+}
+
+async function validateLimits(request: AgentRequest, config: AgentConfig): Promise<string | null> {
+	const mode = request.executionMode;
+	const conflict = createError("CONFIG_INVALID", "受限模式与请求或配置冲突", { provider: request.agent });
+	if ((mode !== "ephemeral" && mode !== "ephemeral_image") || !["current_account", "isolated"].includes(request.scope ?? "isolated")
+		|| request.sessionId != null || request.permissionMode != null || (request.sandboxMode != null && request.sandboxMode !== "read-only")
+		|| request.workingDirectory || request.allowedTools?.length || request.envAllowlist?.length || Object.keys(request.nativeOptions ?? {}).length
+		|| Object.keys(config.native_options).length || config.allowed_tools.length || config.env_allowlist.length || !request.prompt?.trim()) {
+		throw conflict;
+	}
+
+	const reasoning = request.reasoning;
+	if (reasoning?.ultracode || reasoning?.includeContent || reasoning?.summaryMode || reasoning?.budgetTokens != null) {
+		throw createError("SDK_UNSUPPORTED_FEATURE", "受限模式仅支持速度和思考档位");
+	}
+
+	const folder = request.outputDirectory;
+	if (mode === "ephemeral_image") {
+		if (request.agent !== "codex" || !folder || !isAbsolute(folder) || !(await lstat(folder)).isDirectory()) {
+			throw conflict;
+		}
+
+		return realpath(folder);
+	}
+
+	if (folder != null) {
+		throw conflict;
+	}
+
+	return null;
+}
+
+async function saveImage(home: string, output: string, threadId: string, turnId: string, image: Packet): Promise<AgentArtifact> {
+	const source = readString(image, "savedPath");
+	const folder = join(home, "generated_images", threadId);
+	if (!source || !/^[\w-]+$/.test(threadId) || dirname(source) !== folder || extname(source) !== ".png" || await realpath(folder) !== folder) {
+		denied();
+	}
+
+	const info = await lstat(source);
+	if (!info.isFile() || info.nlink !== 1 || info.size <= 8 || info.size > maxImage || await realpath(output) !== output) {
+		denied();
+	}
+
+	const file = await open(source, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+	const bytes = Buffer.alloc(info.size);
+	try {
+		const current = await file.stat();
+		if (current.ino !== info.ino || current.dev !== info.dev || (await file.read(bytes)).bytesRead !== info.size || bytes.subarray(0, 8).toString("hex") !== "89504e470d0a1a0a") {
+			denied();
+		}
+	} finally {
+		await file.close();
+	}
+
+	const path = join(output, randomUUID() + ".png");
+	const target = await open(path, "wx", 0o600);
+	try {
+		await target.writeFile(bytes);
+	} catch (error) {
+		await rm(path, { force: true });
+		throw error;
+	} finally {
+		await target.close();
+	}
+
+	return {
+		threadId,
+		turnId,
+		itemId: String(image.id),
+		mediaType: "image/png",
+		path,
+	};
+}
+
+function count(value: unknown): number | null {
+	return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+function readUsage(row: Packet, claude: boolean): AgentUsage {
+	let input = count(claude ? row.input_tokens : row.inputTokens);
+	const output = count(claude ? row.output_tokens : row.outputTokens);
+	const cached = count(claude ? row.cache_read_input_tokens : row.cachedInputTokens);
+	const write = count(row.cache_creation_input_tokens);
+	if (claude && input !== null) {
+		input += (cached ?? 0) + (write ?? 0);
+	}
+
+	let total = count(row.totalTokens);
+	if (claude && input !== null && output !== null) {
+		total = input + output;
+	}
+
+	return {
+		inputTokens: input,
+		outputTokens: output,
+		cachedInputTokens: cached,
+		cacheWriteTokens: write,
+		reasoningTokens: count(row.reasoningOutputTokens),
+		totalTokens: total,
+		costUsd: null,
+		numTurns: null,
+	};
+}
+
+async function* readPackets(stream: AsyncIterable<Buffer>, config: AgentConfig): AsyncGenerator<Packet> {
+	let buffer = Buffer.alloc(0);
+	let remaining = config.max_output_bytes;
+	for await (const chunk of stream) {
+		remaining -= chunk.length;
+		if (remaining < 0) {
+			invalid();
+		}
+
+		buffer = Buffer.concat([buffer, chunk]);
+		let index = buffer.indexOf(10);
+		while (index !== -1) {
+			if (index > config.max_line_bytes) {
+				invalid();
+			}
+
+			yield JSON.parse(buffer.subarray(0, index).toString());
+			buffer = buffer.subarray(index + 1);
+			index = buffer.indexOf(10);
+		}
+
+		if (buffer.length > config.max_line_bytes) {
+			invalid();
+		}
+	}
+
+	invalid();
+}
+
+async function buildArgs(request: AgentRequest, program: string, env: NodeJS.ProcessEnv, signal: AbortSignal): Promise<string[]> {
+	if (request.agent === "codex") {
+		const features = "[analytics]\nenabled = false\n[features]\napps = false\nplugins = false\ntool_suggest = false\nimage_generation = ";
+		await writeFile(join(env.HOME!, "config.toml"), features + String(request.executionMode === "ephemeral_image") + "\n");
+		return ["app-server"];
+	}
+
+	const help = await readProbe(program, ["--help"], env, signal);
+	for (const option of ["--tools", "--no-session-persistence", "--strict-mcp-config", "--permission-mode"]) {
+		if (!help.split(/\s+/).includes(option)) {
+			throw createError("SDK_UNSUPPORTED_FEATURE", "CLI 未声明受限执行参数");
+		}
+	}
+
+	const args = ["--print", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json", "--no-session-persistence", "--tools", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--setting-sources", "", "--disable-slash-commands", "--permission-mode", "dontAsk"];
+	if (request.model) {
+		args.push("--model", request.model);
+	}
+
+	if (request.reasoning?.fast != null) {
+		args.push("--settings", JSON.stringify({ fastMode: request.reasoning.fast }));
+	}
+
+	if (request.reasoning?.effort) {
+		args.push("--effort", request.reasoning.effort);
+	}
+
+	return args;
+}
+
+export async function* executeRestricted(request: AgentRequest, config: AgentConfig, source: NodeJS.ProcessEnv, factory: AgentEventFactory, cancel: AbortSignal): AsyncGenerator<AgentEvent> {
+	const seconds = request.timeoutSeconds ?? config.timeout_seconds;
+	if (!(seconds > 0) || !Number.isFinite(seconds)) {
+		throw createError("CONFIG_INVALID", "超时时间无效");
+	}
+
+	const signal = AbortSignal.any([cancel, AbortSignal.timeout(Math.min(2147483647, Math.ceil(seconds * 1000)))]);
+	const home = await realpath(await mkdtemp(join(tmpdir(), "common-llm-")));
+	const execution = factory.execution;
+	try {
+		const output = await validateLimits(request, config);
+		const isClaude = request.agent === "claude_code";
+		const env = buildIsolatedEnvironment(home);
+		const program = await verifyProgram(request.agent, config, env, signal);
+		if (request.scope === "current_account") {
+			const status = await checkIdentity(request.agent, config, program, env, source, signal);
+			if (status.status !== "authenticated") {
+				throw createError("AUTH_FAILED", "指定 CLI 没有可用的本机登录");
+			}
+		} else {
+			env.CLAUDE_CONFIG_DIR = home;
+			if (config.auth_mode === "api_key" && config.api_key) {
+				env[isClaude ? "ANTHROPIC_API_KEY" : "CODEX_API_KEY"] = config.api_key;
+			}
+		}
+
+		const args = await buildArgs(request, program, env, signal);
+		execution.requestedServiceTier = resolveTier(request.reasoning, request.modelInfo, request.agent, request.agent);
+		if (isClaude && request.reasoning?.fast != null) {
+			execution.requestedServiceTier = request.reasoning.fast ? "fast" : "standard";
+		}
+
+		signal.throwIfAborted();
+		const child = spawn(program, args, {
+			cwd: home,
+			env,
+			stdio: ["pipe", "pipe", "ignore"],
+		});
+		const abort = (): void => {
+			child.stdout.destroy();
+			child.stdin.destroy();
+			child.kill("SIGKILL");
+		};
+		signal.addEventListener("abort", abort, { once: true });
+		const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
+		child.on("error", abort);
+		child.stdin.on("error", abort);
+		try {
+			const packets = readPackets(child.stdout, config);
+
+			const read = async (): Promise<Packet> => {
+				const next = await packets.next();
+				if (next.done || !next.value || typeof next.value !== "object") {
+					invalid();
+				}
+
+				return next.value;
+			};
+
+			const send = async (packet: Packet, task = false): Promise<void> => {
+				signal.throwIfAborted();
+				if (task) {
+					execution.dispatch = "unknown";
+				}
+
+				await new Promise<void>((resolve, reject) => child.stdin.write(JSON.stringify(packet) + "\n", (error) => error ? reject(error) : resolve()));
+				if (task) {
+					execution.dispatch = "sent";
+				}
+			};
+
+			const call = async (id: number, method: string, params: Packet): Promise<Packet> => {
+				await send({ id, method, params }, method === "turn/start");
+				while (true) {
+					const reply = await read();
+					if (reply.method && reply.id != null) {
+						denied();
+					}
+
+					if (reply.id === id) {
+						if (reply.error || !reply.result) {
+							invalid();
+						}
+
+						return readRecord(reply, "result");
+					}
+				}
+			};
+
+			yield factory.started(request.model ?? null, home);
+			let text = "";
+			let usage: AgentUsage | null = null;
+			let artifacts: AgentArtifact[] | undefined;
+			let success = false;
+			if (isClaude) {
+				await send({
+					type: "control_request",
+					request_id: "init",
+					request: { subtype: "initialize" },
+				});
+
+				let reply = await read();
+				while (reply.type === "system") {
+					reply = await read();
+				}
+
+				const response = readRecord(reply, "response");
+				if (reply.type !== "control_response" || response.request_id !== "init" || response.subtype !== "success") {
+					denied();
+				}
+
+				await send({
+					type: "user",
+					session_id: "",
+					parent_tool_use_id: null,
+					message: {
+						role: "user",
+						content: request.prompt,
+					},
+				}, true);
+
+				while (true) {
+					const packet = await read();
+					if (packet.type === "control_request" || (Array.isArray(packet.tools) && packet.tools.length)) {
+						denied();
+					}
+
+					if (packet.type === "result") {
+						if (packet.usage) {
+							const counts = readRecord(packet, "usage");
+							recordTier(execution, counts.speed);
+							usage = readUsage(counts, true);
+							yield factory.usage(usage);
+						}
+
+						execution.vendorFinishReason = readString(packet, "subtype");
+						success = packet.subtype === "success" && packet.is_error === false;
+						text = readString(packet, "result") ?? "";
+						break;
+					}
+				}
+			} else {
+				await call(1, "initialize", { clientInfo: { name: "common-llm", version: "1" } });
+				await send({ method: "initialized" });
+				if (request.scope === "current_account") {
+					const account = await call(2, "account/read", { refreshToken: false });
+					if (account.requiresOpenaiAuth && !account.account) {
+						throw createError("AUTH_FAILED", "CLI 未登录");
+					}
+				}
+
+				const options: Packet = {
+					"features.image_generation": !!output,
+					"tools.experimental_request_user_input.enabled": false,
+					"tools.update_plan.enabled": false,
+					web_search: "disabled",
+					mcp_servers: {},
+				};
+				for (const key of disabled) {
+					options["features." + key] = false;
+				}
+
+				const start = await call(3, "thread/start", {
+					model: request.model,
+					ephemeral: true,
+					sandbox: "read-only",
+					approvalPolicy: "never",
+					config: options,
+				});
+				const thread = readRecord(start, "thread");
+				const threadId = readString(thread, "id");
+				const sandbox = readRecord(start, "sandbox");
+				if (!threadId || thread.ephemeral !== true || sandbox.type !== "readOnly" || sandbox.networkAccess !== false
+					|| (start.approvalPolicy !== "never" && start.approvalPolicy !== "on-request")
+					|| [thread.turns, start.tools, start.dynamicTools].some((value) => value != null && (!Array.isArray(value) || value.length > 0))) {
+					denied();
+				}
+
+				const result = await call(4, "turn/start", {
+					threadId,
+					input: [{ type: "text", text: request.prompt, text_elements: [] }],
+					serviceTierForTurn: execution.requestedServiceTier,
+					effort: request.reasoning?.effort,
+				});
+				const turnId = readString(readRecord(result, "turn"), "id");
+				if (!turnId) {
+					invalid();
+				}
+
+				let imageId: string | null = null;
+				let image: Packet | null = null;
+				while (true) {
+					const packet = await read();
+					const method = readString(packet, "method");
+					const event = readRecord(packet, "params");
+					if ("id" in packet || (method === "remoteControl/status/changed" && event.status !== "disabled")) {
+						denied();
+					}
+
+					if (!method || !["turn/completed", "thread/tokenUsage/updated", "item/started", "item/completed"].includes(method)) {
+						continue;
+					}
+
+					if (event.threadId !== threadId) {
+						denied();
+					}
+
+					if (method === "turn/completed") {
+						const turn = readRecord(event, "turn");
+						if (turn.id !== turnId || !turn.status) {
+							invalid();
+						}
+
+						success = turn.status === "completed";
+						execution.vendorFinishReason = readString(turn, "status");
+						recordTier(execution, turn.serviceTier);
+						if (success && output) {
+							if (!image) {
+								invalid();
+							}
+
+							artifacts = [await saveImage(home, output, threadId, turnId, image)];
+						}
+
+						break;
+					}
+
+					if (event.turnId !== turnId) {
+						denied();
+					}
+
+					if (method === "thread/tokenUsage/updated") {
+						usage = readUsage(readRecord(readRecord(event, "tokenUsage"), "total"), false);
+						yield factory.usage(usage);
+						continue;
+					}
+
+					const block = readRecord(event, "item");
+					if (block.type === "agentMessage" && method === "item/completed") {
+						text = readString(block, "text") ?? "";
+					} else if (block.type === "imageGeneration" && output) {
+						const id = readString(block, "id");
+						if (image || !id) {
+							invalid();
+						}
+
+						if (method === "item/started" && !imageId) {
+							imageId = id;
+						} else if (method === "item/completed" && imageId === id && block.status === "completed") {
+							image = block;
+						} else {
+							invalid();
+						}
+					} else if (!["agentMessage", "userMessage", "reasoning"].includes(String(block.type))) {
+						denied();
+					}
+				}
+			}
+
+			if (!success) {
+				execution.failureConfirmed = true;
+				yield factory.failed(createError("PROVIDER_ERROR", "CLI 明确返回任务失败", { provider: request.agent }).info);
+				return;
+			}
+
+			const result = factory.buildResult({
+				finalText: text,
+				status: "completed",
+				usage,
+				exitCode: null,
+				error: null,
+			});
+			if (artifacts) {
+				result.artifacts = artifacts;
+			}
+
+			yield factory.completed(result);
+		} finally {
+			signal.removeEventListener("abort", abort);
+			abort();
+			await closed;
+		}
+	} catch (error) {
+		if (cancel.aborted) {
+			yield factory.cancelled();
+		} else if (signal.aborted) {
+			yield factory.failed(createError("TIMEOUT", "受限任务超时").info);
+		} else if (isCommonLlmError(error)) {
+			yield factory.failed(error.info);
+		} else {
+			yield factory.failed(createError("CLI_PROTOCOL_ERROR", "无法读取受限任务结果").info);
+		}
+	} finally {
+		await rm(home, { recursive: true, force: true });
+	}
+}
