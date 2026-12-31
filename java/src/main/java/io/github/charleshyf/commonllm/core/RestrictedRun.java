@@ -17,6 +17,7 @@ import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Executors;
@@ -46,6 +47,9 @@ public final class RestrictedRun {
 	private AgentUsage usage;
 	private AgentArtifact artifact;
 	private String text = "";
+	private final ObjectNode task = JsonSupport.newObject();
+	private final List<String> names = new ArrayList<>();
+	private final List<ToolCall> calls = new ArrayList<>();
 
 	private RestrictedRun(AgentConfig config, AgentRequest request, AgentEventEmitter emitter, AgentRunTracker tracker) {
 		this.config = config;
@@ -91,6 +95,7 @@ public final class RestrictedRun {
 		}
 
 		request.validateReasoning(Map.of(), client);
+		buildTurn(conflict);
 		Reasoning reasoning = request.getReasoning();
 		if (reasoning != null) {
 			if (Boolean.TRUE.equals(reasoning.getUltracode()) || reasoning.shouldIncludeContent() || reasoning.getBudgetTokens() != null || reasoning.getSummaryMode() != null) {
@@ -184,6 +189,7 @@ public final class RestrictedRun {
 			emitter.emit(AgentEvent.builder(AgentEventType.FAILED).error(failure));
 		} else {
 			AgentResult result = new AgentResult(emitter.getRunId(), null, AgentStatus.COMPLETED, text, null, usage, null, null);
+			result.withToolCalls(calls);
 			if (artifact != null) {
 				result.withArtifacts(List.of(artifact));
 			}
@@ -392,6 +398,87 @@ public final class RestrictedRun {
 		}
 	}
 
+	private void buildTurn(CommonLlmException conflict) {
+		Map<String, Boolean> flags = request.getModelInfo() == null ? Map.of() : request.getModelInfo().capabilities();
+		if ((!request.getTools().isEmpty() || !request.getImages().isEmpty()) && (!"codex".equals(request.getAgent()) || !"ephemeral".equals(request.getExecutionMode()))
+			|| (!request.getTools().isEmpty() && Boolean.FALSE.equals(flags.get("tools")))
+			|| (!request.getImages().isEmpty() && !Boolean.TRUE.equals(flags.get("vision")))) {
+			throw CommonLlmException.of(ErrorCategory.SDK_UNSUPPORTED_FEATURE, "当前模式或模型未开放所选能力", config.getName());
+		}
+
+		var inputs = task.putArray("input");
+		inputs.addObject().put("type", "text").put("text", request.getPrompt()).putArray("text_elements");
+		int remainingBytes = 4194304;
+		for (ContentPart image : request.getImages()) {
+			String encoded = image.getBase64();
+			String mime = image.getMimeType();
+			if (image.getType() != ContentPartType.IMAGE || image.getUrl() != null || (!"image/png".equals(mime) && !"image/jpeg".equals(mime))
+				|| encoded == null || encoded.isEmpty() || encoded.length() > 5592408) {
+				throw conflict;
+			}
+
+			try {
+				byte[] bytes = Base64.getDecoder().decode(encoded);
+				remainingBytes -= bytes.length;
+				if (remainingBytes < 0 || !Base64.getEncoder().encodeToString(bytes).equals(encoded)) {
+					throw conflict;
+				}
+			} catch (IllegalArgumentException malformed) {
+				throw conflict;
+			}
+
+			inputs.addObject().put("type", "image").put("url", "data:" + mime + ";base64," + encoded);
+		}
+
+		if (request.getTools().isEmpty()) {
+			return;
+		}
+
+		for (ToolDefinition tool : request.getTools()) {
+			if (tool.getName() == null || tool.getName().isBlank() || names.contains(tool.getName()) || !"object".equals(tool.getParameters().get("type")) || tool.getCacheControl() != null) {
+				throw conflict;
+			}
+
+			names.add(tool.getName());
+		}
+
+		ObjectNode schema = task.putObject("outputSchema").put("type", "object").put("additionalProperties", false);
+		schema.putArray("required").add("text").add("proposals");
+		ObjectNode fields = schema.putObject("properties");
+		fields.putObject("text").put("type", "string");
+		ObjectNode proposals = fields.putObject("proposals").put("type", "array");
+		proposals.put("description", "仅提议调用，直接回答时返回空数组。可选工具 " + JsonSupport.toTree(request.getTools()));
+		ObjectNode proposal = proposals.putObject("items").put("type", "object").put("additionalProperties", false);
+		proposal.putArray("required").add("name").add("arguments");
+		ObjectNode properties = proposal.putObject("properties");
+		properties.putObject("name").put("type", "string").set("enum", JsonSupport.toTree(names));
+		properties.putObject("arguments").put("type", "string").put("description", "符合工具参数定义的 JSON 对象字符串");
+	}
+
+	private void parseProposals(String turnId) throws IOException {
+		if (!ToolCall.isValidArguments(text)) {
+			throw invalid();
+		}
+
+		JsonNode reply = JsonSupport.mapper().readTree(text);
+		JsonNode proposals = reply.path("proposals");
+		if (reply.size() != 2 || !reply.path("text").isTextual() || !proposals.isArray() || proposals.size() > 1024) {
+			throw invalid();
+		}
+
+		for (JsonNode proposal : proposals) {
+			String name = proposal.path("name").textValue();
+			String arguments = proposal.path("arguments").textValue();
+			if (proposal.size() != 2 || !names.contains(name) || !ToolCall.isValidArguments(arguments)) {
+				throw invalid();
+			}
+
+			calls.add(new ToolCall(turnId + "-" + calls.size(), name, arguments, "local"));
+		}
+
+		text = reply.path("text").asText();
+	}
+
 	private void runCodex(Path home) throws IOException {
 		call(1, "initialize", Map.of("clientInfo", Map.of("name", "common-llm", "version", "1")));
 		send(Map.of("method", "initialized"), false);
@@ -434,9 +521,7 @@ public final class RestrictedRun {
 			throw denied();
 		}
 
-		ObjectNode task = JsonSupport.newObject();
 		task.put("threadId", threadId);
-		task.putArray("input").addObject().put("type", "text").put("text", request.getPrompt()).putArray("text_elements");
 		if (execution.getRequestedServiceTier() != null) {
 			task.put("serviceTierForTurn", execution.getRequestedServiceTier());
 		}
@@ -490,6 +575,10 @@ public final class RestrictedRun {
 				}
 
 				execution.recordTier(JsonSupport.textOrNull(turn, "serviceTier"));
+				if ("completed".equals(status) && !names.isEmpty()) {
+					parseProposals(turnId);
+				}
+
 				if ("completed".equals(status) && output != null) {
 					if (image == null) {
 						throw invalid();

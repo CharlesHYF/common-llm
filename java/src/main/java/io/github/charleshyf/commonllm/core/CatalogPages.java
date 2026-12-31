@@ -424,6 +424,17 @@ public final class CatalogPages {
 			}
 		}
 
+		if ("codex".equals(kind) && row.path("inputModalities").isArray()) {
+			boolean hasImage = false;
+			for (JsonNode modality : row.path("inputModalities")) {
+				if ("image".equals(modality.asText())) {
+					hasImage = true;
+				}
+			}
+
+			capabilities.put("vision", hasImage && capabilities.getOrDefault("vision", true));
+		}
+
 		if (!methods.isEmpty()) {
 			capabilities.put("embeddings", methods.contains("embedContent") || methods.contains("batchEmbedContents"));
 		}

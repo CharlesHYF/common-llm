@@ -15,6 +15,8 @@ public final class AgentRequest {
 
 	private final ModelInfo modelInfo;
 	private final Reasoning reasoning;
+	private final List<ToolDefinition> tools;
+	private final List<ContentPart> images;
 	private final String executionMode;
 	private final String scope;
 	private final String outputDirectory;
@@ -35,6 +37,8 @@ public final class AgentRequest {
 	private AgentRequest(Builder builder) {
 		this.modelInfo = builder.modelInfo;
 		this.reasoning = builder.reasoning;
+		this.tools = List.copyOf(builder.tools);
+		this.images = List.copyOf(builder.images);
 		this.executionMode = builder.executionMode;
 		this.scope = builder.scope;
 		this.outputDirectory = builder.outputDirectory;
@@ -119,7 +123,15 @@ public final class AgentRequest {
 	}
 
 	public boolean isRestricted() {
-		return !"standard".equals(executionMode) || !"isolated".equals(scope) || outputDirectory != null;
+		return !"standard".equals(executionMode) || !"isolated".equals(scope) || outputDirectory != null || !images.isEmpty() || !tools.isEmpty();
+	}
+
+	public List<ToolDefinition> getTools() {
+		return tools;
+	}
+
+	public List<ContentPart> getImages() {
+		return images;
 	}
 
 	public String getExecutionMode() {
@@ -194,6 +206,8 @@ public final class AgentRequest {
 	 */
 	public Builder toBuilder() {
 		Builder builder = new Builder();
+		builder.tools = tools;
+		builder.images = images;
 		builder.executionMode = executionMode;
 		builder.scope = scope;
 		builder.outputDirectory = outputDirectory;
@@ -233,6 +247,8 @@ public final class AgentRequest {
 	 */
 	public static final class Builder {
 
+		private List<ToolDefinition> tools = List.of();
+		private List<ContentPart> images = List.of();
 		private String executionMode = "standard";
 		private String scope = "isolated";
 		private String outputDirectory = null;
@@ -251,6 +267,16 @@ public final class AgentRequest {
 		private ApprovalHandler approvalHandler;
 
 		private Reasoning reasoning;
+
+		public Builder tools(List<ToolDefinition> values) {
+			tools = values;
+			return this;
+		}
+
+		public Builder images(List<ContentPart> values) {
+			images = values;
+			return this;
+		}
 
 		public Builder executionMode(String value) {
 			this.executionMode = value;

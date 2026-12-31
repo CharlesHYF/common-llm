@@ -13,6 +13,7 @@ import java.util.Map;
  */
 public final class AgentResult {
 
+	private List<ToolCall> toolCalls = List.of();
 	private List<AgentArtifact> artifacts = List.of();
 	private ExecutionInfo execution = new ExecutionInfo();
 
@@ -65,7 +66,7 @@ public final class AgentResult {
 	}
 
 	AgentResult withTiming(Long firstTextMs, Long reasoningMs, Long elapsedMs) {
-		return new AgentResult(runId, sessionId, status, finalText, events, usage, exitCode, error, reasoningParts, firstTextMs, reasoningMs, elapsedMs).withExecution(execution).withArtifacts(artifacts);
+		return new AgentResult(runId, sessionId, status, finalText, events, usage, exitCode, error, reasoningParts, firstTextMs, reasoningMs, elapsedMs).withExecution(execution).withArtifacts(artifacts).withToolCalls(toolCalls);
 	}
 
 	private AgentResult(String runId, String sessionId, AgentStatus status, String finalText, List<AgentEvent> events, AgentUsage usage, Integer exitCode, ErrorInfo error, List<AgentReasoningPart> parts, Long firstTextMs, Long reasoningMs, Long elapsedMs) {
@@ -87,7 +88,16 @@ public final class AgentResult {
 	 * 返回附带事件列表与退出码的新结果
 	 */
 	public AgentResult withEventsAndExitCode(List<AgentEvent> collectedEvents, Integer processExitCode) {
-		return new AgentResult(runId, sessionId, status, finalText, collectedEvents, usage, processExitCode, error, reasoningParts, firstTextMs, reasoningMs, elapsedMs).withExecution(execution).withArtifacts(artifacts);
+		return new AgentResult(runId, sessionId, status, finalText, collectedEvents, usage, processExitCode, error, reasoningParts, firstTextMs, reasoningMs, elapsedMs).withExecution(execution).withArtifacts(artifacts).withToolCalls(toolCalls);
+	}
+
+	public List<ToolCall> getToolCalls() {
+		return toolCalls;
+	}
+
+	AgentResult withToolCalls(List<ToolCall> values) {
+		toolCalls = List.copyOf(values);
+		return this;
 	}
 
 	public List<AgentArtifact> getArtifacts() {
@@ -142,6 +152,10 @@ public final class AgentResult {
 		if (!reasoningParts.isEmpty()) {
 			contractMap.put("reasoningParts", reasoningParts);
 		}
+		if (!toolCalls.isEmpty()) {
+			contractMap.put("toolCalls", toolCalls);
+		}
+
 		if (!artifacts.isEmpty()) {
 			contractMap.put("artifacts", artifacts);
 		}
