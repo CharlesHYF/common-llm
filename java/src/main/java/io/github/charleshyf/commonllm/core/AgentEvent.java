@@ -9,9 +9,22 @@ import java.util.Map;
 /**
  * Coding Agent 运行产生的单个事件
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-12-31
  */
 public final class AgentEvent {
+
+	private ExecutionInfo execution = new ExecutionInfo();
+
+	@com.fasterxml.jackson.annotation.JsonIgnore
+	public ExecutionInfo getExecution() {
+		return execution;
+	}
+
+	AgentEvent withExecution(ExecutionInfo value) {
+		execution = value;
+		return this;
+	}
+
 
 	private final AgentEventType type;
 	private final String traceId;

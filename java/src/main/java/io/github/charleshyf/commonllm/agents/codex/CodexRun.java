@@ -132,7 +132,9 @@ final class CodexRun {
 			initialize();
 			JsonNode threadResult = startOrResumeThread();
 			mapper.mapThreadResult(threadResult);
+			emitter.getExecution().recordDispatch("unknown");
 			JsonNode turnResult = connection.call("turn/start", buildTurnParams(), ErrorCategory.PROVIDER_ERROR);
+			emitter.getExecution().recordDispatch("sent");
 			mapper.setTurnId(JsonSupport.textOrNull(JsonSupport.fieldOrNull(turnResult, "turn"), "id"));
 
 			if (isCancelRequested) {
@@ -229,6 +231,7 @@ final class CodexRun {
 
 		if (reasoning != null) {
 			String tier = reasoning.resolveTier("codex", request.getModelInfo(), "codex");
+			emitter.getExecution().recordRequest(tier);
 			if (tier != null) {
 				params.put("serviceTierForTurn", tier);
 			}

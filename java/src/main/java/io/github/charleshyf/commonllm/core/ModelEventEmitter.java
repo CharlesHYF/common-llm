@@ -10,6 +10,20 @@ import java.util.Deque;
  */
 public final class ModelEventEmitter {
 
+	public ModelEventEmitter withRequestTier(String tier) {
+		execution.recordRequest(tier);
+		return this;
+	}
+
+
+	private ExecutionInfo execution = new ExecutionInfo();
+
+	@com.fasterxml.jackson.annotation.JsonIgnore
+	public ExecutionInfo getExecution() {
+		return execution;
+	}
+
+
 	private final Object client;
 	private final String protocol;
 	private final String traceId;
@@ -77,10 +91,12 @@ public final class ModelEventEmitter {
 	}
 
 	public void emitUsage(Usage usage) {
+		execution.usage = usage;
 		add(newBuilder(ModelEventType.USAGE).usage(usage));
 	}
 
 	public void emitCompleted(ModelResponse response) {
+		response.getExecution().recordRequest(execution.requestedServiceTier);
 		if (client != null) {
 			response.bindOrigin(client, protocol);
 		}
@@ -88,6 +104,17 @@ public final class ModelEventEmitter {
 	}
 
 	public void emitError(ErrorInfo error) {
+		ExecutionInfo failure = error.getExecution();
+		if (nextSequence > 0 || execution.usage != null) {
+			failure.dispatch = "sent";
+		}
+
+		failure.requestedServiceTier = execution.requestedServiceTier;
+		failure.hasOutput = execution.hasOutput;
+		if (failure.usage == null) {
+			failure.usage = execution.usage;
+		}
+
 		add(newBuilder(ModelEventType.ERROR).error(error));
 	}
 
@@ -112,6 +139,10 @@ public final class ModelEventEmitter {
 	}
 
 	private ModelEvent.Builder newBuilder(ModelEventType type) {
+		if (type == ModelEventType.TEXT_DELTA || type == ModelEventType.REASONING_DELTA || type == ModelEventType.TOOL_CALL_DELTA) {
+			execution.hasOutput = true;
+		}
+
 		return ModelEvent.builder(type, traceId, nextSequence, provider);
 	}
 

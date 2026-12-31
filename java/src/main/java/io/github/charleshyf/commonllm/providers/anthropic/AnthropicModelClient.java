@@ -93,10 +93,12 @@ public final class AnthropicModelClient implements ModelClient {
 			String requestId = readRequestId(rawResponse.headers());
 			ModelResponse response = AnthropicMessagesApi.mapMessage(provider, AnthropicMessagesApi.toNode(rawResponse.parse()), requestId, traceId, request.shouldIncludeRawResponse());
 			CallLogger.logModelCall(provider, model, elapsedMillis(startNanos), traceId, response.getUsage(), null);
+			response.getExecution().recordRequest(request.getReasoning() == null ? null : request.getReasoning().resolveTier("anthropic", request.getModelInfo(), provider));
 			return response.bindOrigin(this, "anthropic");
 		} catch (RuntimeException exception) {
 			CommonLlmException mappedException = mapException(exception, provider);
 			CallLogger.logModelCall(provider, model, elapsedMillis(startNanos), traceId, null, mappedException.getErrorInfo());
+			mappedException.getErrorInfo().getExecution().recordRequest(request.getReasoning() == null ? null : request.getReasoning().resolveTier("anthropic", request.getModelInfo(), provider));
 			throw mappedException;
 		}
 	}
@@ -116,7 +118,7 @@ public final class AnthropicModelClient implements ModelClient {
 			ModelRequestValidator.validateProtocolReasoning(request.getReasoning(), provider, "anthropic");
 			MessageCreateParams params = buildParams(request, model);
 			MessagesStreamSource source = new MessagesStreamSource(params, buildRequestOptions(request), provider, traceId);
-			return new ModelStream(new ModelEventEmitter(traceId, provider, this, "anthropic"), source);
+			return new ModelStream(new ModelEventEmitter(traceId, provider, this, "anthropic").withRequestTier(request.getReasoning() == null ? null : request.getReasoning().resolveTier("anthropic", request.getModelInfo(), provider)), source);
 		} catch (CommonLlmException exception) {
 			return ModelStream.failed(traceId, provider, exception.getErrorInfo());
 		}
@@ -319,6 +321,7 @@ public final class AnthropicModelClient implements ModelClient {
 				model = JsonSupport.textOrNull(messageNode, "model");
 				messageId = JsonSupport.textOrNull(messageNode, "id");
 				copyUsage(JsonSupport.fieldOrNull(messageNode, "usage"), false);
+				emitter.getExecution().recordUsage(AnthropicMessagesApi.mapUsage(JsonSupport.toTree(rawUsage)));
 				emitter.emitStarted(model, messageId);
 			} else if ("content_block_start".equals(eventType)) {
 				handleBlockStart(eventNode, emitter);
@@ -336,6 +339,7 @@ public final class AnthropicModelClient implements ModelClient {
 			} else if ("message_delta".equals(eventType)) {
 				stopReason = JsonSupport.textOrNull(JsonSupport.fieldOrNull(eventNode, "delta"), "stop_reason");
 				copyUsage(JsonSupport.fieldOrNull(eventNode, "usage"), true);
+				emitter.getExecution().recordUsage(AnthropicMessagesApi.mapUsage(JsonSupport.toTree(rawUsage)));
 			} else if ("message_stop".equals(eventType)) {
 				emitFinalEvents(emitter);
 			}
@@ -458,7 +462,7 @@ public final class AnthropicModelClient implements ModelClient {
 
 			Usage usage = AnthropicMessagesApi.mapUsage(JsonSupport.toTree(rawUsage));
 			emitter.emitUsage(usage);
-			emitter.emitCompleted(new ModelResponse(provider, model, messageId, contentParts, AnthropicMessagesApi.mapFinishReason(stopReason), stopReason, usage, traceId, requestId, null));
+			emitter.emitCompleted(new ModelResponse(provider, model, messageId, contentParts, AnthropicMessagesApi.mapFinishReason(stopReason), stopReason, usage, traceId, requestId, null).withActualTier(JsonSupport.textOrNull(JsonSupport.toTree(rawUsage), "speed")));
 		}
 
 		private ContentPart buildReasoningPart(PendingBlock block) {

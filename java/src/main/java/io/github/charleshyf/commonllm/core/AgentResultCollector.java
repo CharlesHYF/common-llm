@@ -95,9 +95,9 @@ public final class AgentResultCollector {
 
 		if (terminalEvent.getType() == AgentEventType.CANCELLED) {
 			ErrorInfo error = ErrorInfo.builder(ErrorCategory.CANCELLED, "Agent 运行已取消").provider(terminalEvent.getAgent()).build();
-			return new AgentResult(stream.getRunId(), sessionId, AgentStatus.CANCELLED, lastText, collectedEvents, lastUsage, null, error, List.copyOf(parts.values())).withTiming(firstText, reasoningMs, elapsed);
+			return new AgentResult(stream.getRunId(), sessionId, AgentStatus.CANCELLED, lastText, collectedEvents, lastUsage, null, error, List.copyOf(parts.values())).withTiming(firstText, reasoningMs, elapsed).withExecution(terminalEvent.getExecution());
 		}
 
-		return new AgentResult(stream.getRunId(), sessionId, AgentStatus.FAILED, lastText, collectedEvents, lastUsage, null, terminalEvent.getError(), List.copyOf(parts.values())).withTiming(firstText, reasoningMs, elapsed);
+		return new AgentResult(stream.getRunId(), sessionId, AgentStatus.FAILED, lastText, collectedEvents, lastUsage, null, terminalEvent.getError(), List.copyOf(parts.values())).withTiming(firstText, reasoningMs, elapsed).withExecution(terminalEvent.getExecution());
 	}
 }

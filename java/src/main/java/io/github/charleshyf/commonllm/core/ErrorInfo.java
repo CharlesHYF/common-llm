@@ -11,6 +11,19 @@ import java.util.List;
  */
 public final class ErrorInfo {
 
+	private ExecutionInfo execution = new ExecutionInfo();
+
+	@com.fasterxml.jackson.annotation.JsonIgnore
+	public ExecutionInfo getExecution() {
+		return execution;
+	}
+
+	ErrorInfo withExecution(ExecutionInfo value) {
+		execution = value;
+		return this;
+	}
+
+
 	private final Long availableAt;
 	private final String limit;
 	private final ErrorCategory category;
@@ -33,6 +46,12 @@ public final class ErrorInfo {
 		this.vendorCode = SecretMasker.mask(builder.vendorCode);
 		this.statusCode = builder.statusCode;
 		this.cause = SecretMasker.mask(builder.cause);
+		if (statusCode != null) {
+			execution.recordTerminal(null, true);
+		} else if (List.of(ErrorCategory.CONFIG_INVALID, ErrorCategory.AUTH_MISSING, ErrorCategory.CLI_NOT_FOUND, ErrorCategory.CLI_VERSION_UNSUPPORTED, ErrorCategory.SDK_UNSUPPORTED_FEATURE).contains(category)) {
+			execution.dispatch = "not_sent";
+			execution.failureConfirmed = true;
+		}
 	}
 
 	public static Builder builder(ErrorCategory category, String message) {

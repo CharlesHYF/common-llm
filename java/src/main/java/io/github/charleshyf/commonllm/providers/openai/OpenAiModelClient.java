@@ -87,9 +87,11 @@ public final class OpenAiModelClient implements ModelClient {
 			}
 
 			CallLogger.logModelCall(provider, model, elapsedMillis(startNanos), traceId, response.getUsage(), null);
+			response.getExecution().recordRequest(request.getReasoning() == null ? null : request.getReasoning().resolveTier("openai", request.getModelInfo(), provider));
 			return response.bindOrigin(this, isChatCompletions ? "chat" : "responses");
 		} catch (CommonLlmException exception) {
 			CallLogger.logModelCall(provider, model, elapsedMillis(startNanos), traceId, null, exception.getErrorInfo());
+			exception.getErrorInfo().getExecution().recordRequest(request.getReasoning() == null ? null : request.getReasoning().resolveTier("openai", request.getModelInfo(), provider));
 			throw exception;
 		}
 	}
@@ -121,7 +123,7 @@ public final class OpenAiModelClient implements ModelClient {
 				source = OpenAiResponsesApi.stream(client, params, requestOptions, provider, traceId, request.shouldIncludeRawResponse());
 			}
 
-			return new ModelStream(new ModelEventEmitter(traceId, provider, this, isChatCompletions ? "chat" : "responses"), source);
+			return new ModelStream(new ModelEventEmitter(traceId, provider, this, isChatCompletions ? "chat" : "responses").withRequestTier(request.getReasoning() == null ? null : request.getReasoning().resolveTier("openai", request.getModelInfo(), provider)), source);
 		} catch (CommonLlmException exception) {
 			return ModelStream.failed(traceId, provider, exception.getErrorInfo());
 		}

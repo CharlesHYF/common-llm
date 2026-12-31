@@ -168,7 +168,7 @@ final class AnthropicMessagesApi {
 		String stopReason = JsonSupport.textOrNull(messageNode, "stop_reason");
 		Usage usage = mapUsage(JsonSupport.fieldOrNull(messageNode, "usage"));
 		Map<String, Object> rawResponse = shouldIncludeRaw ? JsonSupport.toMap(messageNode) : null;
-		return new ModelResponse(provider, JsonSupport.textOrNull(messageNode, "model"), JsonSupport.textOrNull(messageNode, "id"), contentParts, mapFinishReason(stopReason), stopReason, usage, traceId, requestId, rawResponse);
+		return new ModelResponse(provider, JsonSupport.textOrNull(messageNode, "model"), JsonSupport.textOrNull(messageNode, "id"), contentParts, mapFinishReason(stopReason), stopReason, usage, traceId, requestId, rawResponse).withActualTier(JsonSupport.textOrNull(messageNode.path("usage"), "speed"));
 	}
 
 	/**

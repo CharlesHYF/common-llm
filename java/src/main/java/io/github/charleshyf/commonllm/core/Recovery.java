@@ -88,7 +88,7 @@ public record Recovery(String reason, String action, Long availableAt, boolean a
 			action = "check_billing";
 		}
 
-		boolean canRetry = !hasOutput && info.isRetriable() && info.getCategory() == ErrorCategory.RATE_LIMITED
+		boolean canRetry = !hasOutput && !info.getExecution().hasOutput && info.getExecution().usage == null && info.isRetriable() && info.getCategory() == ErrorCategory.RATE_LIMITED
 			&& (info.getAvailableAt() == null || info.getAvailableAt() <= Instant.now().getEpochSecond() + 60);
 		return new Recovery(reason, action, info.getAvailableAt(), canRetry);
 	}

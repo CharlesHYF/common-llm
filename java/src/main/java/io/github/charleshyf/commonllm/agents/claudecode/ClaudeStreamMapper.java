@@ -183,11 +183,13 @@ final class ClaudeStreamMapper {
 
 		if ("success".equals(subtype) && !JsonSupport.isTrue(message, "is_error")) {
 			String finalText = JsonSupport.textOrNull(message, "result");
+			emitter.getExecution().recordTerminal(subtype, false);
 			AgentResult result = new AgentResult(emitter.getRunId(), emitter.getSessionId(), AgentStatus.COMPLETED, finalText, null, usage, null, null, emitter.getReasoningParts());
 			emitter.emit(AgentEvent.builder(AgentEventType.COMPLETED).result(result));
 			return;
 		}
 
+		emitter.getExecution().recordTerminal(subtype, true);
 		emitter.emit(AgentEvent.builder(AgentEventType.FAILED).error(buildResultError(message, subtype)));
 	}
 

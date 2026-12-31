@@ -455,6 +455,9 @@ public final class ClaudeCodeAgentClient implements AgentClient {
 			this.prompt = request.getPrompt();
 			AgentEventBuffer buffer = new AgentEventBuffer(config.getMaxBufferedEvents());
 			this.emitter = new AgentEventEmitter(traceId, runId, ClaudeStreamMapper.AGENT, buffer);
+			if (request.getReasoning() != null && request.getReasoning().getFast() != null) {
+				emitter.getExecution().recordRequest(request.getReasoning().getFast() ? "fast" : "standard");
+			}
 			this.emitter.setReasoning(request.getReasoning());
 			this.mapper = new ClaudeStreamMapper(emitter, config.getMaxToolOutputChars());
 			this.stream = new BufferedAgentStream(runId, buffer, this::cancel);
@@ -467,7 +470,9 @@ public final class ClaudeCodeAgentClient implements AgentClient {
 			ProcessLimits limits = new ProcessLimits(config.getMaxOutputBytes(), config.getMaxLineBytes(), config.getMaxStderrBytes(), killGrace);
 			runTracker.register(runId, this::cancel, this::closeRun);
 			process = ManagedProcess.start(command, workingDirectory, processEnvironment, limits, this, ClaudeStreamMapper.AGENT);
+			emitter.getExecution().recordDispatch("unknown");
 			process.writeAndCloseStdin(prompt);
+			emitter.getExecution().recordDispatch("sent");
 
 			try {
 				scheduler.schedule(this::onTimeout, timeout.toMillis(), TimeUnit.MILLISECONDS);

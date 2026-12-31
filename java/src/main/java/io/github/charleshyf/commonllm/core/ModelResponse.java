@@ -14,6 +14,20 @@ import java.util.Map;
  */
 public final class ModelResponse {
 
+	public ModelResponse withActualTier(String value) {
+		execution.recordTier(value);
+		return this;
+	}
+
+
+	private ExecutionInfo execution = new ExecutionInfo();
+
+	@com.fasterxml.jackson.annotation.JsonIgnore
+	public ExecutionInfo getExecution() {
+		return execution;
+	}
+
+
 	private final String provider;
 	private final String model;
 	private final String id;
@@ -37,6 +51,10 @@ public final class ModelResponse {
 		this.contentParts = validateParts(contentParts, finishReason, provider);
 		this.finishReason = finishReason;
 		this.vendorFinishReason = vendorFinishReason;
+		execution.recordTerminal(vendorFinishReason, false);
+		execution.usage = usage;
+		execution.truncated = finishReason == FinishReason.LENGTH;
+		execution.filtered = finishReason == FinishReason.CONTENT_FILTER;
 		this.usage = usage;
 		this.traceId = traceId;
 		this.requestId = requestId;

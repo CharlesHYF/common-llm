@@ -13,6 +13,14 @@ import java.util.Set;
  */
 public final class AgentEventEmitter {
 
+	private ExecutionInfo execution = new ExecutionInfo();
+
+	@com.fasterxml.jackson.annotation.JsonIgnore
+	public ExecutionInfo getExecution() {
+		return execution;
+	}
+
+
 	private final String traceId;
 	private final String runId;
 	private final String agent;
@@ -69,6 +77,7 @@ public final class AgentEventEmitter {
 		this.traceId = traceId;
 		this.runId = runId;
 		this.agent = agent;
+		execution.dispatch = "not_sent";
 		this.buffer = buffer;
 	}
 
@@ -104,6 +113,15 @@ public final class AgentEventEmitter {
 			}
 
 			event = builder.build(traceId, runId, sessionId, nextSequence, agent);
+			if (event.getType() == AgentEventType.USAGE) {
+				execution.usage = event.getUsage();
+			}
+
+			if (event.getType() == AgentEventType.MESSAGE || event.getType() == AgentEventType.TOOL_STARTED || event.getType() == AgentEventType.REASONING_DELTA) {
+				execution.hasOutput = true;
+				execution.dispatch = "sent";
+			}
+
 			if (event.getType().isTerminal()) {
 				for (AgentReasoningPart part : parts.values()) {
 					if (completedParts.add(part.segmentId())) {
@@ -115,6 +133,19 @@ public final class AgentEventEmitter {
 				}
 
 				event = builder.build(traceId, runId, sessionId, nextSequence, agent);
+				event.withExecution(execution);
+				if (event.getError() != null) {
+					if ("not_sent".equals(execution.dispatch)) {
+						execution.failureConfirmed = true;
+					}
+
+					event.getError().withExecution(execution);
+				}
+
+				if (event.getResult() != null) {
+					event.getResult().withExecution(execution);
+				}
+
 				hasTerminalEvent = true;
 			}
 

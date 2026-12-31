@@ -60,7 +60,7 @@ import java.util.Set;
 /**
  * OpenAI Chat Completions 的请求组装、响应解析与流式映射
  * 创建日期：2026-11-16
- * 修改日期：2026-12-17
+ * 修改日期：2026-12-31
  */
 final class OpenAiChatApi {
 
@@ -213,7 +213,7 @@ final class OpenAiChatApi {
 		String vendorFinishReason = JsonSupport.textOrNull(choiceNode, "finish_reason");
 		Usage usage = OpenAiSupport.mapChatUsage(completionNode.get("usage"));
 		Map<String, Object> rawResponse = shouldIncludeRaw ? JsonSupport.toMap(completionNode) : null;
-		return new ModelResponse(provider, JsonSupport.textOrNull(completionNode, "model"), JsonSupport.textOrNull(completionNode, "id"), contentParts, mapFinishReason(vendorFinishReason), vendorFinishReason, usage, traceId, requestId, rawResponse);
+		return new ModelResponse(provider, JsonSupport.textOrNull(completionNode, "model"), JsonSupport.textOrNull(completionNode, "id"), contentParts, mapFinishReason(vendorFinishReason), vendorFinishReason, usage, traceId, requestId, rawResponse).withActualTier(JsonSupport.textOrNull(completionNode, "service_tier"));
 	}
 
 	static FinishReason mapFinishReason(String vendorFinishReason) {
@@ -425,6 +425,7 @@ final class OpenAiChatApi {
 		private boolean hasStarted;
 		private String vendorFinishReason;
 		private Usage usage;
+		private String actualTier;
 
 		private ChatStreamSource(OpenAIClient client, ChatCompletionCreateParams params, RequestOptions requestOptions, String provider, String traceId) {
 			this.client = client;
@@ -460,6 +461,10 @@ final class OpenAiChatApi {
 		}
 
 		private void handleChunk(JsonNode chunkNode, ModelEventEmitter emitter) {
+			if (chunkNode.hasNonNull("service_tier")) {
+				actualTier = JsonSupport.textOrNull(chunkNode, "service_tier");
+			}
+
 			validateChatHeader(chunkNode, provider);
 			if (!hasStarted) {
 				hasStarted = true;
@@ -472,6 +477,7 @@ final class OpenAiChatApi {
 
 			if (usageNode != null && usageNode.isObject()) {
 				usage = OpenAiSupport.mapChatUsage(usageNode);
+				emitter.getExecution().recordUsage(usage);
 			}
 
 			JsonNode choicesNode = chunkNode.get("choices");
@@ -618,7 +624,7 @@ final class OpenAiChatApi {
 			}
 
 			Usage finalUsage = usage == null ? Usage.empty() : usage;
-			emitter.emitCompleted(new ModelResponse(provider, model, responseId, contentParts, mapFinishReason(vendorFinishReason), vendorFinishReason, finalUsage, traceId, requestId, null));
+			emitter.emitCompleted(new ModelResponse(provider, model, responseId, contentParts, mapFinishReason(vendorFinishReason), vendorFinishReason, finalUsage, traceId, requestId, null).withActualTier(actualTier));
 		}
 
 		@Override

@@ -210,7 +210,7 @@ final class OpenAiResponsesApi {
 
 		Usage usage = OpenAiSupport.mapResponsesUsage(responseNode.get("usage"));
 		Map<String, Object> rawResponse = shouldIncludeRaw ? JsonSupport.toMap(responseNode) : null;
-		return new ModelResponse(provider, JsonSupport.textOrNull(responseNode, "model"), JsonSupport.textOrNull(responseNode, "id"), contentParts, finishReason, vendorFinishReason, usage, traceId, requestId, rawResponse);
+		return new ModelResponse(provider, JsonSupport.textOrNull(responseNode, "model"), JsonSupport.textOrNull(responseNode, "id"), contentParts, finishReason, vendorFinishReason, usage, traceId, requestId, rawResponse).withActualTier(JsonSupport.textOrNull(responseNode, "service_tier"));
 	}
 
 	private static FinishReason mapIncompleteReason(String incompleteReason) {
@@ -594,7 +594,15 @@ final class OpenAiResponsesApi {
 
 				emitter.emitCompleted(response);
 			} else if ("response.failed".equals(eventType) || "error".equals(eventType)) {
-				emitter.emitError(buildStreamError(eventNode));
+				ErrorInfo failure = buildStreamError(eventNode);
+				JsonNode failed = eventNode.path("response");
+				failure.getExecution().recordTerminal(JsonSupport.textOrNull(failed, "status"), true);
+				failure.getExecution().recordTier(JsonSupport.textOrNull(failed, "service_tier"));
+				if (failed.hasNonNull("usage")) {
+					failure.getExecution().recordUsage(OpenAiSupport.mapResponsesUsage(failed.get("usage")));
+				}
+
+				emitter.emitError(failure);
 			}
 		}
 

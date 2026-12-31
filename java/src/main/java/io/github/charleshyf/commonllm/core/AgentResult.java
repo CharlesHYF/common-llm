@@ -13,6 +13,19 @@ import java.util.Map;
  */
 public final class AgentResult {
 
+	private ExecutionInfo execution = new ExecutionInfo();
+
+	@com.fasterxml.jackson.annotation.JsonIgnore
+	public ExecutionInfo getExecution() {
+		return execution;
+	}
+
+	AgentResult withExecution(ExecutionInfo value) {
+		execution = value;
+		return this;
+	}
+
+
 	private final Long firstTextMs;
 	private final Long reasoningMs;
 	private final Long elapsedMs;
@@ -51,7 +64,7 @@ public final class AgentResult {
 	}
 
 	AgentResult withTiming(Long firstTextMs, Long reasoningMs, Long elapsedMs) {
-		return new AgentResult(runId, sessionId, status, finalText, events, usage, exitCode, error, reasoningParts, firstTextMs, reasoningMs, elapsedMs);
+		return new AgentResult(runId, sessionId, status, finalText, events, usage, exitCode, error, reasoningParts, firstTextMs, reasoningMs, elapsedMs).withExecution(execution);
 	}
 
 	private AgentResult(String runId, String sessionId, AgentStatus status, String finalText, List<AgentEvent> events, AgentUsage usage, Integer exitCode, ErrorInfo error, List<AgentReasoningPart> parts, Long firstTextMs, Long reasoningMs, Long elapsedMs) {
@@ -73,7 +86,7 @@ public final class AgentResult {
 	 * 返回附带事件列表与退出码的新结果
 	 */
 	public AgentResult withEventsAndExitCode(List<AgentEvent> collectedEvents, Integer processExitCode) {
-		return new AgentResult(runId, sessionId, status, finalText, collectedEvents, usage, processExitCode, error, reasoningParts, firstTextMs, reasoningMs, elapsedMs);
+		return new AgentResult(runId, sessionId, status, finalText, collectedEvents, usage, processExitCode, error, reasoningParts, firstTextMs, reasoningMs, elapsedMs).withExecution(execution);
 	}
 
 	public String getRunId() {

@@ -219,11 +219,13 @@ final class CodexEventMapper {
 		String status = JsonSupport.textOrNull(turn, "status");
 
 		if ("completed".equals(status)) {
+			emitter.getExecution().recordTerminal(status, false);
 			AgentResult result = new AgentResult(emitter.getRunId(), emitter.getSessionId(), AgentStatus.COMPLETED, finalText, null, usage, null, null, emitter.getReasoningParts());
 			emitter.emit(AgentEvent.builder(AgentEventType.COMPLETED).result(result));
 		} else if ("interrupted".equals(status)) {
 			emitter.emit(AgentEvent.builder(AgentEventType.CANCELLED));
 		} else {
+			emitter.getExecution().recordTerminal(status, true);
 			emitter.emit(AgentEvent.builder(AgentEventType.FAILED).error(buildTurnError(JsonSupport.fieldOrNull(turn, "error"))));
 		}
 	}
