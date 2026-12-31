@@ -1,6 +1,6 @@
 // OpenAI Chat Completions 的请求组装、响应映射与流式事件映射
 // 创建日期：2026-11-16
-// 修改日期：2026-12-17
+// 修改日期：2026-12-31
 
 package openai
 
@@ -395,6 +395,7 @@ func (c *Client) generateChat(ctx context.Context, request *core.ModelRequest, p
 	}
 
 	response := core.BuildModelResponse(c.config.Name, core.NonEmptyStringPtr(completion.Model), core.NonEmptyStringPtr(completion.ID), contentParts, mapChatFinishReason(choice.FinishReason), core.NonEmptyStringPtr(choice.FinishReason), usage, prepared.traceID, prepared.requestID())
+	response.Execution.RecordTier(string(completion.ServiceTier))
 
 	if request.IncludeRawResponse {
 		response.RawResponse = json.RawMessage(completion.RawJSON())
@@ -426,6 +427,7 @@ func (c *Client) streamChat(ctx context.Context, request *core.ModelRequest, pre
 	tools := []*chatToolAccumulator{}
 	finishReason := ""
 	var usage *core.Usage
+	var actualTier string
 
 	for stream.Next() {
 		chunk := stream.Current()
@@ -444,8 +446,13 @@ func (c *Client) streamChat(ctx context.Context, request *core.ModelRequest, pre
 			}
 		}
 
+		if chunk.ServiceTier != "" {
+			actualTier = string(chunk.ServiceTier)
+		}
+
 		if chunk.JSON.Usage.Valid() {
 			mapped := mapChatUsage(chunk.Usage)
+			builder.Execution.Usage = mapped
 			usage = &mapped
 		}
 
@@ -578,6 +585,7 @@ func (c *Client) streamChat(ctx context.Context, request *core.ModelRequest, pre
 	}
 
 	response := core.BuildModelResponse(c.config.Name, model, responseID, contentParts, mapChatFinishReason(finishReason), core.NonEmptyStringPtr(finishReason), finalUsage, builder.TraceID(), prepared.requestID())
+	response.Execution.RecordTier(actualTier)
 	yield(builder.Completed(response))
 }
 

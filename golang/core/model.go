@@ -488,6 +488,7 @@ type Usage struct {
 
 // ModelResponse 统一的模型调用响应。
 type ModelResponse struct {
+	Execution          *ExecutionInfo `json:"-"`
 	origin             *ModelOrigin
 	protocol           string
 	Provider           string          `json:"provider"`
@@ -587,9 +588,17 @@ func BuildModelResponse(provider string, model *string, responseID *string, cont
 		ToolCalls:          toolCalls,
 		FinishReason:       finishReason,
 		VendorFinishReason: vendorFinishReason,
-		Usage:              usage,
-		TraceID:            traceID,
-		RequestID:          requestID,
+		Execution: &ExecutionInfo{
+			Dispatch:           "sent",
+			FailureConfirmed:   BoolPtr(false),
+			VendorFinishReason: vendorFinishReason,
+			Truncated:          BoolPtr(finishReason == FinishLength),
+			Filtered:           BoolPtr(finishReason == FinishContentFilter),
+			Usage:              usage,
+		},
+		Usage:     usage,
+		TraceID:   traceID,
+		RequestID: requestID,
 	}
 }
 

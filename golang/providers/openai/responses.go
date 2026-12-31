@@ -458,6 +458,14 @@ func (c *Client) streamResponses(ctx context.Context, request *core.ModelRequest
 			return
 		case "response.failed", "error":
 			streamErr := streamFailure(c.config.Name, core.FirstNonEmpty(event.Code, string(event.Response.Error.Code)), core.FirstNonEmpty(event.Message, event.Response.Error.Message, "OpenAI 流式响应失败"), prepared.requestID())
+			streamErr.Info.Execution.Dispatch = "sent"
+			streamErr.Info.Execution.FailureConfirmed = core.BoolPtr(true)
+			streamErr.Info.Execution.VendorFinishReason = core.NonEmptyStringPtr(string(event.Response.Status))
+			streamErr.Info.Execution.RecordTier(string(event.Response.ServiceTier))
+			if event.Response.JSON.Usage.Valid() {
+				streamErr.Info.Execution.Usage = mapResponsesUsage(&event.Response)
+			}
+
 			yield(builder.ErrorEvent(streamErr))
 			return
 		}
@@ -522,7 +530,9 @@ func mapResponsesResponse(provider string, response *responses.Response, traceID
 		}
 	}
 
-	return core.BuildModelResponse(provider, core.NonEmptyStringPtr(response.Model), core.NonEmptyStringPtr(response.ID), contentParts, finishReason, vendorFinishReason, mapResponsesUsage(response), traceID, requestID)
+	mapped := core.BuildModelResponse(provider, core.NonEmptyStringPtr(response.Model), core.NonEmptyStringPtr(response.ID), contentParts, finishReason, vendorFinishReason, mapResponsesUsage(response), traceID, requestID)
+	mapped.Execution.RecordTier(string(response.ServiceTier))
+	return mapped
 }
 
 // mapResponsesReasoningItem 把 reasoning 输出条目映射为 reasoning 片段，多段 summary 以空行连接，summary 为空时 text 为 nil

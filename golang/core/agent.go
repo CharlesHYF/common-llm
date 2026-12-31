@@ -110,6 +110,7 @@ type AgentUsage struct {
 
 // AgentResult 一次 run 的结果。
 type AgentResult struct {
+	Execution      *ExecutionInfo       `json:"-"`
 	FirstTextMs    *int64               `json:"firstTextMs,omitempty"`
 	ReasoningMs    *int64               `json:"reasoningMs,omitempty"`
 	ElapsedMs      *int64               `json:"elapsedMs,omitempty"`
@@ -132,6 +133,7 @@ type FileChange struct {
 
 // AgentEvent Agent 流式事件，按 Type 决定哪些字段有效。
 type AgentEvent struct {
+	Execution        *ExecutionInfo `json:"-"`
 	Interrupted      bool
 	SegmentID        string
 	ParentToolUseID  *string
@@ -227,6 +229,7 @@ func (e AgentEvent) MarshalJSON() ([]byte, error) {
 
 // AgentEventBuilder 为同一个 run 组装事件，统一填写公共字段与递增序号。
 type AgentEventBuilder struct {
+	Execution        ExecutionInfo
 	IncludeReasoning bool
 	parts            []AgentReasoningPart
 	positions        map[string]int
@@ -241,9 +244,10 @@ type AgentEventBuilder struct {
 // NewAgentEventBuilder 创建事件组装器，序号从 0 开始。
 func NewAgentEventBuilder(agent string, traceID string, runID string) *AgentEventBuilder {
 	return &AgentEventBuilder{
-		agent:   agent,
-		traceID: traceID,
-		runID:   runID,
+		Execution: ExecutionInfo{Dispatch: "not_sent"},
+		agent:     agent,
+		traceID:   traceID,
+		runID:     runID,
 	}
 }
 
@@ -279,7 +283,23 @@ func (b *AgentEventBuilder) NewEvent(eventType AgentEventType) AgentEvent {
 
 // BuildResult 组装 AgentResult，携带当前会话 ID。
 func (b *AgentEventBuilder) BuildResult(status AgentStatus, finalText string, usage *AgentUsage, exitCode *int, errorInfo *ErrorInfo) *AgentResult {
+	if status == AgentStatusCompleted {
+		b.Execution.Dispatch = "sent"
+		b.Execution.FailureConfirmed = BoolPtr(false)
+	} else if status == AgentStatusFailed && b.Execution.Dispatch == "not_sent" {
+		b.Execution.FailureConfirmed = BoolPtr(true)
+	}
+
+	if usage != nil {
+		b.Execution.Usage = usage
+	}
+
+	if errorInfo != nil {
+		errorInfo.Execution = &b.Execution
+	}
+
 	return &AgentResult{
+		Execution:      &b.Execution,
 		ReasoningParts: b.parts,
 		RunID:          b.runID,
 		SessionID:      b.sessionID,

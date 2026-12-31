@@ -41,16 +41,17 @@ const (
 
 // ErrorInfo 跨语言统一的错误描述，序列化字段名与契约 JSON 一致。
 type ErrorInfo struct {
-	AvailableAt *int64        `json:"availableAt,omitempty"`
-	Limit       *string       `json:"limit,omitempty"`
-	Category    ErrorCategory `json:"category"`
-	Message     string        `json:"message"`
-	Provider    *string       `json:"provider"`
-	Retriable   bool          `json:"retriable"`
-	RequestID   *string       `json:"requestId"`
-	VendorCode  *string       `json:"vendorCode"`
-	StatusCode  *int          `json:"statusCode"`
-	Cause       *string       `json:"cause"`
+	Execution   *ExecutionInfo `json:"-"`
+	AvailableAt *int64         `json:"availableAt,omitempty"`
+	Limit       *string        `json:"limit,omitempty"`
+	Category    ErrorCategory  `json:"category"`
+	Message     string         `json:"message"`
+	Provider    *string        `json:"provider"`
+	Retriable   bool           `json:"retriable"`
+	RequestID   *string        `json:"requestId"`
+	VendorCode  *string        `json:"vendorCode"`
+	StatusCode  *int           `json:"statusCode"`
+	Cause       *string        `json:"cause"`
 }
 
 // Error 本库对外返回的错误类型，调用方可用 errors.As 提取 ErrorInfo。
@@ -62,7 +63,15 @@ type Error struct {
 
 // NewError 按分类创建错误，retriable 取该分类的默认值。
 func NewError(category ErrorCategory, message string, provider string) *Error {
+	execution := &ExecutionInfo{Dispatch: "unknown"}
+	switch category {
+	case CategoryConfigInvalid, CategorySDKUnsupportedFeature, CategoryAuthMissing, CategoryCLINotFound, CategoryCLIVersionUnsupported:
+		execution.Dispatch = "not_sent"
+		execution.FailureConfirmed = BoolPtr(true)
+	}
+
 	info := ErrorInfo{
+		Execution: execution,
 		Category:  category,
 		Message:   SanitizeText(message),
 		Retriable: IsCategoryRetriable(category),
@@ -95,6 +104,10 @@ func ErrorFromInfo(info ErrorInfo) *Error {
 // WithStatusCode 设置 HTTP 状态码或进程退出码。
 func (e *Error) WithStatusCode(statusCode int) *Error {
 	e.Info.StatusCode = IntPtr(statusCode)
+	e.Info.Execution = &ExecutionInfo{
+		Dispatch:         "sent",
+		FailureConfirmed: BoolPtr(true),
+	}
 	return e
 }
 

@@ -154,6 +154,7 @@ func (r *runExecution) execute() {
 		return
 	}
 
+	r.builder.Execution.Dispatch = "unknown"
 	go func() {
 		_ = process.WriteAndCloseStdin([]byte(r.plan.prompt))
 	}()
@@ -236,12 +237,14 @@ func (r *runExecution) buildTerminalEvent(process *agentruntime.Process, exitCod
 	}
 
 	if r.result != nil {
+		r.builder.Execution.VendorFinishReason = core.NonEmptyStringPtr(r.result.Subtype)
 		isSuccess := r.result.Subtype == "success" && (r.result.IsError == nil || !*r.result.IsError)
 
 		if isSuccess {
 			return agentruntime.TerminalCompleted(r.builder, finalText, r.usage, exitCodePtr)
 		}
 
+		r.builder.Execution.FailureConfirmed = core.BoolPtr(true)
 		return agentruntime.TerminalFailed(r.builder, r.buildResultError(r.result), finalText, r.usage, exitCodePtr)
 	}
 
@@ -258,6 +261,7 @@ func (r *runExecution) buildTerminalEvent(process *agentruntime.Process, exitCod
 
 // handleLine 解析一行 stream-json，非法 JSON 转为 raw_vendor_event 且不中断
 func (r *runExecution) handleLine(line []byte) {
+	r.builder.Execution.Dispatch = "sent"
 	var message claudeMessage
 	if err := json.Unmarshal(line, &message); err != nil {
 		r.queue.Push(agentruntime.RawVendorEvent(r.builder, "invalid_json", map[string]any{

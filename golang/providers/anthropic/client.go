@@ -106,6 +106,7 @@ func New(options Options) *Client {
 
 // preparedRequest 校验后的请求参数
 type preparedRequest struct {
+	tier        string
 	params      sdk.MessageNewParams
 	traceID     string
 	callOptions []option.RequestOption
@@ -125,6 +126,7 @@ func (c *Client) Generate(ctx context.Context, request *core.ModelRequest) (*cor
 	if err != nil {
 		commonErr := c.mapError(ctx, err)
 		callLogger.LogFailure(ctx, commonErr)
+		commonErr.Info.Execution.RequestedServiceTier = core.NonEmptyStringPtr(prepared.tier)
 		return nil, commonErr
 	}
 
@@ -152,6 +154,7 @@ func (c *Client) Generate(ctx context.Context, request *core.ModelRequest) (*cor
 
 	stopReason := string(message.StopReason)
 	response := core.BuildModelResponse(c.config.Name, core.NonEmptyStringPtr(message.Model), core.NonEmptyStringPtr(message.ID), contentParts, mapFinishReason(stopReason), core.NonEmptyStringPtr(stopReason), usage, prepared.traceID, prepared.requestID())
+	response.Execution.RecordTier(string(message.Usage.Speed))
 
 	if request.IncludeRawResponse {
 		response.RawResponse = json.RawMessage(message.RawJSON())
@@ -162,6 +165,7 @@ func (c *Client) Generate(ctx context.Context, request *core.ModelRequest) (*cor
 	}
 
 	callLogger.LogSuccess(ctx, usage)
+	response.Execution.RequestedServiceTier = core.NonEmptyStringPtr(prepared.tier)
 	response.BindOrigin(c.ModelOrigin(), "anthropic")
 	return response, nil
 }
@@ -177,6 +181,9 @@ func (c *Client) Stream(ctx context.Context, request *core.ModelRequest) iter.Se
 		builder := core.NewModelEventBuilder(c.config.Name, core.ResolveTraceID(traceID, c.ids))
 		builder.BindOrigin(c.ModelOrigin(), "anthropic")
 		prepared, err := c.prepare(request, builder.TraceID())
+		if prepared != nil {
+			builder.Execution.RequestedServiceTier = core.NonEmptyStringPtr(prepared.tier)
+		}
 
 		if err != nil {
 			commonErr := core.AsError(err, c.config.Name)
@@ -211,6 +218,7 @@ func (c *Client) stream(ctx context.Context, request *core.ModelRequest, prepare
 	toolCount := 0
 	stopReason := ""
 	counts := usageCounts{}
+	var actualSpeed string
 
 	for stream.Next() {
 		event := stream.Current()
@@ -220,6 +228,7 @@ func (c *Client) stream(ctx context.Context, request *core.ModelRequest, prepare
 			model = core.NonEmptyStringPtr(event.Message.Model)
 			messageID = core.NonEmptyStringPtr(event.Message.ID)
 			startUsage := event.Message.Usage
+			actualSpeed = string(startUsage.Speed)
 			counts = usageCounts{
 				input:         validCount(startUsage.JSON.InputTokens.Valid(), startUsage.InputTokens),
 				cacheCreation: validCount(startUsage.JSON.CacheCreationInputTokens.Valid(), startUsage.CacheCreationInputTokens),
@@ -227,6 +236,7 @@ func (c *Client) stream(ctx context.Context, request *core.ModelRequest, prepare
 				output:        validCount(startUsage.JSON.OutputTokens.Valid(), startUsage.OutputTokens),
 				thinking:      thinkingCount(startUsage.JSON.OutputTokensDetails.Valid(), startUsage.OutputTokensDetails),
 			}
+			builder.Execution.Usage = buildUsage(counts)
 
 			if !yield(builder.Started(model, messageID)) {
 				return
@@ -349,6 +359,7 @@ func (c *Client) stream(ctx context.Context, request *core.ModelRequest, prepare
 				output:        validCount(deltaUsage.JSON.OutputTokens.Valid(), deltaUsage.OutputTokens),
 				thinking:      thinkingCount(deltaUsage.JSON.OutputTokensDetails.Valid(), deltaUsage.OutputTokensDetails),
 			})
+			builder.Execution.Usage = buildUsage(counts)
 		case "message_stop":
 			contentParts := []core.ContentPart{}
 
@@ -376,6 +387,7 @@ func (c *Client) stream(ctx context.Context, request *core.ModelRequest, prepare
 			}
 
 			response := core.BuildModelResponse(c.config.Name, model, messageID, contentParts, mapFinishReason(stopReason), core.NonEmptyStringPtr(stopReason), usage, builder.TraceID(), prepared.requestID())
+			response.Execution.RecordTier(actualSpeed)
 			yield(builder.Completed(response))
 			return
 		}
@@ -510,6 +522,7 @@ func (c *Client) prepare(request *core.ModelRequest, traceID string) (*preparedR
 	}
 
 	prepared := &preparedRequest{
+		tier:    tier,
 		params:  params,
 		traceID: core.FirstNonEmpty(traceID, core.ResolveTraceID(request.TraceID, c.ids)),
 	}

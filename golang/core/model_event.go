@@ -76,6 +76,7 @@ func (e ModelEvent) MarshalJSON() ([]byte, error) {
 
 // ModelEventBuilder 为同一个流组装事件，统一填写 traceId、provider 与递增序号。
 type ModelEventBuilder struct {
+	Execution    ExecutionInfo
 	origin       *ModelOrigin
 	protocol     string
 	provider     string
@@ -102,6 +103,10 @@ func (b *ModelEventBuilder) TraceID() string {
 
 // newEvent 创建带公共字段的事件并递增序号
 func (b *ModelEventBuilder) newEvent(eventType ModelEventType) ModelEvent {
+	if eventType == ModelEventTextDelta || eventType == ModelEventToolCallDelta || eventType == ModelEventReasoningDelta {
+		b.Execution.HasOutput = true
+	}
+
 	event := ModelEvent{
 		Type:     eventType,
 		TraceID:  b.traceID,
@@ -151,6 +156,7 @@ func (b *ModelEventBuilder) ToolCallDelta(index int, callID *string, name *strin
 
 // UsageEvent 组装 usage 事件。
 func (b *ModelEventBuilder) UsageEvent(usage Usage) ModelEvent {
+	b.Execution.Usage = usage
 	event := b.newEvent(ModelEventUsage)
 	event.Usage = &usage
 
@@ -166,6 +172,7 @@ func (b *ModelEventBuilder) Completed(response *ModelResponse) ModelEvent {
 	}
 
 	if response != nil && b.origin != nil {
+		response.Execution.RequestedServiceTier = b.Execution.RequestedServiceTier
 		response.BindOrigin(b.origin, b.protocol)
 	}
 	event := b.newEvent(ModelEventCompleted)
@@ -178,6 +185,20 @@ func (b *ModelEventBuilder) Completed(response *ModelResponse) ModelEvent {
 func (b *ModelEventBuilder) ErrorEvent(err *Error) ModelEvent {
 	event := b.newEvent(ModelEventError)
 	info := err.Info
+	if info.Execution == nil {
+		info.Execution = &ExecutionInfo{Dispatch: "unknown"}
+	}
+
+	if event.Sequence > 0 || b.Execution.Usage != nil {
+		info.Execution.Dispatch = "sent"
+	}
+
+	info.Execution.RequestedServiceTier = b.Execution.RequestedServiceTier
+	info.Execution.HasOutput = b.Execution.HasOutput
+	if info.Execution.Usage == nil {
+		info.Execution.Usage = b.Execution.Usage
+	}
+
 	event.Error = &info
 
 	return event

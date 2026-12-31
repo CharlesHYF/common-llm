@@ -268,11 +268,14 @@ func (r *runExecution) runProtocol() error {
 		}
 	}
 
+	r.builder.Execution.RequestedServiceTier = core.NonEmptyStringPtr(r.plan.tier)
+	r.builder.Execution.Dispatch = "unknown"
 	rawTurn, err := r.call("turn/start", turnParams)
 	if err != nil {
 		return err
 	}
 
+	r.builder.Execution.Dispatch = "sent"
 	var started turnResult
 	if json.Unmarshal(rawTurn, &started) == nil && started.Turn.ID != "" && r.turnID == "" {
 		r.turnID = started.Turn.ID
@@ -532,12 +535,14 @@ func (r *runExecution) buildTerminalEvent(flowErr error, exitCode int) core.Agen
 	}
 
 	if r.hasTurnCompleted {
+		r.builder.Execution.VendorFinishReason = core.NonEmptyStringPtr(r.turnStatus)
 		switch r.turnStatus {
 		case "completed":
 			return agentruntime.TerminalCompleted(r.builder, r.finalText, usage, exitCodePtr)
 		case "interrupted":
 			return agentruntime.TerminalCancelled(r.builder, r.finalText, usage, exitCodePtr, core.AgentCodex)
 		default:
+			r.builder.Execution.FailureConfirmed = core.BoolPtr(true)
 			return agentruntime.TerminalFailed(r.builder, r.buildTurnError(r.turnError), r.finalText, usage, exitCodePtr)
 		}
 	}

@@ -104,6 +104,7 @@ func (c *Client) Generate(ctx context.Context, request *core.ModelRequest) (*cor
 	if err != nil {
 		commonErr := core.AsError(err, c.config.Name)
 		callLogger.LogFailure(ctx, commonErr)
+		commonErr.Info.Execution.RequestedServiceTier = core.NonEmptyStringPtr(prepared.tier)
 		return nil, commonErr
 	}
 
@@ -112,6 +113,7 @@ func (c *Client) Generate(ctx context.Context, request *core.ModelRequest) (*cor
 	}
 
 	callLogger.LogSuccess(ctx, response.Usage)
+	response.Execution.RequestedServiceTier = core.NonEmptyStringPtr(prepared.tier)
 	response.BindOrigin(c.ModelOrigin(), string(c.config.API))
 	return response, nil
 }
@@ -127,6 +129,9 @@ func (c *Client) Stream(ctx context.Context, request *core.ModelRequest) iter.Se
 		builder := core.NewModelEventBuilder(c.config.Name, core.ResolveTraceID(traceID, c.ids))
 		builder.BindOrigin(c.ModelOrigin(), string(c.config.API))
 		prepared, err := c.prepare(request)
+		if prepared != nil {
+			builder.Execution.RequestedServiceTier = core.NonEmptyStringPtr(prepared.tier)
+		}
 
 		if err != nil {
 			commonErr := core.AsError(err, c.config.Name)
@@ -176,6 +181,7 @@ func (c *Client) Close() error {
 
 // preparedRequest 校验后的公共请求参数
 type preparedRequest struct {
+	tier        string
 	model       string
 	traceID     string
 	callOptions []option.RequestOption
@@ -260,6 +266,7 @@ func (c *Client) prepare(request *core.ModelRequest) (*preparedRequest, error) {
 	}
 
 	prepared := &preparedRequest{
+		tier:    tier,
 		model:   model,
 		traceID: core.ResolveTraceID(request.TraceID, c.ids),
 	}

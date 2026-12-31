@@ -204,6 +204,14 @@ func (c *Client) RunStream(ctx context.Context, request *core.AgentRequest) iter
 	}
 
 	builder.IncludeReasoning = request != nil && request.Reasoning != nil && request.Reasoning.IncludeContent
+	if request != nil && request.Reasoning != nil && request.Reasoning.Fast != nil {
+		tier := "standard"
+		if *request.Reasoning.Fast {
+			tier = "fast"
+		}
+
+		builder.Execution.RequestedServiceTier = core.StringPtr(tier)
+	}
 	plan, err := c.prepareRun(ctx, request)
 	if err != nil {
 		return agentruntime.FailedBeforeStart(builder, err, core.AgentClaudeCode)

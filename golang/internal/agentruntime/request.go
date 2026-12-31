@@ -1,6 +1,6 @@
 // Agent 请求的公共解析：超时、工作目录、环境变量允许列表与启动前失败事件
 // 创建日期：2026-11-16
-// 修改日期：2026-11-16
+// 修改日期：2026-12-31
 
 package agentruntime
 
@@ -77,6 +77,7 @@ func TerminalFailed(builder *core.AgentEventBuilder, err *core.Error, finalText 
 // TerminalCancelled 组装 cancelled 终止事件。
 func TerminalCancelled(builder *core.AgentEventBuilder, finalText string, usage *core.AgentUsage, exitCode *int, agent string) core.AgentEvent {
 	event := builder.NewEvent(core.AgentEventCancelled)
+	event.Execution = &builder.Execution
 	info := core.NewError(core.CategoryCancelled, "run 已取消", agent).Info
 	event.Result = builder.BuildResult(core.AgentStatusCancelled, finalText, usage, exitCode, &info)
 

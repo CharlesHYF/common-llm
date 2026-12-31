@@ -88,7 +88,7 @@ func (info ErrorInfo) GetRecovery(hasOutput ...bool) Recovery {
 		Reason:           reason,
 		Action:           action,
 		AvailableAt:      info.AvailableAt,
-		AutoRetryAllowed: (len(hasOutput) == 0 || !hasOutput[0]) && info.Retriable && info.Category == CategoryRateLimited && (info.AvailableAt == nil || *info.AvailableAt <= time.Now().Unix()+60),
+		AutoRetryAllowed: (len(hasOutput) == 0 || !hasOutput[0]) && (info.Execution == nil || (!info.Execution.HasOutput && info.Execution.Usage == nil)) && info.Retriable && info.Category == CategoryRateLimited && (info.AvailableAt == nil || *info.AvailableAt <= time.Now().Unix()+60),
 	}
 }
 

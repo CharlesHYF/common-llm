@@ -153,6 +153,7 @@ func (c *Client) nativeClient(ctx context.Context) (*genai.Client, error) {
 
 // preparedRequest 校验后的请求参数
 type preparedRequest struct {
+	tier     string
 	native   *genai.Client
 	model    string
 	traceID  string
@@ -174,6 +175,7 @@ func (c *Client) Generate(ctx context.Context, request *core.ModelRequest) (*cor
 	if err != nil {
 		commonErr := c.mapError(ctx, err)
 		callLogger.LogFailure(ctx, commonErr)
+		commonErr.Info.Execution.RequestedServiceTier = core.NonEmptyStringPtr(prepared.tier)
 		return nil, commonErr
 	}
 
@@ -199,6 +201,7 @@ func (c *Client) Generate(ctx context.Context, request *core.ModelRequest) (*cor
 	}
 
 	callLogger.LogSuccess(ctx, mapped.Usage)
+	mapped.Execution.RequestedServiceTier = core.NonEmptyStringPtr(prepared.tier)
 	mapped.BindOrigin(c.ModelOrigin(), "gemini")
 	return mapped, nil
 }
@@ -214,6 +217,9 @@ func (c *Client) Stream(ctx context.Context, request *core.ModelRequest) iter.Se
 		builder := core.NewModelEventBuilder(c.config.Name, core.ResolveTraceID(traceID, c.ids))
 		builder.BindOrigin(c.ModelOrigin(), "gemini")
 		prepared, err := c.prepare(ctx, request, builder.TraceID())
+		if prepared != nil {
+			builder.Execution.RequestedServiceTier = core.NonEmptyStringPtr(prepared.tier)
+		}
 
 		if err != nil {
 			commonErr := core.AsError(err, c.config.Name)
@@ -483,6 +489,7 @@ func (c *Client) prepare(ctx context.Context, request *core.ModelRequest, traceI
 	}
 
 	return &preparedRequest{
+		tier:     tier,
 		native:   native,
 		model:    model,
 		traceID:  core.FirstNonEmpty(traceID, core.ResolveTraceID(request.TraceID, c.ids)),
