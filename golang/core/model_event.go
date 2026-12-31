@@ -159,6 +159,12 @@ func (b *ModelEventBuilder) UsageEvent(usage Usage) ModelEvent {
 
 // Completed 组装 completed 终止事件。
 func (b *ModelEventBuilder) Completed(response *ModelResponse) ModelEvent {
+	if response != nil {
+		if err := response.ValidateToolCalls(); err != nil {
+			return b.ErrorEvent(err)
+		}
+	}
+
 	if response != nil && b.origin != nil {
 		response.BindOrigin(b.origin, b.protocol)
 	}

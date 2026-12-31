@@ -191,6 +191,10 @@ func (c *Client) Generate(ctx context.Context, request *core.ModelRequest) (*cor
 		}
 	}
 
+	if err := mapped.ValidateToolCalls(); err != nil {
+		return nil, err
+	}
+
 	callLogger.LogSuccess(ctx, mapped.Usage)
 	mapped.BindOrigin(c.ModelOrigin(), "gemini")
 	return mapped, nil
@@ -958,7 +962,7 @@ func resolveFinish(reason string, blockReason string, hasToolCall bool) (core.Fi
 
 // mapFinishReason 含函数调用时为 tool_calls，其余按 finishReason 映射
 func mapFinishReason(finishReason string, hasToolCall bool) core.FinishReason {
-	if hasToolCall {
+	if hasToolCall && finishReason == "STOP" {
 		return core.FinishToolCalls
 	}
 

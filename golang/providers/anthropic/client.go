@@ -157,6 +157,10 @@ func (c *Client) Generate(ctx context.Context, request *core.ModelRequest) (*cor
 		response.RawResponse = json.RawMessage(message.RawJSON())
 	}
 
+	if err := response.ValidateToolCalls(); err != nil {
+		return nil, err
+	}
+
 	callLogger.LogSuccess(ctx, usage)
 	response.BindOrigin(c.ModelOrigin(), "anthropic")
 	return response, nil
@@ -670,7 +674,7 @@ func thinkingCount(hasDetails bool, details sdk.OutputTokensDetails) *int64 {
 func compactArguments(input json.RawMessage) string {
 	trimmed := strings.TrimSpace(string(input))
 	if trimmed == "" || trimmed == "null" {
-		return "{}"
+		return ""
 	}
 
 	var decoded any

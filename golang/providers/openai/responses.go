@@ -433,7 +433,11 @@ func mapResponsesResponse(provider string, response *responses.Response, traceID
 
 		if item.Type == "function_call" {
 			hasToolCall = true
-			contentParts = append(contentParts, core.ToolCallPart(item.CallID, item.Name, item.Arguments.OfString))
+			arguments := item.Arguments.OfString
+			if item.Status != "" && item.Status != "completed" {
+				arguments = ""
+			}
+			contentParts = append(contentParts, core.ToolCallPart(item.CallID, item.Name, arguments))
 		}
 	}
 
@@ -442,7 +446,7 @@ func mapResponsesResponse(provider string, response *responses.Response, traceID
 	finishReason := core.FinishOther
 
 	switch {
-	case hasToolCall:
+	case hasToolCall && status == "completed" && response.IncompleteDetails.Reason == "" && response.Error.Code == "":
 		finishReason = core.FinishToolCalls
 	case status == "completed":
 		finishReason = core.FinishStop

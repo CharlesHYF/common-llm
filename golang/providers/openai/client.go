@@ -107,6 +107,10 @@ func (c *Client) Generate(ctx context.Context, request *core.ModelRequest) (*cor
 		return nil, commonErr
 	}
 
+	if err := response.ValidateToolCalls(); err != nil {
+		return nil, err
+	}
+
 	callLogger.LogSuccess(ctx, response.Usage)
 	response.BindOrigin(c.ModelOrigin(), string(c.config.API))
 	return response, nil
