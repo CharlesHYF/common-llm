@@ -20,6 +20,7 @@ from common_llm.core.agent_support import (
 )
 from common_llm.core.errors import CommonLlmError, ErrorCategory, ErrorInfo, build_error, build_error_info
 from common_llm.core.ids import IdFactory, generate_uuid, resolve_trace_id
+from common_llm.core.login import LoginStatus, login_status
 from common_llm.core.settings import AgentSettings
 from common_llm.core.types import (
     AGENT_TERMINAL_EVENT_TYPES,
@@ -142,6 +143,13 @@ class AgentClient(ABC):
     """
 
     origin: str
+    settings: AgentSettings
+
+    async def login_status(self, *, scope: str) -> LoginStatus:
+        if getattr(self, "_is_closed", False):
+            raise build_error(ErrorCategory.CONFIG_INVALID, "客户端关闭后不能检查登录状态", provider=self.name)
+
+        return await login_status(self.settings, scope)
 
     @property
     @abstractmethod

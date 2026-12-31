@@ -84,12 +84,14 @@ from common_llm.core import (
 )
 from common_llm.core.catalog import CatalogOptions, ModelCatalog, ModelInfo
 from common_llm.core.installation import CliInstallation, discover_cli
+from common_llm.core.login import LoginStatus
 from common_llm.core.quota import Availability, QuotaSnapshot, QuotaWatch, QuotaWindow
 from common_llm.facade import CommonLlm
 from common_llm.version import __version__
 
 __all__ = [
     "CliInstallation",
+    "LoginStatus",
     "discover_cli",
     "AgentApprovalRequestedEvent",
     "AgentCancelledEvent",
