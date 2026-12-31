@@ -85,9 +85,14 @@ type LoginStatus struct {
 	ExpiresAt *int64 `json:"expiresAt,omitempty"`
 }
 
+// LoginAgentClient 在原有任务接口上提供登录状态查询。
+type LoginAgentClient interface {
+	AgentClient
+	LoginStatus(ctx context.Context, scope string) (LoginStatus, error)
+}
+
 // AgentClient 单个 Coding Agent 的调用客户端。
 type AgentClient interface {
-	LoginStatus(ctx context.Context, scope string) (LoginStatus, error)
 	// Run 执行一次 run，失败（含预检失败）以 status=failed 且 error 非空的结果返回。
 	Run(ctx context.Context, request *AgentRequest) *AgentResult
 	// RunStream 执行一次 run 并逐个返回事件，失败以唯一的 failed 终止事件返回。

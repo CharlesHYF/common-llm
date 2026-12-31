@@ -58,7 +58,7 @@ type CommonLlm struct {
 
 // managedAgent 让配置刷新与全局关闭分别控制停止接收任务和中断任务。
 type managedAgent interface {
-	core.AgentClient
+	core.LoginAgentClient
 	Retire() <-chan struct{}
 }
 
@@ -233,7 +233,7 @@ func (c *CommonLlm) Model(provider string) (core.ModelClient, error) {
 }
 
 // Agent 获取 AgentClient，未启用或未配置时报 CONFIG_INVALID。
-func (c *CommonLlm) Agent(name string) (core.AgentClient, error) {
+func (c *CommonLlm) Agent(name string) (core.LoginAgentClient, error) {
 	c.mutex.RLock()
 	defer c.mutex.RUnlock()
 
