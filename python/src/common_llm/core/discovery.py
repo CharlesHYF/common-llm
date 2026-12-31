@@ -282,7 +282,7 @@ def _read_model(row: dict[str, Any], provider_type: str) -> ModelInfo | None:
 
         model.supports_fast_mode = "fast" in model.service_tiers or "priority" in model.service_tiers
 
-    for key in ("tools", "reasoning"):
+    for key in ("tools", "reasoning", "vision", "file_input"):
         for value in (row.get("supports_" + key), capabilities.get(key) if isinstance(capabilities, dict) else None):
             if isinstance(value, bool):
                 model.capabilities[key] = value and model.capabilities.get(key, True)
@@ -307,7 +307,7 @@ def _has_invalid_declaration(row: dict[str, Any]) -> bool:
     if not isinstance(flags, dict):
         return True
 
-    for key in ("tools", "reasoning"):
+    for key in ("tools", "reasoning", "vision", "file_input"):
         if "supports_" + key in row and not isinstance(row["supports_" + key], bool):
             return True
 

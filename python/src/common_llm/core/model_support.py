@@ -89,6 +89,10 @@ def validate_model_request(request: ModelRequest, provider: str) -> None:
             raise build_error(ErrorCategory.CONFIG_INVALID, "responseFormat.type 为 json_schema 时必须提供 name 与 schema", provider=provider)
 
     validate_reasoning(request.reasoning, provider)
+    capabilities = request.model_info.capabilities if request.model_info else {}
+    if request.tools and capabilities.get("tools") is False:
+        raise build_error(ErrorCategory.SDK_UNSUPPORTED_FEATURE, "所选模型不支持工具调用", provider=provider)
+
     pending: set[str] = set()
     invalid = build_error(ErrorCategory.CONFIG_INVALID, "工具调用与结果不匹配", provider=provider)
     for message in request.messages:
@@ -119,8 +123,14 @@ def validate_model_request(request: ModelRequest, provider: str) -> None:
 
                 pending.remove(part.tool_call_id)
             elif isinstance(part, ImagePart):
+                if capabilities.get("vision") is False:
+                    raise build_error(ErrorCategory.SDK_UNSUPPORTED_FEATURE, "所选模型不支持图片输入", provider=provider)
+
                 validate_image_part(part, provider)
             elif isinstance(part, FilePart):
+                if capabilities.get("file_input") is False:
+                    raise build_error(ErrorCategory.SDK_UNSUPPORTED_FEATURE, "所选模型不支持文件输入", provider=provider)
+
                 validate_file_part(part, message.role, provider)
             elif isinstance(part, ReasoningPart) and message.role != "assistant":
                 raise build_error(ErrorCategory.CONFIG_INVALID, "reasoning 片段只能出现在 assistant 消息中", provider=provider)
