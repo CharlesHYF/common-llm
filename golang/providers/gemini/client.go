@@ -409,7 +409,8 @@ func (c *Client) prepare(ctx context.Context, request *core.ModelRequest, traceI
 	if err != nil {
 		return nil, err
 	}
-	if _, err := request.Reasoning.ResolveTier("gemini", request.ModelInfo, c.config.Name); err != nil {
+	tier, err := request.Reasoning.ResolveTier("gemini", request.ModelInfo, c.config.Name)
+	if err != nil {
 		return nil, err
 	}
 	if err := request.ValidateContinuation(c.ModelOrigin()); err != nil {
@@ -426,6 +427,14 @@ func (c *Client) prepare(ctx context.Context, request *core.ModelRequest, traceI
 	extraOptions := core.MergeProviderOptions(c.config.NativeOptions, request.ProviderOptions)
 	if err := request.ModelInfo.ValidateNativeTier(extraOptions, c.config.Name); err != nil {
 		return nil, err
+	}
+
+	if tier != "" {
+		if len(core.FindConflictingKeys(extraOptions, []string{"service_tier", "serviceTier"})) > 0 {
+			return nil, core.NewError(core.CategoryConfigInvalid, "速度与原生选项冲突", c.config.Name)
+		}
+
+		extraOptions["serviceTier"] = tier
 	}
 
 	conflicts := core.FindConflictingKeys(extraOptions, mappedTopLevelKeys)

@@ -436,7 +436,8 @@ func (c *Client) prepare(request *core.ModelRequest, traceID string) (*preparedR
 	if err != nil {
 		return nil, err
 	}
-	if _, err := request.Reasoning.ResolveTier("anthropic", request.ModelInfo, c.config.Name); err != nil {
+	tier, err := request.Reasoning.ResolveTier("anthropic", request.ModelInfo, c.config.Name)
+	if err != nil {
 		return nil, err
 	}
 	if err := request.ValidateContinuation(c.ModelOrigin()); err != nil {
@@ -468,6 +469,14 @@ func (c *Client) prepare(request *core.ModelRequest, traceID string) (*preparedR
 	extraOptions := core.MergeProviderOptions(configOptions, request.ProviderOptions)
 	if err := request.ModelInfo.ValidateNativeTier(extraOptions, c.config.Name); err != nil {
 		return nil, err
+	}
+
+	if tier != "" {
+		if len(core.FindConflictingKeys(extraOptions, []string{"speed"})) > 0 {
+			return nil, core.NewError(core.CategoryConfigInvalid, "速度与原生选项冲突", c.config.Name)
+		}
+
+		extraOptions["speed"] = tier
 	}
 
 	requestMappedKeys := slices.Clone(mappedKeys)

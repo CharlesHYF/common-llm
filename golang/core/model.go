@@ -146,6 +146,27 @@ func (r *Reasoning) ResolveTier(protocol string, model *ModelInfo, provider stri
 	if protocol == AgentClaudeCode && r.Fast != nil {
 		return "", nil
 	}
+	if protocol == "anthropic" || protocol == "gemini" {
+		accelerated := "priority"
+		if protocol == "anthropic" {
+			accelerated = "fast"
+		}
+
+		selected := r.ServiceTier
+		if r.Fast != nil {
+			selected = "standard"
+			if *r.Fast {
+				selected = accelerated
+			}
+		}
+
+		if selected != "standard" && (selected != accelerated || (model != nil && len(model.ServiceTiers) > 0 && !slices.Contains(model.ServiceTiers, selected))) {
+			return "", NewError(CategoryConfigInvalid, "模型不支持请求的速度", provider)
+		}
+
+		return selected, nil
+	}
+
 	if protocol != AgentCodex && protocol != "openai" {
 		return "", NewError(CategoryConfigInvalid, "当前协议不支持该服务等级", provider)
 	}
