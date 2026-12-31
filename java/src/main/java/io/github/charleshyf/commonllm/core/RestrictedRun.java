@@ -296,14 +296,54 @@ public final class RestrictedRun {
 		}
 	}
 
+	private void validateTools(JsonNode packet) {
+		for (String key : List.of("tools", "dynamicTools", "mcp_servers")) {
+			JsonNode entries = packet.path(key);
+			if (!entries.isMissingNode() && !entries.isNull() && (!entries.isArray() || !entries.isEmpty())) {
+				throw denied();
+			}
+		}
+	}
+
+	private void validateConfig(JsonNode packet, ObjectNode options) {
+		validateTools(packet);
+		JsonNode config = packet.path("config");
+		if (config.isMissingNode() || config.isNull()) {
+			return;
+		}
+
+		if (!config.isObject()) {
+			throw denied();
+		}
+
+		for (Map.Entry<String, JsonNode> option : options.properties()) {
+			String key = option.getKey();
+			if (config.has(key) && !option.getValue().equals(config.get(key))) {
+				throw denied();
+			}
+
+			int index = key.indexOf('.');
+			if (index > 0 && config.has(key.substring(0, index))) {
+				JsonNode section = config.get(key.substring(0, index));
+				String name = key.substring(index + 1);
+				if (!section.isObject() || (section.has(name) && !option.getValue().equals(section.get(name)))) {
+					throw denied();
+				}
+			}
+		}
+	}
+
 	private void runClaude() throws IOException {
 		send(Map.of("type", "control_request", "request_id", "init", "request", Map.of("subtype", "initialize")), false);
 		JsonNode packet = read();
 		while ("system".equals(packet.path("type").asText())) {
+			validateTools(packet);
 			packet = read();
 		}
 
+		validateTools(packet);
 		JsonNode response = packet.path("response");
+		validateTools(response.path("response"));
 		if (!"control_response".equals(packet.path("type").asText()) || !"init".equals(response.path("request_id").asText()) || !"success".equals(response.path("subtype").asText())) {
 			throw denied();
 		}
@@ -317,7 +357,8 @@ public final class RestrictedRun {
 		while (true) {
 			JsonNode reply = read();
 			String type = reply.path("type").asText();
-			if ("control_request".equals(type) || !reply.path("tools").isEmpty()) {
+			validateTools(reply);
+			if ("control_request".equals(type)) {
 				throw denied();
 			}
 
@@ -381,10 +422,11 @@ public final class RestrictedRun {
 			throw denied();
 		}
 
-		for (JsonNode values : List.of(thread.path("turns"), start.path("tools"), start.path("dynamicTools"))) {
-			if (!values.isMissingNode() && !values.isNull() && (!values.isArray() || !values.isEmpty())) {
-				throw denied();
-			}
+		validateConfig(start, options);
+		validateConfig(thread, options);
+		JsonNode turns = thread.path("turns");
+		if (!turns.isMissingNode() && !turns.isNull() && (!turns.isArray() || !turns.isEmpty())) {
+			throw denied();
 		}
 
 		ObjectNode task = JsonSupport.newObject();
