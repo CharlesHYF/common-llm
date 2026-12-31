@@ -86,7 +86,7 @@ func ValidateProtocolReasoning(reasoning *Reasoning, provider, protocol string) 
 	if reasoning == nil {
 		return nil
 	}
-	if reasoning.Ultracode != nil || (reasoning.SummaryMode != "" && protocol != "responses") {
+	if reasoning.Ultracode != nil || reasoning.SummaryMode == "none" || (reasoning.SummaryMode != "" && protocol != "responses") {
 		return NewError(CategoryConfigInvalid, "该协议不支持请求的思考选项", provider)
 	}
 
