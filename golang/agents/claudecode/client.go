@@ -58,6 +58,9 @@ var quotedValuePattern = regexp.MustCompile(`"([^"]+)"`)
 
 // eventTypes Claude Code CLI 可能发出的事件类型，CLI 不提供 file_changed
 var eventTypes = []string{
+	string(core.AgentEventReasoningStarted),
+	string(core.AgentEventReasoningDelta),
+	string(core.AgentEventReasoningCompleted),
 	string(core.AgentEventStarted),
 	string(core.AgentEventMessage),
 	string(core.AgentEventToolStarted),

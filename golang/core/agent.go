@@ -128,6 +128,7 @@ type FileChange struct {
 
 // AgentEvent Agent 流式事件，按 Type 决定哪些字段有效。
 type AgentEvent struct {
+	Interrupted      bool
 	SegmentID        string
 	ParentToolUseID  *string
 	Delta            *string
@@ -181,6 +182,9 @@ func (e AgentEvent) MarshalJSON() ([]byte, error) {
 		fields["workingDirectory"] = e.WorkingDirectory
 	case AgentEventReasoningStarted, AgentEventReasoningDelta, AgentEventReasoningCompleted:
 		fields["segmentId"] = e.SegmentID
+		if e.Interrupted {
+			fields["interrupted"] = true
+		}
 		fields["parentToolUseId"] = e.ParentToolUseID
 		fields["delta"] = e.Delta
 	case AgentEventMessage:

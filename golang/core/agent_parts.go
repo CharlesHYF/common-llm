@@ -67,3 +67,20 @@ func (b *AgentEventBuilder) Reasoning(messageID string, index int, parent string
 	}
 	return events
 }
+
+// FinishReasoning 在运行终止前关闭尚未收到完整块的思考段。
+func (b *AgentEventBuilder) FinishReasoning() []AgentEvent {
+	var events []AgentEvent
+	for _, part := range b.parts {
+		if b.completedParts[part.SegmentID] {
+			continue
+		}
+		b.completedParts[part.SegmentID] = true
+		event := b.NewEvent(AgentEventReasoningCompleted)
+		event.SegmentID = part.SegmentID
+		event.ParentToolUseID = part.ParentToolUseID
+		event.Interrupted = true
+		events = append(events, event)
+	}
+	return events
+}

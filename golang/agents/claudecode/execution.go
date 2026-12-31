@@ -160,6 +160,9 @@ func (r *runExecution) execute() {
 
 	r.consumeOutput(process)
 	exitCode := process.Wait()
+	for _, event := range r.builder.FinishReasoning() {
+		r.queue.Push(event)
+	}
 	r.queue.Push(r.buildTerminalEvent(process, exitCode))
 }
 

@@ -216,6 +216,9 @@ func (r *runExecution) execute() {
 	r.shutdown()
 	exitCode := process.Wait()
 
+	for _, event := range r.builder.FinishReasoning() {
+		r.queue.Push(event)
+	}
 	r.queue.Push(r.buildTerminalEvent(flowErr, exitCode))
 }
 

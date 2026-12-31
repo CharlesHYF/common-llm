@@ -31,6 +31,9 @@ const (
 
 // eventTypes Codex App Server 可能发出的事件类型
 var eventTypes = []string{
+	string(core.AgentEventReasoningStarted),
+	string(core.AgentEventReasoningDelta),
+	string(core.AgentEventReasoningCompleted),
 	string(core.AgentEventStarted),
 	string(core.AgentEventMessage),
 	string(core.AgentEventToolStarted),
