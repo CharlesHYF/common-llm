@@ -94,7 +94,14 @@ public final class CliSession implements AutoCloseable {
 
 	String readProbe(String... args) throws IOException {
 		Path output = Files.createTempFile(home, "probe-", ".txt");
-		Process process = buildProcess(List.of(args)).redirectErrorStream(true).redirectOutput(output.toFile()).start();
+		ProcessBuilder probe = buildProcess(List.of(args)).redirectOutput(output.toFile());
+		if (args.length == 1 && "--version".equals(args[0])) {
+			probe.redirectError(ProcessBuilder.Redirect.DISCARD);
+		} else {
+			probe.redirectErrorStream(true);
+		}
+
+		Process process = probe.start();
 		try {
 			process.getOutputStream().close();
 			if (!process.waitFor(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS)) {
