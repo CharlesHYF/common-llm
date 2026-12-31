@@ -1,5 +1,6 @@
 package io.github.charleshyf.commonllm.core;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -51,6 +52,10 @@ public record ModelCatalog(
 
 	public ModelCatalog {
 		warnings = List.copyOf(warnings);
-		models = models.stream().map(model -> model.withSource(provider, sourceType, source, model.id(), origin)).toList();
+		List<ModelInfo> entries = new ArrayList<>();
+		for (ModelInfo model : models) {
+			entries.add(model.withSource(provider, sourceType, source, model.id(), origin));
+		}
+		models = List.copyOf(entries);
 	}
 }

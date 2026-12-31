@@ -282,12 +282,14 @@ public final class CatalogPages {
 
 		Map<String, Boolean> capabilities = new LinkedHashMap<>();
 		JsonNode features = row.path("capabilities");
-		features.fieldNames().forEachRemaining(name -> {
+		var names = features.fieldNames();
+		while (names.hasNext()) {
+			String name = names.next();
 			JsonNode supported = features.path(name).path("supported");
 			if (supported.isBoolean()) {
 				capabilities.put(name, supported.asBoolean());
 			}
-		});
+		}
 
 		if (!methods.isEmpty()) {
 			capabilities.put("embeddings", methods.contains("embedContent") || methods.contains("batchEmbedContents"));
