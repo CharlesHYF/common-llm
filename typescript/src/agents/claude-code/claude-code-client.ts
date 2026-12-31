@@ -23,6 +23,9 @@ import { probeClaudeCode } from "./claude-code-probe.js";
 import { spawnMonitoredProcess } from "./claude-code-process.js";
 import { VERSION } from "../../version.js";
 
+import { getLoginStatus } from "../../core/login.js";
+
+import type { LoginStatus } from "../../core/clients.js";
 import type {
 	CanUseTool,
 	Options,
@@ -184,6 +187,14 @@ export class ClaudeCodeAgentClient implements AgentClient {
 
 		await this.cancelRun(state);
 		return true;
+	}
+
+	async loginStatus(scope: "isolated" | "current_account"): Promise<LoginStatus> {
+		if (this.isClosed) {
+			throw createError("CONFIG_INVALID", "客户端关闭后不能检查登录状态", { provider: AGENT_NAME });
+		}
+
+		return getLoginStatus(AGENT_NAME, this.config, scope, this.environment);
 	}
 
 	async capabilities(): Promise<AgentCapability> {

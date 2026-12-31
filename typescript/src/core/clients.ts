@@ -1,7 +1,7 @@
 /**
  * 定义 ModelClient 与 AgentClient 的公共接口
  * 创建日期：2026-11-16
- * 修改日期：2026-12-17
+ * 修改日期：2026-12-31
  */
 
 import type { AgentConfig, ProviderConfig } from "../config/types.js";
@@ -69,7 +69,13 @@ export interface EmbeddingClient {
 	close(): Promise<void>;
 }
 
+export interface LoginStatus {
+	status: "authenticated" | "unauthenticated" | "expired" | "unknown" | "unsupported";
+	expiresAt?: number | null;
+}
+
 export interface AgentClient {
+	loginStatus(scope: "isolated" | "current_account"): Promise<LoginStatus>;
 	readonly agent: AgentName;
 	run(request: AgentRequest, options?: AgentRunOptions): Promise<AgentResult>;
 	runStream(request: AgentRequest, options?: AgentRunOptions): AsyncIterable<AgentEvent>;

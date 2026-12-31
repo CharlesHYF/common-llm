@@ -24,6 +24,9 @@ import {
 import { redactText } from "../../core/redaction.js";
 import { CodexExecEventConverter } from "./codex-mapper.js";
 
+import { getLoginStatus } from "../../core/login.js";
+
+import type { LoginStatus } from "../../core/clients.js";
 import type { CodexOptions, ThreadOptions, TurnOptions } from "@openai/codex-sdk";
 import type { AgentClient, AgentClientOptions } from "../../core/clients.js";
 import type { CommonLlmError, ErrorInfo } from "../../core/errors.js";
@@ -212,6 +215,14 @@ export class CodexAgentClient implements AgentClient {
 
 		this.cancelRun(state);
 		return true;
+	}
+
+	async loginStatus(scope: "isolated" | "current_account"): Promise<LoginStatus> {
+		if (this.isClosed) {
+			throw createError("CONFIG_INVALID", "客户端关闭后不能检查登录状态", { provider: AGENT_NAME });
+		}
+
+		return getLoginStatus(AGENT_NAME, this.config, scope, this.environment);
 	}
 
 	async capabilities(): Promise<AgentCapability> {
