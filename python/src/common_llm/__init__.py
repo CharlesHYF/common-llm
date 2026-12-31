@@ -2,7 +2,7 @@
 """
 common-llm 包入口，导出 CommonLlm 门面与契约类型
 创建日期：2026-11-16
-修改日期：2026-11-30
+修改日期：2026-12-31
 """
 from common_llm.config import CommonLlmConfig, ConfigProvider, FileConfigProvider
 from common_llm.core import (
@@ -79,6 +79,7 @@ from common_llm.core import (
     ToolResultPart,
     Usage,
 )
+from common_llm.core.catalog import ModelCatalog, ModelInfo
 from common_llm.facade import CommonLlm
 from common_llm.version import __version__
 
@@ -135,6 +136,8 @@ __all__ = [
     "ImageStartedEvent",
     "ImageUsageEvent",
     "Message",
+    "ModelCatalog",
+    "ModelInfo",
     "ModelClient",
     "ModelCompletedEvent",
     "ModelErrorEvent",

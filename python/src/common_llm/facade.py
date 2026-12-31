@@ -2,17 +2,19 @@
 """
 CommonLlm 门面：按配置装配模型客户端与 Agent 客户端，并按请求路由
 创建日期：2026-11-16
-修改日期：2026-12-17
+修改日期：2026-12-31
 """
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Mapping
 from typing import Any
 
+from common_llm.agents.claude_code.catalog import list_claude_models
 from common_llm.agents.claude_code.client import ClaudeCodeAgentClient
 from common_llm.agents.codex.client import CodexAgentClient
 from common_llm.config.loader import ConfigProvider, ConfigResolver, build_agent_settings, build_provider_settings
 from common_llm.config.models import CommonLlmConfig
 from common_llm.core.agent_client import AgentClient, BaseAgentClient
+from common_llm.core.catalog import ModelCatalog
 from common_llm.core.embedding_client import BaseEmbeddingClient, EmbeddingClient
 from common_llm.core.errors import CommonLlmError, ErrorCategory, build_error, build_error_info
 from common_llm.core.ids import IdFactory, resolve_trace_id
@@ -256,6 +258,19 @@ class CommonLlm:
         按 request.provider 路由到对应 EmbeddingClient 计算向量，失败时抛出 CommonLlmError
         """
         return await self.embedding(request.provider).embed(request)
+
+    async def list_models(self, source_type: str, provider: str, *, scope: str = "isolated") -> ModelCatalog:
+        """
+        查询指定来源的模型，只有显式选择 current_account 才读取用户配置
+        """
+        if self._is_closed or scope not in ("isolated", "current_account"):
+            raise build_error(ErrorCategory.CONFIG_INVALID, "客户端已关闭或目录作用域无效", provider=provider)
+
+        if source_type != "cli" or provider != "claude_code":
+            raise build_error(ErrorCategory.SDK_UNSUPPORTED_FEATURE, "当前来源不支持模型目录查询", provider=provider)
+
+        self.agent(provider)
+        return await list_claude_models(self._config.agents[provider], scope)
 
     def list_providers(self) -> list[ProviderCapability]:
         """
