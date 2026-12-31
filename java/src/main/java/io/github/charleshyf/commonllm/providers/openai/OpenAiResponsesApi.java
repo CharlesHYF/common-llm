@@ -31,6 +31,7 @@ import io.github.charleshyf.commonllm.core.ErrorCategory;
 import io.github.charleshyf.commonllm.core.ErrorInfo;
 import io.github.charleshyf.commonllm.core.FinishReason;
 import io.github.charleshyf.commonllm.core.JsonSupport;
+import io.github.charleshyf.commonllm.core.ToolCall;
 import io.github.charleshyf.commonllm.core.Message;
 import io.github.charleshyf.commonllm.core.MessageRole;
 import io.github.charleshyf.commonllm.core.ModelEventEmitter;
@@ -485,6 +486,9 @@ final class OpenAiResponsesApi {
 		private final String provider;
 		private final String traceId;
 		private final boolean shouldIncludeRaw;
+		private final Map<String, StringBuilder> deltas = new HashMap<>();
+		private final Map<String, JsonNode> pending = new HashMap<>();
+		private final Map<String, String> snapshots = new HashMap<>();
 		private final Map<String, Integer> toolIndexes = new HashMap<>();
 		private final Set<String> startedSummaries = new HashSet<>();
 		private HttpResponseFor<StreamResponse<ResponseStreamEvent>> rawResponse;
@@ -538,18 +542,49 @@ final class OpenAiResponsesApi {
 
 				if ("function_call".equals(JsonSupport.textOrNull(itemNode, "type"))) {
 					int toolIndex = toolIndexes.size();
-					toolIndexes.put(JsonSupport.textOrNull(itemNode, "id"), toolIndex);
+					String identity = itemNode.path("id").asText("");
+					if (identity.isBlank() || pending.putIfAbsent(identity, itemNode) != null || toolIndex >= 1024) {
+						throw invalidArguments();
+					}
+
+					deltas.put(identity, new StringBuilder(itemNode.path("arguments").asText("")));
+					toolIndexes.put(identity, toolIndex);
 					String arguments = JsonSupport.textOrNull(itemNode, "arguments");
 					emitter.emitToolCallDelta(toolIndex, JsonSupport.textOrNull(itemNode, "call_id"), JsonSupport.textOrNull(itemNode, "name"), arguments == null ? "" : arguments);
 				}
 			} else if ("response.function_call_arguments.delta".equals(eventType)) {
-				Integer toolIndex = toolIndexes.get(JsonSupport.textOrNull(eventNode, "item_id"));
+				String identity = eventNode.path("item_id").asText("");
+				Integer toolIndex = toolIndexes.get(identity);
+				if (toolIndex == null || snapshots.containsKey(identity) || deltas.get(identity).append(eventNode.path("delta").asText("")).length() > 1048576) {
+					throw invalidArguments();
+				}
 
 				if (toolIndex != null) {
 					emitter.emitToolCallDelta(toolIndex, null, null, JsonSupport.textOrNull(eventNode, "delta"));
 				}
+			} else if ("response.function_call_arguments.done".equals(eventType) || "response.output_item.done".equals(eventType)) {
+				boolean isOutput = "response.output_item.done".equals(eventType);
+				JsonNode row = isOutput ? eventNode.path("item") : eventNode;
+				if (isOutput && !"function_call".equals(row.path("type").asText())) {
+					return;
+				}
+
+				String identity = row.path(isOutput ? "id" : "item_id").asText("");
+				String snapshot = row.path("arguments").asText("");
+				String previous = snapshots.put(identity, snapshot);
+				if (identity.isBlank() || snapshot.isEmpty() || previous != null && !previous.equals(snapshot)) {
+					throw invalidArguments();
+				}
 			} else if ("response.completed".equals(eventType) || "response.incomplete".equals(eventType)) {
 				JsonNode responseNode = eventNode.get("response");
+				if (!eventType.equals("response." + responseNode.path("status").asText())) {
+					throw invalidArguments();
+				}
+
+				if ("response.completed".equals(eventType) && (!pending.isEmpty() || !snapshots.isEmpty())) {
+					verifyCalls(responseNode);
+				}
+
 				ModelResponse response = mapResponse(provider, responseNode, requestId, traceId, shouldIncludeRaw);
 				JsonNode usageNode = JsonSupport.fieldOrNull(responseNode, "usage");
 
@@ -560,6 +595,43 @@ final class OpenAiResponsesApi {
 				emitter.emitCompleted(response);
 			} else if ("response.failed".equals(eventType) || "error".equals(eventType)) {
 				emitter.emitError(buildStreamError(eventNode));
+			}
+		}
+
+		private CommonLlmException invalidArguments() {
+			return CommonLlmException.of(ErrorCategory.PROVIDER_ERROR, "工具参数增量与终态不一致", provider);
+		}
+
+		private void verifyCalls(JsonNode response) {
+			for (JsonNode row : response.path("output")) {
+				if (!"function_call".equals(row.path("type").asText())) {
+					continue;
+				}
+
+				String identity = row.path("id").asText("");
+				JsonNode added = pending.remove(identity);
+				if (added != null && (!added.path("call_id").equals(row.path("call_id")) || !added.path("name").equals(row.path("name")))) {
+					throw invalidArguments();
+				}
+
+				String actual = row.path("arguments").asText("");
+				for (String sample : new String[]{deltas.getOrDefault(identity, new StringBuilder()).toString(), snapshots.remove(identity)}) {
+					if (sample == null || sample.isEmpty()) {
+						continue;
+					}
+
+					try {
+						if (!ToolCall.isValidArguments(sample) || !JsonSupport.mapper().readTree(sample).equals(JsonSupport.mapper().readTree(actual))) {
+							throw invalidArguments();
+						}
+					} catch (java.io.IOException invalid) {
+						throw invalidArguments();
+					}
+				}
+			}
+
+			if (!pending.isEmpty() || !snapshots.isEmpty()) {
+				throw invalidArguments();
 			}
 		}
 

@@ -277,6 +277,10 @@ public final class GeminiModelClient implements ModelClient {
 	 */
 	private static String resolveVendorCallId(ContentPart part) {
 		String id = part.getId();
+		if (part.getIdSource() != null) {
+			return part.getVendorId();
+		}
+
 		if (id == null || id.isEmpty() || id.matches(GENERATED_CALL_ID_PREFIX + "[0-9]+")) {
 			return null;
 		}
@@ -587,7 +591,7 @@ public final class GeminiModelClient implements ModelClient {
 		usedIds.add(callId);
 		JsonNode args = JsonSupport.fieldOrNull(functionCall, "args");
 		String arguments = args == null ? "{}" : encodeArguments(args).replace("\u2028", "\\u2028").replace("\u2029", "\\u2029");
-		contentParts.add(ContentPart.toolCall(callId, JsonSupport.textOrNull(functionCall, "name"), arguments));
+		contentParts.add(ContentPart.nativeToolCall(callId, JsonSupport.textOrNull(functionCall, "name"), arguments, vendorId));
 		return contentParts;
 	}
 

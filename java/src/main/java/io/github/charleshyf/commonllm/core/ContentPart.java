@@ -6,7 +6,7 @@ import java.util.Map;
 /**
  * 消息中的单个内容片段
  * 创建日期：2026-11-16
- * 修改日期：2026-11-30
+ * 修改日期：2026-12-31
  */
 public final class ContentPart {
 
@@ -26,6 +26,8 @@ public final class ContentPart {
 	private final String fileId;
 	private final String filename;
 	private final CacheControl cacheControl;
+	private String idSource;
+	private String vendorId;
 
 	private ContentPart(ContentPartType type, String text, String url, String base64, String mimeType, String id, String name, String arguments, String toolCallId, String content, boolean isError, String signature, boolean isRedacted, String fileId, String filename, CacheControl cacheControl) {
 		this.type = type;
@@ -63,6 +65,23 @@ public final class ContentPart {
 	 */
 	public static ContentPart toolCall(String id, String name, String arguments) {
 		return new ContentPart(ContentPartType.TOOL_CALL, null, null, null, null, id, name, arguments, null, null, false, null, false, null, null, null);
+	}
+
+	public static ContentPart nativeToolCall(String id, String name, String arguments, String vendorId) {
+		ContentPart part = toolCall(id, name, arguments);
+		part.idSource = vendorId == null ? "local" : "vendor";
+		part.vendorId = vendorId;
+		return part;
+	}
+
+	@com.fasterxml.jackson.annotation.JsonIgnore
+	public String getIdSource() {
+		return idSource;
+	}
+
+	@com.fasterxml.jackson.annotation.JsonIgnore
+	public String getVendorId() {
+		return vendorId;
 	}
 
 	public static ContentPart toolResult(String toolCallId, String content, boolean isError) {

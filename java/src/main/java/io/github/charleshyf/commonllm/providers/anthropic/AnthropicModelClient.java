@@ -309,6 +309,15 @@ public final class AnthropicModelClient implements ModelClient {
 				handleBlockStart(eventNode, emitter);
 			} else if ("content_block_delta".equals(eventType)) {
 				handleBlockDelta(eventNode, emitter);
+			} else if ("content_block_stop".equals(eventType)) {
+				PendingBlock block = blocks.get(eventNode.path("index").asInt());
+				if (block != null) {
+					if (block.isClosed) {
+						throw CommonLlmException.of(ErrorCategory.PROVIDER_ERROR, "工具调用内容块重复结束", provider);
+					}
+
+					block.isClosed = true;
+				}
 			} else if ("message_delta".equals(eventType)) {
 				stopReason = JsonSupport.textOrNull(JsonSupport.fieldOrNull(eventNode, "delta"), "stop_reason");
 				copyUsage(JsonSupport.fieldOrNull(eventNode, "usage"), true);
@@ -321,6 +330,9 @@ public final class AnthropicModelClient implements ModelClient {
 			JsonNode blockNode = eventNode.get("content_block");
 			int blockIndex = eventNode.path("index").asInt();
 			String blockType = JsonSupport.textOrNull(blockNode, "type");
+			if (blocks.containsKey(blockIndex)) {
+				throw CommonLlmException.of(ErrorCategory.PROVIDER_ERROR, "内容块序号重复", provider);
+			}
 
 			if ("text".equals(blockType)) {
 				String text = JsonSupport.textOrNull(blockNode, "text");
@@ -347,7 +359,13 @@ public final class AnthropicModelClient implements ModelClient {
 				toolIndexes.put(blockIndex, toolIndex);
 				String toolCallId = JsonSupport.textOrNull(blockNode, "id");
 				String toolName = JsonSupport.textOrNull(blockNode, "name");
-				blocks.put(blockIndex, new PendingBlock(ContentPartType.TOOL_CALL, toolCallId, toolName));
+				if (!blockNode.path("input").isObject() || toolIndex >= 1024) {
+					throw CommonLlmException.of(ErrorCategory.PROVIDER_ERROR, "工具输入无效", provider);
+				}
+
+				PendingBlock block = new PendingBlock(ContentPartType.TOOL_CALL, toolCallId, toolName);
+				block.input = blockNode.path("input").toString();
+				blocks.put(blockIndex, block);
 				emitter.emitToolCallDelta(toolIndex, toolCallId, toolName, "");
 			}
 		}
@@ -374,6 +392,10 @@ public final class AnthropicModelClient implements ModelClient {
 				String signature = JsonSupport.textOrNull(deltaNode, "signature");
 				block.signature.append(signature == null ? "" : signature);
 			} else if ("input_json_delta".equals(deltaType)) {
+				if (block.isClosed || !"{}".equals(block.input) || block.content.length() > 1048576) {
+					throw CommonLlmException.of(ErrorCategory.PROVIDER_ERROR, "工具参数增量无效", provider);
+				}
+
 				String partialJson = JsonSupport.textOrNull(deltaNode, "partial_json");
 				block.content.append(partialJson == null ? "" : partialJson);
 				emitter.emitToolCallDelta(toolIndexes.get(blockIndex), null, null, partialJson);
@@ -411,7 +433,11 @@ public final class AnthropicModelClient implements ModelClient {
 					continue;
 				}
 
-				String arguments = block.content.length() == 0 ? "{}" : block.content.toString();
+				if ("tool_use".equals(stopReason) && !block.isClosed) {
+					throw CommonLlmException.of(ErrorCategory.PROVIDER_ERROR, "工具调用内容块不完整", provider);
+				}
+
+				String arguments = block.content.length() == 0 ? block.input : block.content.toString();
 				contentParts.add(ContentPart.toolCall(block.toolCallId, block.toolName, arguments));
 			}
 
@@ -450,6 +476,8 @@ public final class AnthropicModelClient implements ModelClient {
 		private final String toolName;
 		private final StringBuilder content = new StringBuilder();
 		private final StringBuilder signature = new StringBuilder();
+		private boolean isClosed;
+		private String input;
 		private boolean isRedacted;
 		private String redactedData;
 

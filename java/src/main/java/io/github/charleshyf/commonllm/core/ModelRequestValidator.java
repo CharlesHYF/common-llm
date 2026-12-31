@@ -14,9 +14,16 @@ public final class ModelRequestValidator {
 	}
 
 	private static void validateToolIds(Message message, Set<String> pending, String provider) {
+		if (!pending.isEmpty() && message.getRole() != MessageRole.TOOL) {
+			throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "工具调用缺少结果", provider);
+		}
+
 		for (ContentPart part : message.getContentParts()) {
 			if (part.getType() == ContentPartType.TOOL_RESULT) {
-				pending.remove(part.getToolCallId());
+				if (message.getRole() != MessageRole.TOOL || !pending.remove(part.getToolCallId())) {
+					throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "工具调用与结果不匹配", provider);
+				}
+
 				continue;
 			}
 
@@ -24,7 +31,10 @@ public final class ModelRequestValidator {
 				continue;
 			}
 
-			// 未收到结果的工具调用标识重复时无法关联结果
+			if (message.getRole() != MessageRole.ASSISTANT || !ToolCall.isValidArguments(part.getArguments())) {
+				throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "工具调用角色或参数无效", provider);
+			}
+
 			if (ToolCall.isBlankField(part.getId()) || ToolCall.isBlankField(part.getName()) || !pending.add(part.getId())) {
 				throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "工具调用标识或名称为空，或标识重复", provider);
 			}
@@ -53,6 +63,10 @@ public final class ModelRequestValidator {
 
 		for (ToolDefinition tool : request.getTools()) {
 			validateCacheControl(tool.getCacheControl(), provider);
+		}
+
+		if (!pending.isEmpty()) {
+			throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "工具调用缺少结果", provider);
 		}
 
 		validateReasoning(request.getReasoning(), provider);

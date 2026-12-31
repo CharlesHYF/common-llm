@@ -19,6 +19,7 @@ public final class ToolCall {
 	private static final Pattern BLANK_FIELD = Pattern.compile("[\\p{IsWhite_Space}\\uFEFF]*");
 
 	private final String id;
+	private final String idSource;
 	private final String name;
 	private final String arguments;
 
@@ -52,9 +53,19 @@ public final class ToolCall {
 	}
 
 	public ToolCall(String id, String name, String arguments) {
+		this(id, name, arguments, null);
+	}
+
+	ToolCall(String id, String name, String arguments, String idSource) {
+		this.idSource = idSource == null ? "vendor" : idSource;
 		this.id = id;
 		this.name = name;
 		this.arguments = arguments;
+	}
+
+	@com.fasterxml.jackson.annotation.JsonIgnore
+	public String getIdSource() {
+		return idSource;
 	}
 
 	public String getId() {

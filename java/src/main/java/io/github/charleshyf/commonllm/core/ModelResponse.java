@@ -52,7 +52,7 @@ public final class ModelResponse {
 			}
 
 			if (contentPart.getType() == ContentPartType.TOOL_CALL) {
-				collectedToolCalls.add(new ToolCall(contentPart.getId(), contentPart.getName(), contentPart.getArguments()));
+				collectedToolCalls.add(new ToolCall(contentPart.getId(), contentPart.getName(), contentPart.getArguments(), contentPart.getIdSource()));
 			}
 		}
 
