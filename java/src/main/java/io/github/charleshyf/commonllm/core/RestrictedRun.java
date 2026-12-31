@@ -167,8 +167,8 @@ public final class RestrictedRun {
 				}
 			} else {
 				session.environment.put("CLAUDE_CONFIG_DIR", session.home.toString());
-				if (AgentConfig.AUTH_MODE_API_KEY.equals(config.getAuthMode())) {
-					session.environment.put(session.isCodex ? "CODEX_API_KEY" : "ANTHROPIC_API_KEY", config.getApiKey());
+				if (!session.isCodex && AgentConfig.AUTH_MODE_API_KEY.equals(config.getAuthMode())) {
+					session.environment.put("ANTHROPIC_API_KEY", config.getApiKey());
 				}
 			}
 
@@ -213,6 +213,10 @@ public final class RestrictedRun {
 		List<String> args = new ArrayList<>();
 		if (session.isCodex) {
 			String policy = "[analytics]\nenabled = false\n[features]\napps = false\nplugins = false\ntool_suggest = false\nimage_generation = ";
+			if (AgentConfig.AUTH_MODE_API_KEY.equals(config.getAuthMode())) {
+				policy = "cli_auth_credentials_store = \"file\"\n" + policy;
+			}
+
 			Files.writeString(session.home.resolve("config.toml"), policy + (output != null) + "\n");
 			args.add("app-server");
 		} else {
@@ -284,6 +288,13 @@ public final class RestrictedRun {
 					throw denied();
 				}
 
+				if (AgentConfig.AUTH_MODE_API_KEY.equals(config.getAuthMode()) && "account/login/completed".equals(packet.path("method").asText())) {
+					JsonNode success = packet.path("params").path("success");
+					if (!success.isBoolean() || !success.asBoolean()) {
+						throw CommonLlmException.of(ErrorCategory.AUTH_FAILED, "Codex API 密钥登录失败", config.getName());
+					}
+				}
+
 				if ("rate_limit_event".equals(packet.path("type").asText()) || "account/rateLimits/updated".equals(packet.path("method").asText())) {
 					quota.observe(JsonSupport.toMap(packet), request.getModel() == null ? "" : request.getModel());
 				}
@@ -306,6 +317,15 @@ public final class RestrictedRun {
 			}
 
 			if (reply.path("id").asInt(-1) == index) {
+				if ("account/login/start".equals(method) && reply.path("error").isObject()) {
+					ErrorInfo failure = buildFailure(reply);
+					if (failure.getCategory() == ErrorCategory.PROVIDER_ERROR) {
+						throw CommonLlmException.of(ErrorCategory.AUTH_FAILED, "Codex 未接受 API 密钥登录", config.getName());
+					}
+
+					throw new CommonLlmException(failure);
+				}
+
 				if ("turn/start".equals(method) && reply.path("error").isObject()) {
 					finish("error", false, reply);
 				}
@@ -658,6 +678,14 @@ public final class RestrictedRun {
 			JsonNode account = call(2, "account/read", Map.of("refreshToken", false));
 			if (account.path("requiresOpenaiAuth").asBoolean() && !account.hasNonNull("account")) {
 				throw CommonLlmException.of(ErrorCategory.AUTH_FAILED, "CLI 未登录", config.getName());
+			}
+		} else if (AgentConfig.AUTH_MODE_API_KEY.equals(config.getAuthMode())) {
+			JsonNode login = call(2, "account/login/start", Map.of(
+				"type", "apiKey",
+				"apiKey", config.getApiKey()
+			));
+			if (!"apiKey".equals(login.path("type").asText())) {
+				throw invalid();
 			}
 		}
 
