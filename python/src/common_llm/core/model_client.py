@@ -24,7 +24,7 @@ from common_llm.core.model_support import (
     validate_model_request,
 )
 from common_llm.core.settings import ProviderSettings
-from common_llm.core.types import FEATURE_PROMPT_CACHING, ModelEvent, ModelRequest, ModelResponse, ProviderCapability
+from common_llm.core.types import FEATURE_PROMPT_CACHING, ModelCompletedEvent, ModelEvent, ModelRequest, ModelResponse, ProviderCapability
 from common_llm.observability.logging import log_model_call
 
 StreamEvent = TypeVar("StreamEvent")
@@ -170,6 +170,10 @@ class BaseModelClient(ModelClient):
     def capability(self) -> ProviderCapability:
         return ProviderCapability(provider=self.settings.name, features=list(self.features))
 
+    def bind_response(self, response: ModelResponse) -> None:
+        response._origin = self.origin
+        response._protocol = self.settings.api if self.settings.provider_type == "openai" else self.settings.provider_type
+
     def build_context(self, request: ModelRequest) -> ModelCallContext:
         """
         校验请求并组装调用上下文
@@ -178,6 +182,10 @@ class BaseModelClient(ModelClient):
             raise build_error(ErrorCategory.CONFIG_INVALID, f"provider {self.name} 已关闭", provider=self.name)
 
         validate_model_request(request, self.name)
+        for message in request.messages:
+            if message._origin and message._origin != self.origin:
+                raise build_error(ErrorCategory.CONFIG_INVALID, "续传消息来自不同的配置实例", provider=self.name)
+
         reasoning = request.reasoning
         if reasoning is not None:
             is_responses = self.settings.provider_type == "openai" and self.settings.api == "responses"
@@ -252,6 +260,7 @@ class BaseModelClient(ModelClient):
         usage: dict[str, Any] | None = None
         try:
             response = await self.invoke_generate(context)
+            self.bind_response(response)
             usage = response.usage.to_contract_dict()
             return response
         except CommonLlmError as error:
@@ -291,6 +300,9 @@ class BaseModelClient(ModelClient):
         try:
             async with aclosing(self.invoke_stream(context, sequencer)) as events:
                 async for event in events:
+                    if isinstance(event, ModelCompletedEvent):
+                        self.bind_response(event.response)
+
                     yield event
                     if sequencer.is_terminated:
                         return

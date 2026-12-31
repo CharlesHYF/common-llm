@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-from pydantic import Field, SerializeAsAny, field_serializer
+from pydantic import Field, PrivateAttr, SerializeAsAny, field_serializer
 
 from common_llm.core.catalog import ModelInfo
 from common_llm.core.contract import ContractModel
@@ -146,6 +146,7 @@ class Message(ContractModel):
     对话消息，content 为有序的内容片段
     """
 
+    _origin: str | None = PrivateAttr(default=None)
     role: MessageRole
     content: list[ContentPart]
 
@@ -253,6 +254,8 @@ class ModelResponse(ContractModel):
     provider: str
     model: str | None = None
     id: str | None = None
+    _origin: str | None = PrivateAttr(default=None)
+    _protocol: str | None = PrivateAttr(default=None)
     content_parts: list[ResponseContentPart]
     text: str
     tool_calls: list[ToolCall]
@@ -276,7 +279,20 @@ class ModelResponse(ContractModel):
         if self.provider != provider:
             raise build_error(ErrorCategory.CONFIG_INVALID, "工具续传必须使用原提供商实例", provider=provider)
 
-        return Message(role="assistant", content=list(self.content_parts)).model_copy(deep=True)
+        protocol = self._protocol or provider
+        for part in self.content_parts:
+            if not isinstance(part, ReasoningPart):
+                continue
+
+            if protocol in ("anthropic", "gemini") and not (part.signature or "").strip():
+                raise build_error(ErrorCategory.CONFIG_INVALID, "思考片段缺少续传签名", provider=provider)
+
+            if protocol in ("responses", "openai") and not (part.id or "").strip():
+                raise build_error(ErrorCategory.CONFIG_INVALID, "思考片段缺少续传标识", provider=provider)
+
+        result = Message(role="assistant", content=list(self.content_parts)).model_copy(deep=True)
+        result._origin = self._origin
+        return result
 
 
 class ModelEvent(ContractModel):
