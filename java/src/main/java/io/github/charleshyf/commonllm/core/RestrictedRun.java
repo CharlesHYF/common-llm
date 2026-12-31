@@ -32,7 +32,9 @@ import java.util.concurrent.TimeUnit;
  */
 public final class RestrictedRun {
 	private static final int MAX_IMAGE = 10 * 1024 * 1024;
-	private static final Set<String> AUTH_CODES = Set.of("invalid_api_key", "authentication_error", "authentication_failed", "unauthorized", "authenticationFailed");
+	private static final Set<String> PERMISSION_CODES = Set.of("oauth_org_not_allowed", "account_on_hold", "verification_required");
+	private static final Set<String> OTHER_CLAUDE_CODES = Set.of("overloaded", "invalid_request", "server_error", "max_output_tokens");
+	private static final Set<String> AUTH_CODES = Set.of("invalid_api_key", "authentication_error", "authentication_failed", "cloud_credential_error", "unauthorized", "authenticationFailed");
 	private static final Set<String> BILLING_CODES = Set.of("insufficient_balance", "credit_balance_exhausted", "billing_error");
 	private static final Set<String> QUOTA_CODES = Set.of("insufficient_quota", "organization_spend_limit_exceeded", "organization_usage_limit_exceeded", "project_spend_limit_exceeded", "api_key_spend_limit_exceeded");
 	private static final Set<String> USAGE_CODES = Set.of("usageLimitExceeded", "usage_limit_reached");
@@ -361,12 +363,13 @@ public final class RestrictedRun {
 		return status.intValue();
 	}
 
-	private static boolean isAccountError(String code) {
-		return AUTH_CODES.contains(code) || BILLING_CODES.contains(code) || QUOTA_CODES.contains(code) || USAGE_CODES.contains(code);
+	private static boolean isSpecificError(String code) {
+		return AUTH_CODES.contains(code) || BILLING_CODES.contains(code) || QUOTA_CODES.contains(code) || USAGE_CODES.contains(code)
+			|| PERMISSION_CODES.contains(code) || "model_not_found".equals(code);
 	}
 
-	private static String parseClaudeError(String code, String message) {
-		if (isAccountError(code)) {
+	private static String parseClaudeError(String code, String message, String previous) {
+		if (isSpecificError(code)) {
 			return code;
 		}
 
@@ -379,11 +382,16 @@ public final class RestrictedRun {
 			return "insufficient_balance";
 		}
 
-		if (text.contains("hit your limit") || text.contains("hit your usage limit") || text.contains("usage limit reached")) {
+		if (isSpecificError(previous)) {
+			return previous;
+		}
+
+		if (text.contains("hit your limit") || text.contains("hit your usage limit") || text.contains("hit your session limit")
+			|| text.contains("hit your weekly limit") || text.contains("usage limit reached")) {
 			return "usage_limit_reached";
 		}
 
-		return RATE_CODES.contains(code) ? code : "";
+		return RATE_CODES.contains(code) || OTHER_CLAUDE_CODES.contains(code) ? code : previous;
 	}
 
 	private ErrorInfo buildFailure(JsonNode packet) {
@@ -415,10 +423,7 @@ public final class RestrictedRun {
 				code = detail.path("type").asText("");
 			}
 
-			code = parseClaudeError(code, message);
-			if (code.isEmpty()) {
-				code = claudeError;
-			}
+			code = parseClaudeError(code, message, claudeError);
 		}
 
 		ErrorCategory category = ErrorCategory.PROVIDER_ERROR;
@@ -427,12 +432,18 @@ public final class RestrictedRun {
 		if (AUTH_CODES.contains(code) || "401".equals(code) || Integer.valueOf(401).equals(status) || Recovery.isLoginError(message)) {
 			category = ErrorCategory.AUTH_FAILED;
 			description = "CLI 登录失效或 API 密钥无效";
-		} else if (BILLING_CODES.contains(code)) {
+		} else if (BILLING_CODES.contains(code) || Integer.valueOf(402).equals(status)) {
 			category = ErrorCategory.QUOTA_EXCEEDED;
 			description = "CLI 账户余额不足或账单受限";
 		} else if (QUOTA_CODES.contains(code)) {
 			category = ErrorCategory.QUOTA_EXCEEDED;
 			description = "CLI 账户额度或预算耗尽";
+		} else if (PERMISSION_CODES.contains(code) || Integer.valueOf(403).equals(status)) {
+			category = ErrorCategory.PERMISSION_DENIED;
+			description = "CLI 账户无权执行本次请求";
+		} else if ("model_not_found".equals(code) || Integer.valueOf(404).equals(status)) {
+			category = ErrorCategory.MODEL_UNAVAILABLE;
+			description = "CLI 请求的模型不可用";
 		} else if ("blocked".equals(availability.status()) || USAGE_CODES.contains(code)) {
 			category = ErrorCategory.QUOTA_EXCEEDED;
 			description = "CLI 使用额度已达上限";
@@ -443,7 +454,7 @@ public final class RestrictedRun {
 		}
 
 		var failure = ErrorInfo.builder(category, description).provider(config.getName()).retriable(false).statusCode(status);
-		if (isAccountError(code) || RATE_CODES.contains(code)) {
+		if (isSpecificError(code) || RATE_CODES.contains(code) || OTHER_CLAUDE_CODES.contains(code)) {
 			failure.vendorCode(code);
 		}
 
@@ -547,8 +558,13 @@ public final class RestrictedRun {
 			}
 
 			if ("assistant".equals(type)) {
-				claudeError = parseClaudeError(reply.path("error").asText(""), "");
-				claudeStatus = readClaudeStatus(reply);
+				// 同一回复的多个内容块可能只有一块携带失败原因。
+				claudeError = parseClaudeError(reply.path("error").asText(""), "", claudeError);
+				Integer status = readClaudeStatus(reply);
+				if (status != null) {
+					claudeStatus = status;
+				}
+
 				continue;
 			}
 
