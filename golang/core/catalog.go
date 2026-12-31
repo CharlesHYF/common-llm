@@ -4,20 +4,31 @@
 
 package core
 
+import "slices"
+
 // ModelInfo 具体版本及其别名，未声明档位为 nil，明确不支持为空列表。
 type ModelInfo struct {
-	ID               string   `json:"id"`
-	DisplayName      string   `json:"displayName"`
-	Description      *string  `json:"description"`
-	Aliases          []string `json:"aliases"`
-	IsDefault        bool     `json:"isDefault"`
-	DeclaredEfforts  []string `json:"declaredEfforts"`
-	SupportsFastMode *bool    `json:"supportsFastMode"`
-	SupportsAutoMode *bool    `json:"supportsAutoMode"`
+	DefaultEffort      *string           `json:"defaultEffort"`
+	SelectableEfforts  []string          `json:"selectableEfforts"`
+	EffortDescriptions map[string]string `json:"effortDescriptions"`
+	Methods            []string          `json:"methods"`
+	ServiceTiers       []string          `json:"serviceTiers"`
+	MaxInputTokens     *int64            `json:"maxInputTokens"`
+	MaxOutputTokens    *int64            `json:"maxOutputTokens"`
+	ID                 string            `json:"id"`
+	DisplayName        string            `json:"displayName"`
+	Description        *string           `json:"description"`
+	Aliases            []string          `json:"aliases"`
+	IsDefault          bool              `json:"isDefault"`
+	DeclaredEfforts    []string          `json:"declaredEfforts"`
+	SupportsFastMode   *bool             `json:"supportsFastMode"`
+	SupportsAutoMode   *bool             `json:"supportsAutoMode"`
 }
 
 // ModelCatalog 一次查询得到的目录与应用中的设置。
 type ModelCatalog struct {
+	NextCursor    *string     `json:"nextCursor"`
+	Warnings      []string    `json:"warnings"`
 	Provider      string      `json:"provider"`
 	SourceType    string      `json:"sourceType"`
 	Source        string      `json:"source"`
@@ -27,4 +38,51 @@ type ModelCatalog struct {
 	CurrentModel  *string     `json:"currentModel"`
 	CurrentEffort *string     `json:"currentEffort"`
 	Ultracode     *bool       `json:"ultracode"`
+}
+
+// GetModel 按具体版本或别名匹配，缺失时保留调用方的选择。
+func (catalog *ModelCatalog) GetModel(name string) *ModelInfo {
+	for index, model := range catalog.Models {
+		if model.ID == name || slices.Contains(model.Aliases, name) {
+			return &catalog.Models[index]
+		}
+	}
+	return nil
+}
+
+// ResolveEfforts 保留未识别的厂商声明，只公开适配器可发送的档位。
+func (catalog *ModelCatalog) ResolveEfforts() {
+	allowed := []string{"low", "medium", "high", "xhigh", "max"}
+	if catalog.SourceType == "api" {
+		allowed = []string{"none", "minimal", "low", "medium", "high"}
+	} else if catalog.Provider == AgentCodex {
+		allowed = append(allowed, "none", "minimal", "ultra", "persistent")
+	}
+	if catalog.Warnings == nil {
+		catalog.Warnings = []string{}
+	}
+	for index := range catalog.Models {
+		model := &catalog.Models[index]
+		if model.Methods == nil {
+			model.Methods = []string{}
+		}
+		if model.Aliases == nil {
+			model.Aliases = []string{}
+		}
+		if model.ServiceTiers == nil {
+			model.ServiceTiers = []string{}
+		}
+		if model.EffortDescriptions == nil {
+			model.EffortDescriptions = map[string]string{}
+		}
+		if model.DeclaredEfforts == nil {
+			continue
+		}
+		model.SelectableEfforts = []string{}
+		for _, level := range model.DeclaredEfforts {
+			if slices.Contains(allowed, level) {
+				model.SelectableEfforts = append(model.SelectableEfforts, level)
+			}
+		}
+	}
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/CharlesHYF/common-llm/golang/agents/codex"
 	"github.com/CharlesHYF/common-llm/golang/config"
 	"github.com/CharlesHYF/common-llm/golang/core"
+	"github.com/CharlesHYF/common-llm/golang/internal/discovery"
 	"github.com/CharlesHYF/common-llm/golang/observability"
 	"github.com/CharlesHYF/common-llm/golang/providers/anthropic"
 	"github.com/CharlesHYF/common-llm/golang/providers/gemini"
@@ -363,7 +364,9 @@ func (s *clientSet) embedding(provider string) (core.EmbeddingClient, error) {
 func (c *CommonLlm) ListModels(ctx context.Context, sourceType, provider, scope string) (*core.ModelCatalog, error) {
 	c.mutex.RLock()
 	isClosed := c.isClosed
-	settings, exists := c.current.config.Agents[provider]
+	generation := c.current
+	settings, exists := generation.config.Agents[provider]
+	api, hasAPI := generation.config.Providers[provider]
 	c.mutex.RUnlock()
 
 	if scope == "" {
@@ -374,15 +377,94 @@ func (c *CommonLlm) ListModels(ctx context.Context, sourceType, provider, scope 
 		return nil, core.NewError(core.CategoryConfigInvalid, "客户端已关闭或目录作用域无效", provider)
 	}
 
-	if sourceType != "cli" || provider != core.AgentClaudeCode {
+	var catalog *core.ModelCatalog
+	var err error
+	switch {
+	case sourceType == "api":
+		if !hasAPI || !api.Enabled {
+			return nil, core.NewError(core.CategoryConfigInvalid, "模型服务未启用", provider)
+		}
+		catalog, err = discovery.ListAPIModels(ctx, api, scope)
+	case sourceType == "cli" && (provider == core.AgentClaudeCode || provider == core.AgentCodex):
+		if !exists || !settings.Enabled {
+			return nil, core.NewError(core.CategoryConfigInvalid, "Agent 未启用或未配置", provider)
+		}
+		if provider == core.AgentClaudeCode {
+			catalog, err = claudecode.ListModels(ctx, settings, scope)
+		} else {
+			catalog, err = codex.ListModels(ctx, settings, scope)
+		}
+	default:
 		return nil, core.NewError(core.CategorySDKUnsupportedFeature, "当前来源不支持模型目录查询", provider)
 	}
 
-	if !exists || !settings.Enabled {
-		return nil, core.NewError(core.CategoryConfigInvalid, "Agent 未启用或未配置", provider)
+	c.mutex.RLock()
+	defer c.mutex.RUnlock()
+	if c.isClosed || generation != c.current {
+		return nil, core.NewError(core.CategoryConfigInvalid, "模型查询期间配置已失效", provider)
+	}
+	if ctx.Err() != nil {
+		return nil, core.ClassifyTransportError(ctx, ctx.Err(), provider)
+	}
+	if err != nil {
+		return nil, err
+	}
+	catalog.ResolveEfforts()
+	return catalog, nil
+}
+
+// ListModelsAll 保留成功来源，失败来源仅返回脱敏分类。
+func (c *CommonLlm) ListModelsAll(ctx context.Context, scope string) ([]core.ModelCatalog, error) {
+	c.mutex.RLock()
+	generation := c.current
+	c.mutex.RUnlock()
+	if scope == "" {
+		scope = "isolated"
+	}
+	catalogs := []core.ModelCatalog{}
+	for _, kind := range []string{"api", "cli"} {
+		names := []string{}
+		if kind == "api" {
+			for name := range generation.models {
+				names = append(names, name)
+			}
+		} else {
+			for name := range generation.agents {
+				names = append(names, name)
+			}
+		}
+		slices.Sort(names)
+		for _, name := range names {
+			result, err := c.ListModels(ctx, kind, name, scope)
+			if ctx.Err() != nil {
+				return nil, core.ClassifyTransportError(ctx, ctx.Err(), name)
+			}
+			if err != nil {
+				reason := "PROVIDER_ERROR"
+				var failure *core.Error
+				if errors.As(err, &failure) {
+					reason = string(failure.Category())
+				}
+				result = &core.ModelCatalog{
+					Provider:   name,
+					SourceType: kind,
+					Scope:      scope,
+					Source:     "unavailable",
+					Status:     "unavailable",
+					Models:     []core.ModelInfo{},
+					Warnings:   []string{reason},
+				}
+			}
+			catalogs = append(catalogs, *result)
+		}
 	}
 
-	return claudecode.ListModels(ctx, settings, scope)
+	c.mutex.RLock()
+	defer c.mutex.RUnlock()
+	if generation != c.current || c.isClosed {
+		return nil, core.NewError(core.CategoryConfigInvalid, "模型查询期间配置已失效", "")
+	}
+	return catalogs, nil
 }
 
 // ListProviders 返回已启用 Provider 的能力列表，按实例名排序。

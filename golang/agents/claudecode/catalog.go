@@ -7,7 +7,9 @@ package claudecode
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"os"
+	"os/exec"
 	"regexp"
 	"slices"
 	"strings"
@@ -29,6 +31,7 @@ type catalogReply struct {
 	Type     string `json:"type"`
 	Response struct {
 		ID      string         `json:"request_id"`
+		Failure string         `json:"error"`
 		Subtype string         `json:"subtype"`
 		Body    map[string]any `json:"response"`
 	} `json:"response"`
@@ -95,6 +98,7 @@ func ListModels(ctx context.Context, settings config.AgentConfig, scope string) 
 		return nil, core.NewError(core.CategoryCLIProcessFailed, "无法发送 Claude Code 目录请求", core.AgentClaudeCode)
 	}
 
+	legacy := false
 	replies := make(map[string]map[string]any)
 	lines := process.Lines()
 	for lines != nil {
@@ -112,7 +116,14 @@ func ListModels(ctx context.Context, settings config.AgentConfig, scope string) 
 			}
 
 			var reply catalogReply
-			if json.Unmarshal(line.Line, &reply) != nil || reply.Type != "control_response" || reply.Response.Subtype != "success" || reply.Response.Body == nil {
+			if json.Unmarshal(line.Line, &reply) != nil || reply.Type != "control_response" {
+				continue
+			}
+			if reply.Response.ID == "list_models" && reply.Response.Subtype == "error" {
+				reason := strings.ToLower(reply.Response.Failure)
+				legacy = strings.Contains(reason, "unknown") || strings.Contains(reason, "unsupported") || strings.Contains(reason, "not supported")
+			}
+			if reply.Response.Subtype != "success" || reply.Response.Body == nil {
 				continue
 			}
 
@@ -132,6 +143,63 @@ func ListModels(ctx context.Context, settings config.AgentConfig, scope string) 
 		}
 	}
 
+	if legacy && replies["list_models"] == nil {
+		applied, _ := replies["get_settings"]["applied"].(map[string]any)
+		configured := catalogText(applied["model"])
+		if configured != "" && configured != "default" {
+			return &core.ModelCatalog{
+				Provider:     core.AgentClaudeCode,
+				SourceType:   "cli",
+				Source:       "get_settings",
+				Status:       "partial",
+				Scope:        scope,
+				CurrentModel: &configured,
+				Models:       []core.ModelInfo{{ID: configured, DisplayName: configured}},
+				Warnings:     []string{"configured_only"},
+			}, nil
+		}
+
+		command := exec.CommandContext(ctx, executable, "-p", "--help")
+		command.Dir = directory
+		command.Env = env
+		stdout, err := command.StdoutPipe()
+		if err != nil || command.Start() != nil {
+			return nil, core.NewError(core.CategoryCLIProcessFailed, "无法读取 Claude Code 帮助", core.AgentClaudeCode)
+		}
+
+		output, err := io.ReadAll(io.LimitReader(stdout, settings.MaxOutputBytes+1))
+		_ = stdout.Close()
+		if command.Wait() != nil {
+			return nil, core.NewError(core.CategoryCLIProcessFailed, "Claude Code 帮助查询失败", core.AgentClaudeCode)
+		}
+		if err == nil && int64(len(output)) <= settings.MaxOutputBytes {
+			examples := []core.ModelInfo{}
+			seen := map[string]bool{}
+			pattern := regexp.MustCompile(`['"]([a-zA-Z0-9_.:-]+)['"]`)
+			for _, line := range strings.Split(string(output), "\\n") {
+				if !strings.HasPrefix(strings.TrimSpace(line), "--model ") {
+					continue
+				}
+				for _, match := range pattern.FindAllStringSubmatch(line, -1) {
+					if !seen[match[1]] {
+						seen[match[1]] = true
+						examples = append(examples, core.ModelInfo{ID: match[1], DisplayName: match[1]})
+					}
+				}
+			}
+			if len(examples) > 0 {
+				return &core.ModelCatalog{
+					Provider:   core.AgentClaudeCode,
+					SourceType: "cli",
+					Source:     "help",
+					Scope:      scope,
+					Status:     "partial",
+					Models:     examples,
+					Warnings:   []string{"examples_only"},
+				}, nil
+			}
+		}
+	}
 	return parseCatalog(replies, scope)
 }
 
