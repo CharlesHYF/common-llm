@@ -15,6 +15,7 @@ def validate_agent_reasoning(request: AgentRequest, options: dict[str, Any], ori
     reasoning = request.reasoning
     if request.model_info is not None:
         request.model_info.validate_selection(request.agent, "cli", request.model, reasoning.effort if reasoning else None, origin)
+        request.model_info.validate_native_tier(options, request.agent)
 
     if reasoning is None:
         return

@@ -202,6 +202,9 @@ class BaseModelClient(ModelClient):
             request.model_info.validate_selection(self.name, "api", model, reasoning.effort if reasoning else None, self.origin)
 
         extra_body = self.merge_options(request)
+        if request.model_info is not None:
+            request.model_info.validate_native_tier(extra_body, self.name)
+
         tier = reasoning.resolve_tier(self.settings.provider_type, request.model_info, self.name) if reasoning else None
         if tier:
             if "service_tier" in extra_body or "serviceTier" in extra_body:

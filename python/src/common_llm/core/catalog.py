@@ -89,6 +89,18 @@ class ModelInfo(ContractModel):
     selectable_efforts: list[str] | None = None
 
 
+    def validate_native_tier(self, options: dict[str, object], provider: str) -> None:
+        for values in (options, options.get("turn"), options.get("config"), options.get("settings"), options.get("extra_args")):
+            if not isinstance(values, dict):
+                continue
+
+            for key in ("service_tier", "serviceTier", "serviceTierForTurn", "fastMode", "fast_mode", "speed"):
+                value = values.get(key)
+                if value in ("fast", "priority", True, "true") and (
+                    self.supports_fast_mode is False or (isinstance(value, str) and value != "true" and self.service_tiers and value not in self.service_tiers)
+                ):
+                    raise build_error(ErrorCategory.CONFIG_INVALID, "模型不支持原生快速参数", provider=provider)
+
     def validate_selection(self, provider: str, kind: str, name: str | None, effort: str | None, origin: str | None) -> None:
         if self.provider not in (None, provider) or self.source_type not in (None, kind) or (self.source and not self._origin) or (self._origin and self._origin != origin):
             raise build_error(ErrorCategory.CONFIG_INVALID, "模型能力来源或配置已失效", provider=provider)

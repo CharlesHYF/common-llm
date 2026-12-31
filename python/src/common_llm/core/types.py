@@ -212,7 +212,7 @@ class Reasoning(ContractModel):
         if self.fast is not None and self.service_tier is not None:
             raise build_error(ErrorCategory.CONFIG_INVALID, "快速模式与服务等级不能同时指定", provider=provider)
 
-        if self.fast and model and model.supports_fast_mode is False:
+        if (self.fast or self.service_tier in ("fast", "priority")) and model and model.supports_fast_mode is False:
             raise build_error(ErrorCategory.CONFIG_INVALID, "模型不支持快速模式", provider=provider)
 
         if protocol == "claude_code" and self.fast is not None:
