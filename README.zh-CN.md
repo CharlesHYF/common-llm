@@ -4,7 +4,7 @@
 
 <div align="center">
 
-![Java](https://img.shields.io/badge/Java-17%2B-orange) ![Go](https://img.shields.io/badge/Go-1.26%2B-00ADD8) ![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB) ![Node.js](https://img.shields.io/badge/Node.js-22%2B-339933) ![Version](https://img.shields.io/badge/version-1.0.0-blue) ![License](https://img.shields.io/badge/license-MIT-green)
+![Java](https://img.shields.io/badge/Java-17%2B-orange) ![Go](https://img.shields.io/badge/Go-1.26%2B-00ADD8) ![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB) ![Node.js](https://img.shields.io/badge/Node.js-22%2B-339933) ![Version](https://img.shields.io/badge/version-1.0.1-blue) ![License](https://img.shields.io/badge/license-MIT-green)
 
 </div>
 
@@ -12,6 +12,12 @@
 common-llm 把 OpenAI、Anthropic、Google Gemini 三家模型 API，以及 Claude Code、Codex 两个 Coding Agent，封装成同一套请求、响应、事件与错误结构。四种语言的实现相互独立、功能契约一致，任意一个语言目录都可以单独复制进已有项目使用。
 
 它是一个库，不是 HTTP 网关，也不是 Agent 编排框架：调用方显式指定 Provider 与模型，本库不做自动路由、计费或重试编排。
+
+## 升级至 v1.0.1
+
+- 用模型目录填充选择器。每个版本只展示一次，保留别名供用户跟随默认型号。读取本机 CLI 配置时显式选择 `current_account`。
+- 切换模型时重新读取可选思考档位。未声明表示能力未知，空列表表示没有可选档位。按需请求公开思考内容，并与回答正文分开展示。
+- 重试前检查额度窗口与恢复时间。余额不足或账单受限时先处理账户问题。请求产生输出或执行工具后，避免自动重放。
 
 ## 特性
 - **统一的模型调用**：`generate` 与 `stream` 覆盖文本生成、流式输出、工具调用、结构化输出（JSON Schema）与图片输入。
@@ -21,6 +27,10 @@ common-llm 把 OpenAI、Anthropic、Google Gemini 三家模型 API，以及 Clau
 - **Prompt caching**：`cacheControl` 在 Anthropic 的文本、图片、文件、工具调用、工具结果片段与工具定义上设置缓存断点，其他 Provider 明确报不支持。
 - **图片生成**：`generateImage` 与 `streamImage` 覆盖 OpenAI（Images API 或 Responses `image_generation` 工具，由 `image_api` 切换）与 Gemini（原生出图）的文生图、图生图，厂商支持时提供蒙版、部分图片与多张输出。
 - **官方 SDK 优先**：三家模型 API 全部经官方 SDK 调用；OpenAI 同时支持 Responses API 与 Chat Completions，可接入 OpenAI 兼容端点。
+- **模型目录** 通过 `listModels` 查询 Claude Code、Codex 和已配置的 API 实例，区分版本、别名、默认值、厂商声明与实际可选档位。CLI 默认隔离，只有显式选择 `current_account` 才读取本机用户配置。
+- **目录刷新** 支持分页和限定查询范围。将目录中的型号信息传给 API 或 Agent 请求，可校验档位和服务等级。重载配置后需重新获取。
+- **Agent 思考内容** 支持按模型校验档位，按需提供公开思考片段与摘要，正文独立返回。协议签名保留在原会话中。
+- **额度与恢复** 区分 5 小时、周额度、模型族限制、账单错误和普通限流。余额或恢复时间缺失时返回未知，不自动开启超额付费。
 - **Coding Agent**：Claude Code 与 Codex 统一提供 `run`、`runStream`、`resume`、`interrupt` 与能力查询，事件统一为 `started`、`message`、`tool_started`、`tool_completed`、`file_changed`、`approval_requested`、`usage`、`completed` 等类型。
 - **安全默认值**：审批请求未提供处理器时一律拒绝；Codex 默认 `workspace-write` 沙箱且关闭网络（TypeScript 显式关闭；Java、Go、Python 沿用 Codex 默认值，用户的 `config.toml` 可以改变它）；参数以数组传给子进程，不拼接 shell；超时与取消会结束 Agent 子进程及其子孙进程（各语言差异见各自 README 的已知限制）。
 - **统一错误分类**：19 个固定分类（如 `AUTH_FAILED`、`RATE_LIMITED`、`CLI_NOT_FOUND`），携带是否可重试、厂商错误码与请求 ID，错误信息自动脱敏。
@@ -61,10 +71,10 @@ flowchart LR
 ## 语言目录
 | 目录 | 包 / 坐标 | 版本 | 运行时 |
 |---|---|---|---|
-| [java](java/README.md) | `io.github.charleshyf:common-llm`（Maven） | 1.0.0 | Java 17+ |
-| [golang](golang/README.md) | `github.com/CharlesHYF/common-llm/golang` | v1.0.0 | Go 1.26+ |
-| [python](python/README.md) | `common-llm`（导入名 `common_llm`） | 1.0.0 | Python 3.11+ |
-| [typescript](typescript/README.md) | `@charleshyf/common-llm` | 1.0.0 | Node.js 22+ |
+| [java](java/README.md) | `io.github.charleshyf:common-llm`（Maven） | 1.0.1 | Java 17+ |
+| [golang](golang/README.md) | `github.com/CharlesHYF/common-llm/golang` | v1.0.1 | Go 1.26+ |
+| [python](python/README.md) | `common-llm`（导入名 `common_llm`） | 1.0.1 | Python 3.11+ |
+| [typescript](typescript/README.md) | `@charleshyf/common-llm` | 1.0.1 | Node.js 22+ |
 
 ## 快速开始
 在工作目录创建 `common-llm.yaml`，密钥通过环境变量注入：
@@ -159,7 +169,7 @@ await llm.close();
 | `CONFIG_INVALID` | 配置缺失或取值非法 | 否 |
 | `AUTH_MISSING` / `AUTH_FAILED` | 缺少密钥 / 密钥无效 | 否 |
 | `RATE_LIMITED` | 限流或本地并发上限 | 是 |
-| `QUOTA_EXCEEDED` | 额度耗尽 | 否 |
+| `QUOTA_EXCEEDED` | 已确认的额度、余额、预算或账单限制 | 否 |
 | `TIMEOUT` | 请求或 Agent 运行超时 | 是 |
 | `PROVIDER_ERROR` | 厂商返回错误，5xx 可重试 | 视状态码 |
 | `SDK_UNSUPPORTED_FEATURE` | 请求了当前 Provider / Agent 不支持的能力 | 否 |

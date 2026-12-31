@@ -4,7 +4,7 @@
 
 <div align="center">
 
-![Java](https://img.shields.io/badge/Java-17%2B-orange) ![Go](https://img.shields.io/badge/Go-1.26%2B-00ADD8) ![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB) ![Node.js](https://img.shields.io/badge/Node.js-22%2B-339933) ![Version](https://img.shields.io/badge/version-1.0.0-blue) ![License](https://img.shields.io/badge/license-MIT-green)
+![Java](https://img.shields.io/badge/Java-17%2B-orange) ![Go](https://img.shields.io/badge/Go-1.26%2B-00ADD8) ![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB) ![Node.js](https://img.shields.io/badge/Node.js-22%2B-339933) ![Version](https://img.shields.io/badge/version-1.0.1-blue) ![License](https://img.shields.io/badge/license-MIT-green)
 
 </div>
 
@@ -12,6 +12,12 @@
 common-llm wraps three model APIs (OpenAI, Anthropic and Google Gemini) and two coding agents (Claude Code and Codex) behind one set of request, response, event and error types. The four language implementations are independent of each other but share the same functional contract, so any single language directory can be copied into an existing project and used on its own.
 
 It is a library, not an HTTP gateway or an agent orchestration framework: callers choose the provider and model explicitly, and the library does no automatic routing, billing or retry orchestration.
+
+## Upgrading to v1.0.1
+
+- Populate model pickers from the catalog. Display each version once and keep aliases for users who want to follow a moving default. Choose `current_account` explicitly to query the local CLI profile.
+- Show the effort levels selectable for the chosen model. A missing declaration means unknown support. An empty list means no levels are available. Request public reasoning separately from the final answer.
+- Check the quota window and reset time before retrying. A billing restriction requires account action. Avoid replaying requests that produced output or ran tools.
 
 ## Features
 - **Unified model calls**: `generate` and `stream` cover text generation, streaming, tool calling, structured output (JSON Schema) and image input.
@@ -21,6 +27,10 @@ It is a library, not an HTTP gateway or an agent orchestration framework: caller
 - **Prompt caching**: `cacheControl` marks Anthropic cache breakpoints on text, image, file, tool call and tool result parts and on tool definitions; other providers reject it explicitly.
 - **Image generation**: `generateImage` and `streamImage` cover text-to-image and image-to-image for OpenAI (Images API or the Responses `image_generation` tool, selected by `image_api`) and Gemini (native image output), with masks, partial images and multiple images where the vendor supports them.
 - **Official SDKs first**: all three model APIs are called through their official SDKs. OpenAI supports both the Responses API and Chat Completions, so OpenAI-compatible endpoints work too.
+- **Model discovery** with `listModels` covers Claude Code, Codex and configured API providers. The catalogs distinguish versions, aliases, default settings, declared effort levels and selectable options. CLI discovery uses an isolated profile unless the caller selects `current_account`.
+- **Catalog updates** support pagination and explicit refresh limits. Pass the returned model information to API and agent requests to check effort and service tier settings. Refresh it after a configuration reload.
+- **Agent reasoning** supports per-model effort validation and optional public summaries. Streamed segments stay separate from the final answer. Keep protocol signatures in the original conversation.
+- **Limits and recovery** distinguish five-hour, weekly and model-specific windows from billing errors and ordinary throttling. Unknown balances and reset times remain unknown. The library never enables paid overage.
 - **Coding agents**: Claude Code and Codex share `run`, `runStream`, `resume`, `interrupt` and capability queries, with normalized events such as `started`, `message`, `tool_started`, `tool_completed`, `file_changed`, `approval_requested`, `usage` and `completed`.
 - **Safe defaults**: approval requests are declined when no handler is provided; Codex runs in a `workspace-write` sandbox with network access off (TypeScript disables it explicitly; Java, Go and Python rely on the Codex default, which a user `config.toml` can override); arguments are passed to subprocesses as arrays, never through a shell; timeouts and cancellation terminate the agent subprocess and its descendants (per-language differences are listed under each README's known limitations).
 - **Unified error categories**: 19 fixed categories (such as `AUTH_FAILED`, `RATE_LIMITED`, `CLI_NOT_FOUND`) carrying retriability, vendor error codes and request IDs, with secrets redacted from messages.
@@ -61,10 +71,10 @@ Locked dependency versions for each language are listed in its README.
 ## Language Directories
 | Directory | Package / Coordinates | Version | Runtime |
 |---|---|---|---|
-| [java](java/README.md) | `io.github.charleshyf:common-llm` (Maven) | 1.0.0 | Java 17+ |
-| [golang](golang/README.md) | `github.com/CharlesHYF/common-llm/golang` | v1.0.0 | Go 1.26+ |
-| [python](python/README.md) | `common-llm` (import name `common_llm`) | 1.0.0 | Python 3.11+ |
-| [typescript](typescript/README.md) | `@charleshyf/common-llm` | 1.0.0 | Node.js 22+ |
+| [java](java/README.md) | `io.github.charleshyf:common-llm` (Maven) | 1.0.1 | Java 17+ |
+| [golang](golang/README.md) | `github.com/CharlesHYF/common-llm/golang` | v1.0.1 | Go 1.26+ |
+| [python](python/README.md) | `common-llm` (import name `common_llm`) | 1.0.1 | Python 3.11+ |
+| [typescript](typescript/README.md) | `@charleshyf/common-llm` | 1.0.1 | Node.js 22+ |
 
 The language READMEs are written in Simplified Chinese.
 
@@ -161,7 +171,7 @@ See the language READMEs for streaming, tool calling, image generation, coding a
 | `CONFIG_INVALID` | Missing or invalid configuration | No |
 | `AUTH_MISSING` / `AUTH_FAILED` | Missing key / invalid key | No |
 | `RATE_LIMITED` | Rate limit or local concurrency limit | Yes |
-| `QUOTA_EXCEEDED` | Quota exhausted | No |
+| `QUOTA_EXCEEDED` | Confirmed quota, balance, budget or billing restriction | No |
 | `TIMEOUT` | Request or agent run timed out | Yes |
 | `PROVIDER_ERROR` | Vendor returned an error; 5xx is retriable | Depends on status |
 | `SDK_UNSUPPORTED_FEATURE` | Requested a capability the provider or agent does not support | No |
