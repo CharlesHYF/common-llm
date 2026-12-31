@@ -528,7 +528,7 @@ export function convertAnthropicMessage(message: unknown, context: AnthropicConv
 				type: "tool_call",
 				id: readString(block, "id") ?? "",
 				name: readString(block, "name") ?? "",
-				arguments: compactJson(readRecord(block, "input")),
+				arguments: isRecord(block) && isRecord(block.input) ? compactJson(block.input) : "",
 			});
 			continue;
 		}

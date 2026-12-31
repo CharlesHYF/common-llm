@@ -430,7 +430,7 @@ export function convertGeminiUsage(rawUsage: unknown): Usage {
 }
 
 export function convertGeminiFinishReason(finishReason: string | null, hasToolCall: boolean): FinishReason {
-	if (hasToolCall) {
+	if (hasToolCall && finishReason === "STOP") {
 		return "tool_calls";
 	}
 

@@ -557,13 +557,73 @@ export function sumNullableCounts(first: number | null, second: number | null): 
 }
 
 /**
- * 根据内容片段组装 ModelResponse，text 与 toolCalls 由 contentParts 推导
+ * 校验工具参数对象中的数值和重复键
  */
+export function parseArgumentObject(text: string): Record<string, unknown> {
+	if (text.length > 1048576) {
+		throw new Error("工具参数超过限制");
+	}
+
+	const parsed: unknown = JSON.parse(text, (_key, value: unknown) => {
+		if (typeof value === "number" && !Number.isFinite(value)) {
+			throw new Error("工具参数数值无效");
+		}
+
+		return value;
+	});
+
+	if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+		throw new Error("工具参数必须为对象");
+	}
+
+	// JSON.parse 只保留重名键的最后一个值，按原始对象边界核对各层键名
+	const levels: Set<string>[] = [];
+	for (const match of text.matchAll(/"(?:[^"\\]|\\.)*"\s*:?|[{}]/g)) {
+		const token = match[0];
+		if (token === "{") {
+			levels.push(new Set());
+		} else if (token === "}") {
+			levels.pop();
+		} else if (token.endsWith(":")) {
+			const key: string = JSON.parse(token.slice(0, -1));
+			const keys = levels[levels.length - 1];
+			if (keys.has(key)) {
+				throw new Error("工具参数键重复");
+			}
+
+			keys.add(key);
+		}
+	}
+
+	return parsed as Record<string, unknown>;
+}
+
 export function buildModelResponse(fields: ModelResponseFields): ModelResponse {
 	const textParts: string[] = [];
 	const toolCalls: ToolCall[] = [];
 
+	const identifiers = new Set<string>();
+	const contentParts: ResponseContentPart[] = [];
 	for (const part of fields.contentParts) {
+		if (part.type === "tool_call") {
+			if (fields.finishReason === "length" || fields.finishReason === "content_filter") {
+				continue;
+			}
+
+			if (fields.finishReason !== "tool_calls" || isBlankToolField(part.id) || isBlankToolField(part.name) || identifiers.has(part.id)) {
+				throw createError("PROVIDER_ERROR", "工具调用标识、名称或终止状态无效", fields);
+			}
+
+			try {
+				parseArgumentObject(part.arguments);
+			} catch {
+				throw createError("PROVIDER_ERROR", "工具调用参数无效", fields);
+			}
+
+			identifiers.add(part.id);
+		}
+
+		contentParts.push(part);
 		if (part.type === "text") {
 			textParts.push(part.text);
 			continue;
@@ -578,11 +638,15 @@ export function buildModelResponse(fields: ModelResponseFields): ModelResponse {
 		}
 	}
 
+	if (fields.finishReason === "tool_calls" && (!identifiers.size || identifiers.size > 1024)) {
+		throw createError("PROVIDER_ERROR", "工具调用数量无效", fields);
+	}
+
 	const response: ModelResponse = {
 		provider: fields.provider,
 		model: fields.model,
 		id: fields.id,
-		contentParts: fields.contentParts,
+		contentParts,
 		text: textParts.join(""),
 		toolCalls,
 		finishReason: fields.finishReason,

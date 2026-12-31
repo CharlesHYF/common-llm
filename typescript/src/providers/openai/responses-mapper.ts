@@ -412,7 +412,7 @@ export function convertResponsesResponse(response: unknown, context: ResponseCon
 			hasToolCall = true;
 			contentParts.push({
 				type: "tool_call",
-				id: readString(outputItem, "call_id") ?? "",
+				id: (readString(outputItem, "status") ?? "completed") === "completed" ? readString(outputItem, "call_id") ?? "" : "",
 				name: readString(outputItem, "name") ?? "",
 				arguments: readString(outputItem, "arguments") ?? "",
 			});
@@ -424,7 +424,7 @@ export function convertResponsesResponse(response: unknown, context: ResponseCon
 	let vendorFinishReason = status;
 	let finishReason: FinishReason = "other";
 
-	if (hasToolCall) {
+	if (hasToolCall && status === "completed" && !incompleteReason && !(isRecord(response) && response.error)) {
 		finishReason = "tool_calls";
 	} else if (status === "completed") {
 		finishReason = "stop";
