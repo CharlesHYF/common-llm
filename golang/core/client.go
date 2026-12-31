@@ -13,7 +13,7 @@ import (
 )
 
 // Version 本库版本号
-const Version = "1.0.1"
+const Version = "1.0.2"
 
 // 模型能力名称
 const (

@@ -479,7 +479,7 @@ func (run *restrictedRun) claude() error {
 }
 
 func (run *restrictedRun) codex() error {
-	if _, err := run.call(1, "initialize", map[string]any{"clientInfo": map[string]any{"name": "common-llm", "version": "1"}}); err != nil {
+	if _, err := run.call(1, "initialize", map[string]any{"clientInfo": map[string]any{"name": "common-llm", "version": core.Version}}); err != nil {
 		return err
 	}
 	if err := run.send(map[string]any{"method": "initialized"}, false); err != nil {

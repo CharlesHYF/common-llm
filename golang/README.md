@@ -3,7 +3,7 @@
 
 <div align="center">
 
-![Go](https://img.shields.io/badge/Go-1.26%2B-00ADD8) ![version](https://img.shields.io/badge/version-1.0.1-blue) ![License](https://img.shields.io/badge/License-MIT-green) ![module](https://img.shields.io/badge/module-github.com%2FCharlesHYF%2Fcommon--llm%2Fgolang-informational) ![OpenAI](https://img.shields.io/badge/openai--go-v3.99.0-lightgrey) ![Anthropic](https://img.shields.io/badge/anthropic--sdk--go-v2.9.0-lightgrey)
+![Go](https://img.shields.io/badge/Go-1.26%2B-00ADD8) ![version](https://img.shields.io/badge/version-1.0.2-blue) ![License](https://img.shields.io/badge/License-MIT-green) ![module](https://img.shields.io/badge/module-github.com%2FCharlesHYF%2Fcommon--llm%2Fgolang-informational) ![OpenAI](https://img.shields.io/badge/openai--go-v3.99.0-lightgrey) ![Anthropic](https://img.shields.io/badge/anthropic--sdk--go-v2.9.0-lightgrey)
 
 </div>
 
@@ -33,7 +33,7 @@ common-llm for Go 把三家模型 API 与两个 Coding Agent 封装成统一的 
 - 未安装 CLI 时模型 API 照常可用，只有调用对应 Agent 时报 `CLI_NOT_FOUND`。
 
 ## 安装
-本模块位于仓库的 `golang/` 子目录。可通过 `@main` 获取主分支的当前提交。若需固定版本，发布 `golang/v1.0.1` 标签后可将 `@main` 替换为 `@v1.0.1`。私有仓库需要先设置 `GOPRIVATE` 并配置 Git 访问权限。
+本模块位于仓库的 `golang/` 子目录。可通过 `@main` 获取主分支的当前提交。若需固定版本，发布 `golang/v1.0.2` 标签后可将 `@main` 替换为 `@v1.0.2`。私有仓库需要先设置 `GOPRIVATE` 并配置 Git 访问权限。
 ```bash
 go env -w GOPRIVATE=github.com/CharlesHYF/*
 git config --global url."git@github.com:".insteadOf "https://github.com/"
@@ -43,7 +43,7 @@ go get github.com/CharlesHYF/common-llm/golang@main
 复制源码。把本目录整体复制到项目中，例如 `third_party/common-llm-go/`，再用 `replace` 指向它：
 ```bash
 cp -R common-llm/golang third_party/common-llm-go
-go mod edit -require=github.com/CharlesHYF/common-llm/golang@v1.0.1
+go mod edit -require=github.com/CharlesHYF/common-llm/golang@v1.0.2
 go mod edit -replace=github.com/CharlesHYF/common-llm/golang=./third_party/common-llm-go
 go mod tidy
 ```
@@ -861,7 +861,11 @@ OpenAI Responses 和 Chat Completions 会在 SDK 重试前检查错误体。`ins
 
 图片生成补充：OpenAI 内容审核拒绝（如 `moderation_blocked`）为 `PROVIDER_ERROR`，不可重试，`vendorCode` 为厂商错误码；Gemini 响应中没有图片（如 `finishReason` 为 `IMAGE_SAFETY`）为 `PROVIDER_ERROR`，`vendorCode` 为 finishReason；对 Anthropic 调用图片生成或请求了路径不支持的字段为 `SDK_UNSUPPORTED_FEATURE`；输入图片无法识别 MIME 类型为 `CONFIG_INVALID`。
 
-## CLI 发现与受限调用（v1.0.1 之后的源码，未发布）
+## CLI 发现与受限调用（v1.0.2）
+
+Codex 发送正文或附件前会核对握手期间的限制通知、工具配置和指定型号。使用别名时请同时传入目录返回的模型信息，以便核实实际型号。临时执行会保留本轮确认的额度窗口和恢复时间。遇到冲突的工具快照或重复结束原因时，请停止执行整组工具，并从错误的执行信息读取可用的计量数据。
+
+原有 `AgentClient` 实现无需增加登录方法。库返回的 `LoginAgentClient` 在原接口基础上提供登录状态查询。
 
 1. 调用 `commonllm.DiscoverCLI("codex")` 只读查找安装位置，Claude Code 使用 `claude_code`。按 PATH、版本管理器、用户目录、系统目录与桌面应用查找。未找到时返回空值。安装版本可以未知，实际版本由运行时探测核对。
 2. 宿主核验可执行文件后，把核准的绝对路径写入对应 Agent 的 `executable_path`。指定路径不可用时直接拒绝。启用 `cli_existing_session` 并取得授权后，用 `agent.LoginStatus(ctx, "current_account")` 检查登录。仅返回状态和可得的到期时间。`isolated` 不读取本机身份。
