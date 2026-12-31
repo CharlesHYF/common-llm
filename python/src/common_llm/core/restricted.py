@@ -222,6 +222,9 @@ class _Conversation:
         if not isinstance(packet, dict):
             raise self.invalid
 
+        if packet.get("method") == "remoteControl/status/changed" and (packet.get("params") or {}).get("status") != "disabled":
+            raise self.denied
+
         return packet
 
     def finish(self, reason: str, success: bool, text: str, artifacts: list[AgentArtifact] | None = None, calls: list[ToolCall] | None = None) -> None:
@@ -252,13 +255,17 @@ class _Conversation:
             raise self.denied
 
         for key, expected in options.items():
-            if key in config and (type(config[key]) is not type(expected) or config[key] != expected):
-                raise self.denied
+            section = config
+            while True:
+                if key in section and (type(section[key]) is not type(expected) or section[key] != expected):
+                    raise self.denied
 
-            group, separator, name = key.partition(".")
-            if separator and group in config:
-                section = config[group]
-                if not isinstance(section, dict) or (name in section and section[name] is not expected):
+                group, separator, key = key.partition(".")
+                if not separator or group not in section:
+                    break
+
+                section = section[group]
+                if not isinstance(section, dict):
                     raise self.denied
 
     async def claude(self) -> None:
@@ -373,6 +380,10 @@ class _Conversation:
                 or thread.get("turns") not in (None, [])):
             raise self.denied
 
+        actual = start.get("model")
+        if request.model and actual != request.model and (not request.model_info or actual != request.model_info.id):
+            raise self.denied
+
         params["threadId"] = thread_id
         if self.execution.requested_service_tier:
             params["serviceTierForTurn"] = self.execution.requested_service_tier
@@ -392,7 +403,7 @@ class _Conversation:
             packet = await self.read()
             method = packet.get("method")
             event = packet.get("params") or {}
-            if "id" in packet or (method == "remoteControl/status/changed" and event.get("status") != "disabled"):
+            if "id" in packet:
                 raise self.denied
 
             if method not in ("turn/completed", "thread/tokenUsage/updated", "item/started", "item/completed"):
