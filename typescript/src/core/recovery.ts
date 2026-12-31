@@ -59,6 +59,8 @@ const CODES: ReadonlyMap<string, string> = new Map([
 
 	["seven_day", "wait_for_reset"],
 
+	["seven_day_overage_included", "wait_for_reset"],
+
 	["seven_day_opus", "wait_for_reset"],
 
 	["seven_day_sonnet", "wait_for_reset"],

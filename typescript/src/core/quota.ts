@@ -134,7 +134,7 @@ function readClaude(snapshot: QuotaSnapshot, payload: Record<string, unknown>): 
 			continue;
 		}
 
-		if (!["five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet"].includes(key)) {
+		if (!["five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet", "seven_day_overage_included"].includes(key)) {
 			continue;
 		}
 
@@ -144,7 +144,7 @@ function readClaude(snapshot: QuotaSnapshot, payload: Record<string, unknown>): 
 			limitId: null,
 			name: key,
 			minutes: key === "five_hour" ? 300 : 10080,
-			scope: key.startsWith("seven_day_") ? key.slice(10) : "account",
+			scope: key === "seven_day_opus" || key === "seven_day_sonnet" ? key.slice(10) : "account",
 			status: states.get(readString(row, "status") ?? "") ?? "unknown",
 			usedPercent: usage === null ? null : usage * 100,
 			resetAt: readReset(row),
