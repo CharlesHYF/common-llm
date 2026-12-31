@@ -55,6 +55,7 @@ public final class RestrictedRun {
 	private AgentUsage usage;
 	private AgentArtifact artifact;
 	private String text = "";
+	private boolean isKeyLogin;
 	private String claudeError = "";
 	private Integer claudeStatus;
 	private final ObjectNode task = JsonSupport.newObject();
@@ -288,10 +289,16 @@ public final class RestrictedRun {
 					throw denied();
 				}
 
-				if (AgentConfig.AUTH_MODE_API_KEY.equals(config.getAuthMode()) && "account/login/completed".equals(packet.path("method").asText())) {
-					JsonNode success = packet.path("params").path("success");
-					if (!success.isBoolean() || !success.asBoolean()) {
+				if (isKeyLogin) {
+					JsonNode params = packet.path("params");
+					String method = packet.path("method").asText();
+					JsonNode success = params.path("success");
+					if ("account/login/completed".equals(method) && (!success.isBoolean() || !success.asBoolean() || params.hasNonNull("error"))) {
 						throw CommonLlmException.of(ErrorCategory.AUTH_FAILED, "Codex API 密钥登录失败", config.getName());
+					}
+
+					if ("account/updated".equals(method) && params.has("authMode") && !Set.of("apikey", "apiKey").contains(params.path("authMode").asText(""))) {
+						throw CommonLlmException.of(ErrorCategory.AUTH_FAILED, "Codex 登录方式与指定密钥不一致", config.getName());
 					}
 				}
 
@@ -316,7 +323,13 @@ public final class RestrictedRun {
 				throw denied();
 			}
 
-			if (reply.path("id").asInt(-1) == index) {
+			if (reply.has("id")) {
+				// 受限调用串行等待单个回复，其他编号可能是重复或错配的回执。
+				JsonNode id = reply.get("id");
+				if (!id.isIntegralNumber() || !id.canConvertToInt() || id.intValue() != index) {
+					throw invalid();
+				}
+
 				if ("account/login/start".equals(method) && reply.path("error").isObject()) {
 					ErrorInfo failure = buildFailure(reply);
 					if (failure.getCategory() == ErrorCategory.PROVIDER_ERROR) {
@@ -680,6 +693,7 @@ public final class RestrictedRun {
 				throw CommonLlmException.of(ErrorCategory.AUTH_FAILED, "CLI 未登录", config.getName());
 			}
 		} else if (AgentConfig.AUTH_MODE_API_KEY.equals(config.getAuthMode())) {
+			isKeyLogin = true;
 			JsonNode login = call(2, "account/login/start", Map.of(
 				"type", "apiKey",
 				"apiKey", config.getApiKey()
