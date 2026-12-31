@@ -2,7 +2,7 @@
 """
 Provider 与 Agent 适配层使用的运行参数，由配置模块转换得到
 创建日期：2026-11-16
-修改日期：2026-11-30
+修改日期：2026-12-31
 """
 from dataclasses import dataclass, field
 from typing import Any, Final
@@ -17,6 +17,9 @@ DEFAULT_IMAGE_API: Final = "images"
 DEFAULT_IMAGE_CONCURRENCY = 1
 DEFAULT_AGENT_TIMEOUT_SECONDS = 600.0
 DEFAULT_MAX_CONCURRENT_RUNS = 4
+DEFAULT_CLAUDE_MAX_INPUT_IMAGES = 90
+DEFAULT_CLAUDE_MAX_INPUT_IMAGE_BYTES = 20_000_000
+DEFAULT_CODEX_MAX_INPUT_IMAGE_BYTES = 4 * 1024 * 1024
 DEFAULT_MAX_OUTPUT_BYTES = 10485760
 DEFAULT_MAX_LINE_BYTES = 8388608
 DEFAULT_MAX_STDERR_BYTES = 65536
@@ -81,6 +84,8 @@ class AgentSettings:
     kill_grace_seconds: float = DEFAULT_KILL_GRACE_SECONDS
     collect_events: bool = False
     native_options: dict[str, Any] = field(default_factory=dict)
+    max_input_images: int | None = None
+    max_input_image_bytes: int | None = None
 
     def __repr__(self) -> str:
         masked_key = MASK_TEXT if self.api_key else None

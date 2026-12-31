@@ -19,7 +19,12 @@ from common_llm.core.login import build_environment, check_identity, read_probe,
 from common_llm.core.model_support import parse_tool_arguments
 from common_llm.core.quota import QuotaWatch
 from common_llm.core.recovery import is_login_error
-from common_llm.core.settings import AgentSettings
+from common_llm.core.settings import (
+    DEFAULT_CLAUDE_MAX_INPUT_IMAGE_BYTES,
+    DEFAULT_CLAUDE_MAX_INPUT_IMAGES,
+    DEFAULT_CODEX_MAX_INPUT_IMAGE_BYTES,
+    AgentSettings,
+)
 from common_llm.core.types import AgentArtifact, AgentRequest, AgentUsage, ToolCall
 from common_llm.version import __version__
 
@@ -33,21 +38,41 @@ _DISABLED = (
 _MAX_IMAGE = 10 * 1024 * 1024
 
 
-def _build_turn(request: AgentRequest) -> dict[str, Any]:
+def _build_turn(request: AgentRequest, settings: AgentSettings) -> dict[str, Any]:
     invalid = build_error(ErrorCategory.CONFIG_INVALID, "工具定义或图片输入不符合受限模式要求", provider=request.agent)
+    is_claude = request.agent == "claude_code"
     flags = request.model_info.capabilities if request.model_info else {}
-    if (request.tools and flags.get("tools") is False) or (request.images and flags.get("vision") is not True):
+    vision = flags.get("vision")
+    # Claude Code 的目录可能省略视觉能力，Codex 仍要求明确支持。
+    can_read_images = vision is not False if is_claude else vision is True
+    if (request.tools and flags.get("tools") is False) or (request.images and not can_read_images):
         raise build_error(ErrorCategory.SDK_UNSUPPORTED_FEATURE, "当前模型未开放所选能力", provider=request.agent)
 
-    inputs: list[dict[str, Any]] = [{
+    max_images = settings.max_input_images
+    if max_images is None and is_claude:
+        max_images = DEFAULT_CLAUDE_MAX_INPUT_IMAGES
+
+    if max_images is not None and len(request.images) > max_images:
+        raise build_error(ErrorCategory.CONFIG_INVALID, f"输入图片最多 {max_images} 张", provider=request.agent)
+
+    remaining = settings.max_input_image_bytes
+    if remaining is None:
+        remaining = DEFAULT_CLAUDE_MAX_INPUT_IMAGE_BYTES if is_claude else DEFAULT_CODEX_MAX_INPUT_IMAGE_BYTES
+
+    text: dict[str, Any] = {
         "type": "text",
         "text": request.prompt,
-        "text_elements": [],
-    }]
-    remaining = 4194304
+    }
+    if not is_claude:
+        text["text_elements"] = []
+
+    inputs = [text]
     for image in request.images:
         encoded = image.base64
-        if image.url is not None or image.mime_type not in ("image/png", "image/jpeg") or not encoded or len(encoded) > 5592408:
+        if image.url is not None or not encoded or len(encoded) > 4 * ((remaining + 2) // 3):
+            raise invalid
+
+        if image.mime_type not in ("image/png", "image/jpeg") and not (is_claude and image.mime_type == "image/webp"):
             raise invalid
 
         try:
@@ -59,10 +84,20 @@ def _build_turn(request: AgentRequest) -> dict[str, Any]:
         if remaining < 0 or base64.b64encode(decoded).decode() != encoded:
             raise invalid
 
-        inputs.append({
-            "type": "image",
-            "url": f"data:{image.mime_type};base64,{encoded}",
-        })
+        if is_claude:
+            inputs.append({
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": image.mime_type,
+                    "data": encoded,
+                },
+            })
+        else:
+            inputs.append({
+                "type": "image",
+                "url": f"data:{image.mime_type};base64,{encoded}",
+            })
 
     params: dict[str, Any] = {"input": inputs}
     if not request.tools:
@@ -317,7 +352,7 @@ class _Conversation:
                 if not isinstance(section, dict):
                     raise self.denied
 
-    async def claude(self) -> None:
+    async def claude(self, blocks: list[dict[str, Any]]) -> None:
         await self.send({
             "type": "control_request",
             "request_id": "init",
@@ -340,7 +375,7 @@ class _Conversation:
             "type": "user",
             "message": {
                 "role": "user",
-                "content": self.run.request.prompt,
+                "content": blocks if self.run.request.images else self.run.request.prompt,
             },
             "parent_tool_use_id": None,
             "session_id": "",
@@ -529,7 +564,7 @@ class _Conversation:
 async def execute_restricted(run: "AgentRunState", settings: AgentSettings) -> None:
     request = run.request
     output = await asyncio.to_thread(validate_limits, request, settings)
-    params = _build_turn(request)
+    params = await asyncio.to_thread(_build_turn, request, settings)
     with tempfile.TemporaryDirectory() as directory:
         home = await asyncio.to_thread(Path(directory).resolve)
         environment = build_environment(home)
@@ -587,7 +622,7 @@ async def execute_restricted(run: "AgentRunState", settings: AgentSettings) -> N
             if request.agent == "codex":
                 await conversation.codex(home, output, params)
             else:
-                await conversation.claude()
+                await conversation.claude(params["input"])
         except (OSError, ValueError, AttributeError, TypeError, RecursionError, CommonLlmError) as error:
             if run.is_interrupt_requested:
                 run.emit(run.factory.cancelled())

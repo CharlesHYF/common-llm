@@ -249,8 +249,11 @@ class BaseAgentClient(AgentClient):
         if request.agent != self.agent_name:
             raise build_error(ErrorCategory.CONFIG_INVALID, f"请求的 agent {request.agent} 与客户端 {self.agent_name} 不一致", provider=self.agent_name)
 
-        if (request.tools or request.images) and (request.agent != "codex" or request.execution_mode != "ephemeral"):
-            raise build_error(ErrorCategory.SDK_UNSUPPORTED_FEATURE, "工具提案和图片输入仅支持受限 Codex 单轮任务", provider=self.agent_name)
+        if request.tools and (request.agent != "codex" or request.execution_mode != "ephemeral"):
+            raise build_error(ErrorCategory.SDK_UNSUPPORTED_FEATURE, "工具提案仅支持受限 Codex 单轮任务", provider=self.agent_name)
+
+        if request.images and request.execution_mode != "ephemeral":
+            raise build_error(ErrorCategory.SDK_UNSUPPORTED_FEATURE, "图片输入仅支持受限单轮任务", provider=self.agent_name)
 
         if not request.prompt:
             raise build_error(ErrorCategory.CONFIG_INVALID, "prompt 不能为空", provider=self.agent_name)

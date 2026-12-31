@@ -2,7 +2,7 @@
 """
 配置文件结构与字段默认值
 创建日期：2026-11-16
-修改日期：2026-11-30
+修改日期：2026-12-31
 """
 from typing import Any, Literal
 
@@ -98,6 +98,8 @@ class AgentConfig(ConfigSection):
     sandbox_mode: Literal["read-only", "workspace-write", "danger-full-access"] = "workspace-write"
     env_allowlist: list[str] = Field(default_factory=list)
     max_concurrent_runs: int = Field(default=DEFAULT_MAX_CONCURRENT_RUNS, ge=1)
+    max_input_images: int | None = Field(default=None, ge=1, strict=True)
+    max_input_image_bytes: int | None = Field(default=None, ge=1, strict=True)
     max_output_bytes: int = Field(default=DEFAULT_MAX_OUTPUT_BYTES, ge=1)
     max_line_bytes: int = Field(default=DEFAULT_MAX_LINE_BYTES, ge=1)
     max_stderr_bytes: int = Field(default=DEFAULT_MAX_STDERR_BYTES, ge=0)

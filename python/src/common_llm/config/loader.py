@@ -2,7 +2,7 @@
 """
 配置加载：读取 YAML / JSON 文件、解析环境变量引用、按字段合并多个来源并校验
 创建日期：2026-11-16
-修改日期：2026-11-30
+修改日期：2026-12-31
 """
 import json
 import os
@@ -376,6 +376,8 @@ def build_agent_settings(config: CommonLlmConfig, name: str) -> AgentSettings:
         sandbox_mode=agent.sandbox_mode,
         env_allowlist=list(agent.env_allowlist),
         max_concurrent_runs=agent.max_concurrent_runs,
+        max_input_images=agent.max_input_images,
+        max_input_image_bytes=agent.max_input_image_bytes,
         max_output_bytes=agent.max_output_bytes,
         max_line_bytes=agent.max_line_bytes,
         max_stderr_bytes=agent.max_stderr_bytes,
