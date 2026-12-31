@@ -1,6 +1,6 @@
 // 密钥脱敏、指针构造、紧凑 JSON 与按码点截断等公共工具函数
 // 创建日期：2026-11-16
-// 修改日期：2026-11-16
+// 修改日期：2026-12-31
 
 package core
 
@@ -16,6 +16,7 @@ const RedactedValue = "***"
 
 // secretPatterns 常见密钥与令牌格式，命中部分替换为 RedactedValue
 var secretPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)(?:signature|encrypted_content|reasoning_content|access_token|api_key|password)["']?\s*[:=]\s*(?:"(?:\\.|[^"\\])*"|[^\s,}]+)`),
 	regexp.MustCompile(`sk-[A-Za-z0-9_\-]{8,}`),
 	regexp.MustCompile(`AIza[0-9A-Za-z_\-]{20,}`),
 	regexp.MustCompile(`(?i)bearer\s+[A-Za-z0-9._\-]+`),

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -918,6 +919,12 @@ func buildTurnError(raw json.RawMessage) *core.Error {
 		}
 	}
 
+	if core.IsLoginError(message) {
+		return core.NewError(core.CategoryAuthFailed, "Codex 登录已失效，请重新登录", core.AgentCodex).WithVendorCode(vendorCode)
+	}
+	if strings.Contains(strings.ToLower(vendorCode), "usagelimitexceeded") {
+		return core.NewError(core.CategoryQuotaExceeded, "Codex 使用额度已达上限", core.AgentCodex).WithVendorCode(vendorCode)
+	}
 	return core.NewError(core.CategoryProviderError, message, core.AgentCodex).WithVendorCode(vendorCode)
 }
 

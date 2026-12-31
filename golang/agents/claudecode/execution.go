@@ -93,6 +93,8 @@ type claudeUsage struct {
 
 // runExecution 单次 run 的状态，只在执行协程内修改
 type runExecution struct {
+	quota         *core.QuotaWatch
+	model         string
 	messageIDs    map[string]string
 	pendingText   string
 	lastText      string
@@ -237,7 +239,7 @@ func (r *runExecution) buildTerminalEvent(process *agentruntime.Process, exitCod
 			return agentruntime.TerminalCompleted(r.builder, finalText, r.usage, exitCodePtr)
 		}
 
-		return agentruntime.TerminalFailed(r.builder, buildResultError(r.result), finalText, r.usage, exitCodePtr)
+		return agentruntime.TerminalFailed(r.builder, r.buildResultError(r.result), finalText, r.usage, exitCodePtr)
 	}
 
 	stderrTail := core.SanitizeTextWithSecrets(process.StderrTail(), r.plan.secrets)
@@ -263,6 +265,15 @@ func (r *runExecution) handleLine(line []byte) {
 	}
 
 	switch message.Type {
+	case "rate_limit_event":
+		if r.quota == nil {
+			r.quota = core.NewQuotaWatch(core.AgentClaudeCode, func() bool { return true })
+		}
+		payload := decodePayload(line)
+		events, err := r.quota.Observe(payload, r.model)
+		if err == nil && len(events) > 0 {
+			r.queue.Push(agentruntime.RawVendorEvent(r.builder, message.Type, payload))
+		}
 	case messageTypeSystem:
 		r.handleSystem(&message, line)
 	case "stream_event":
@@ -285,6 +296,9 @@ func (r *runExecution) handleSystem(message *claudeMessage, line []byte) {
 		r.builder.SetSessionID(message.SessionID)
 		event := r.builder.NewEvent(core.AgentEventStarted)
 		event.Model = message.Model
+		if message.Model != nil {
+			r.model = *message.Model
+		}
 		event.WorkingDirectory = message.Cwd
 		r.queue.Push(event)
 	case "permission_denied":
@@ -424,8 +438,8 @@ func buildUsage(message *claudeMessage) *core.AgentUsage {
 	return usage
 }
 
-// buildResultError 把失败的 result 映射为 PROVIDER_ERROR，vendorCode 为 subtype
-func buildResultError(message *claudeMessage) *core.Error {
+// buildResultError 按登录状态和本轮额度事件判断失败原因。
+func (r *runExecution) buildResultError(message *claudeMessage) *core.Error {
 	errorTexts := []string{}
 
 	for _, item := range message.Errors {
@@ -435,6 +449,29 @@ func buildResultError(message *claudeMessage) *core.Error {
 	errorText := strings.Join(errorTexts, "; ")
 	if errorText == "" {
 		errorText = "Claude Code 执行失败：" + message.Subtype
+	}
+
+	if core.IsLoginError(errorText) || (message.Result != nil && core.IsLoginError(*message.Result)) {
+		return core.NewError(core.CategoryAuthFailed, "Claude Code 登录已失效，请重新登录", core.AgentClaudeCode).WithVendorCode(message.Subtype)
+	}
+
+	if r.quota != nil {
+		snapshot := r.quota.Snapshot()
+		availability := snapshot.GetAvailability(r.model)
+		if availability.Status == "blocked" {
+			failure := core.NewError(core.CategoryQuotaExceeded, "Claude Code 使用额度已达上限", core.AgentClaudeCode).WithVendorCode(message.Subtype)
+			failure.Info.AvailableAt = availability.AvailableAt
+			for _, window := range snapshot.Windows {
+				if window.Status != "blocked" || (window.Scope != "account" && !strings.Contains(strings.ToLower(r.model), window.Scope)) {
+					continue
+				}
+				if window.ResetAt == availability.AvailableAt || (window.ResetAt != nil && availability.AvailableAt != nil && *window.ResetAt == *availability.AvailableAt) {
+					failure.Info.Limit = core.StringPtr(window.Name)
+					break
+				}
+			}
+			return failure
+		}
 	}
 
 	return core.NewError(core.CategoryProviderError, errorText, core.AgentClaudeCode).WithVendorCode(message.Subtype)

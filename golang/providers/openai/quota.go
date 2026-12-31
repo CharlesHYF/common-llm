@@ -9,7 +9,10 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
+
+	"github.com/CharlesHYF/common-llm/golang/core"
 
 	"github.com/openai/openai-go/v3/option"
 )
@@ -41,6 +44,13 @@ func preventQuotaRetry(request *http.Request, next option.MiddlewareNext) (*http
 	response, err := next(request)
 	if err != nil || (response.StatusCode != http.StatusPaymentRequired && response.StatusCode != http.StatusTooManyRequests) {
 		return response, err
+	}
+
+	if delay := core.RetryAfter(response.Header.Get("Retry-After")); delay != nil {
+		response.Header.Set("Retry-After", strconv.FormatInt(*delay, 10))
+		if *delay > 60 {
+			response.Header.Set("x-should-retry", "false")
+		}
 	}
 
 	prefix, readErr := io.ReadAll(io.LimitReader(response.Body, 65537))

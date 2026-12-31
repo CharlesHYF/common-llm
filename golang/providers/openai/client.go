@@ -290,6 +290,7 @@ func (c *Client) mapError(ctx context.Context, err error) *core.Error {
 		message := core.FirstNonEmpty(apiErr.Message, apiErr.Error())
 		return core.WrapError(category, message, c.config.Name, err).
 			WithStatusCode(apiErr.StatusCode).
+			WithRetryAfter(apiErr.Response).
 			WithVendorCode(vendorCode).
 			WithRequestID(requestID).
 			WithRetriable(isRetriable)

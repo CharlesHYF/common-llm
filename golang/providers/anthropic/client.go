@@ -548,6 +548,7 @@ func (c *Client) mapError(ctx context.Context, err error) *core.Error {
 
 		return core.WrapError(category, message, c.config.Name, err).
 			WithStatusCode(apiErr.StatusCode).
+			WithRetryAfter(apiErr.Response).
 			WithVendorCode(string(apiErr.Type())).
 			WithRequestID(apiErr.RequestID).
 			WithRetriable(isRetriable)

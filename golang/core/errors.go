@@ -39,14 +39,16 @@ const (
 
 // ErrorInfo 跨语言统一的错误描述，序列化字段名与契约 JSON 一致。
 type ErrorInfo struct {
-	Category   ErrorCategory `json:"category"`
-	Message    string        `json:"message"`
-	Provider   *string       `json:"provider"`
-	Retriable  bool          `json:"retriable"`
-	RequestID  *string       `json:"requestId"`
-	VendorCode *string       `json:"vendorCode"`
-	StatusCode *int          `json:"statusCode"`
-	Cause      *string       `json:"cause"`
+	AvailableAt *int64        `json:"availableAt,omitempty"`
+	Limit       *string       `json:"limit,omitempty"`
+	Category    ErrorCategory `json:"category"`
+	Message     string        `json:"message"`
+	Provider    *string       `json:"provider"`
+	Retriable   bool          `json:"retriable"`
+	RequestID   *string       `json:"requestId"`
+	VendorCode  *string       `json:"vendorCode"`
+	StatusCode  *int          `json:"statusCode"`
+	Cause       *string       `json:"cause"`
 }
 
 // Error 本库对外返回的错误类型，调用方可用 errors.As 提取 ErrorInfo。
@@ -97,7 +99,7 @@ func (e *Error) WithStatusCode(statusCode int) *Error {
 // WithVendorCode 设置厂商错误码，空字符串表示没有错误码。
 func (e *Error) WithVendorCode(vendorCode string) *Error {
 	if vendorCode != "" {
-		e.Info.VendorCode = StringPtr(vendorCode)
+		e.Info.VendorCode = StringPtr(SanitizeText(vendorCode))
 	}
 
 	return e
@@ -106,7 +108,7 @@ func (e *Error) WithVendorCode(vendorCode string) *Error {
 // WithRequestID 设置厂商请求 ID，空字符串表示没有请求 ID。
 func (e *Error) WithRequestID(requestID string) *Error {
 	if requestID != "" {
-		e.Info.RequestID = StringPtr(requestID)
+		e.Info.RequestID = StringPtr(SanitizeText(requestID))
 	}
 
 	return e
