@@ -866,11 +866,16 @@ public final class GeminiModelClient implements ModelClient {
 
 			JsonNode candidate = readFirstCandidate(chunkNode);
 
-			for (JsonNode part : readCandidateParts(candidate)) {
+			List<JsonNode> parts = readCandidateParts(candidate);
+			String chunkFinishReason = readFinishReason(candidate);
+			if ((vendorFinishReason != null || blockReason != null) && (!parts.isEmpty() || chunkFinishReason != null || readBlockReason(chunkNode) != null)) {
+				throw CommonLlmException.of(ErrorCategory.PROVIDER_ERROR, "终态之后仍有候选内容或结束原因", provider);
+			}
+
+			for (JsonNode part : parts) {
 				appendStreamPart(part, emitter);
 			}
 
-			String chunkFinishReason = readFinishReason(candidate);
 			if (chunkFinishReason != null) {
 				vendorFinishReason = chunkFinishReason;
 			}

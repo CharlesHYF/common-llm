@@ -341,6 +341,10 @@ public final class AnthropicModelClient implements ModelClient {
 				copyUsage(JsonSupport.fieldOrNull(eventNode, "usage"), true);
 				emitter.getExecution().recordUsage(AnthropicMessagesApi.mapUsage(JsonSupport.toTree(rawUsage)));
 			} else if ("message_stop".equals(eventType)) {
+				if (vendorEvents.hasNext()) {
+					throw CommonLlmException.of(ErrorCategory.PROVIDER_ERROR, "终态之后仍有响应事件", provider);
+				}
+
 				emitFinalEvents(emitter);
 			}
 		}

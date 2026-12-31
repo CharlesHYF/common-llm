@@ -592,6 +592,10 @@ final class OpenAiResponsesApi {
 					emitter.emitUsage(response.getUsage());
 				}
 
+				if (vendorEvents.hasNext()) {
+					throw CommonLlmException.of(ErrorCategory.PROVIDER_ERROR, "终态之后仍有响应事件", provider);
+				}
+
 				emitter.emitCompleted(response);
 			} else if ("response.failed".equals(eventType) || "error".equals(eventType)) {
 				ErrorInfo failure = buildStreamError(eventNode);
