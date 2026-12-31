@@ -7,6 +7,7 @@ package openai
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"strconv"
 	"strings"
 
@@ -327,6 +328,9 @@ func (c *Client) streamResponses(ctx context.Context, request *core.ModelRequest
 	defer stream.Close()
 
 	toolIndexes := map[string]int{}
+	pending := map[string]core.ContentPart{}
+	snapshots := map[string]string{}
+	invalid := core.NewError(core.CategoryProviderError, "工具参数增量与终态不一致", c.config.Name)
 	emittedSummaries := map[string]bool{}
 
 	for stream.Next() {
@@ -369,6 +373,11 @@ func (c *Client) streamResponses(ctx context.Context, request *core.ModelRequest
 			}
 
 			toolIndex := len(toolIndexes)
+			if _, exists := pending[event.Item.ID]; exists || event.Item.ID == "" || toolIndex >= 1024 {
+				yield(builder.ErrorEvent(invalid))
+				return
+			}
+			pending[event.Item.ID] = core.ToolCallPart(event.Item.CallID, event.Item.Name, event.Item.Arguments.OfString)
 			toolIndexes[event.Item.ID] = toolIndex
 
 			if !yield(builder.ToolCallDelta(toolIndex, core.StringPtr(event.Item.CallID), core.StringPtr(event.Item.Name), event.Item.Arguments.OfString)) {
@@ -376,14 +385,66 @@ func (c *Client) streamResponses(ctx context.Context, request *core.ModelRequest
 			}
 		case "response.function_call_arguments.delta":
 			toolIndex, exists := toolIndexes[event.ItemID]
-			if !exists || event.Delta == "" {
+			call := pending[event.ItemID]
+			if !exists || snapshots[event.ItemID] != "" || len(call.Arguments)+len(event.Delta) > 1048576 {
+				yield(builder.ErrorEvent(invalid))
+				return
+			}
+			call.Arguments += event.Delta
+			pending[event.ItemID] = call
+			if event.Delta == "" {
 				continue
 			}
 
 			if !yield(builder.ToolCallDelta(toolIndex, nil, nil, event.Delta)) {
 				return
 			}
+		case "response.function_call_arguments.done", "response.output_item.done":
+			identity, snapshot := event.ItemID, event.Arguments
+			if event.Type == "response.output_item.done" {
+				if event.Item.Type != "function_call" {
+					continue
+				}
+				identity, snapshot = event.Item.ID, event.Item.Arguments.OfString
+			}
+			if identity == "" || snapshot == "" || snapshots[identity] != "" && snapshots[identity] != snapshot {
+				yield(builder.ErrorEvent(invalid))
+				return
+			}
+			snapshots[identity] = snapshot
 		case "response.completed", "response.incomplete":
+			if event.Type != "response."+string(event.Response.Status) {
+				yield(builder.ErrorEvent(invalid))
+				return
+			}
+			if event.Type == "response.completed" && (len(pending) > 0 || len(snapshots) > 0) {
+				for _, row := range event.Response.Output {
+					if row.Type != "function_call" {
+						continue
+					}
+					call := pending[row.ID]
+					if call.ID != "" && call.ID != row.CallID || call.Name != "" && call.Name != row.Name {
+						yield(builder.ErrorEvent(invalid))
+						return
+					}
+					for _, sample := range []string{call.Arguments, snapshots[row.ID]} {
+						if sample == "" {
+							continue
+						}
+						var actual, received map[string]any
+						if !core.IsValidToolArguments(sample) || json.Unmarshal([]byte(sample), &received) != nil || json.Unmarshal([]byte(row.Arguments.OfString), &actual) != nil || !reflect.DeepEqual(received, actual) {
+							yield(builder.ErrorEvent(invalid))
+							return
+						}
+					}
+					delete(pending, row.ID)
+					delete(snapshots, row.ID)
+				}
+				if len(pending) > 0 || len(snapshots) > 0 {
+					yield(builder.ErrorEvent(invalid))
+					return
+				}
+			}
 			response := mapResponsesResponse(c.config.Name, &event.Response, builder.TraceID(), prepared.requestID())
 			if request.IncludeRawResponse {
 				response.RawResponse = json.RawMessage(event.Response.RawJSON())

@@ -30,7 +30,10 @@ var generatedCallID = regexp.MustCompile("^gemini_call_[0-9]+$")
 
 // resolveVendorCallID 本地生成的 gemini_call_<序号> 回传时为空，其余标识原样回传
 func resolveVendorCallID(part core.ContentPart) string {
-	if generatedCallID.MatchString(part.ID) {
+	if part.IDSource == "vendor" {
+		return part.VendorID
+	}
+	if part.IDSource == "local" || generatedCallID.MatchString(part.ID) {
 		return ""
 	}
 
@@ -881,6 +884,11 @@ func collectParts(response *genai.GenerateContentResponse, usedIDs map[string]bo
 			}
 
 			call := core.ToolCallPart(callID, part.FunctionCall.Name, arguments)
+			call.IDSource = "local"
+			if part.FunctionCall.ID != "" {
+				call.IDSource = "vendor"
+				call.VendorID = part.FunctionCall.ID
+			}
 			collected = append(collected, collectedPart{part: call, hasSignature: hasSignature})
 			continue
 		}

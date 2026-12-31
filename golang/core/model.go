@@ -180,6 +180,8 @@ type Message struct {
 
 // ContentPart 内容片段，按 Type 决定哪些字段有效；reasoning 片段的 ID 为空表示厂商未提供条目 ID。
 type ContentPart struct {
+	IDSource   string `json:"-"`
+	VendorID   string `json:"-"`
 	Type       ContentPartType
 	Text       string
 	URL        string
@@ -445,6 +447,7 @@ type ResponseFormat struct {
 
 // ToolCall 模型返回的一次工具调用，Arguments 为 JSON 字符串。
 type ToolCall struct {
+	IDSource  string `json:"-"`
 	ID        string `json:"id"`
 	Name      string `json:"name"`
 	Arguments string `json:"arguments"`
@@ -539,7 +542,12 @@ func BuildModelResponse(provider string, model *string, responseID *string, cont
 		}
 
 		if part.Type == PartToolCall {
+			source := part.IDSource
+			if source == "" {
+				source = "vendor"
+			}
 			toolCalls = append(toolCalls, ToolCall{
+				IDSource:  source,
 				ID:        part.ID,
 				Name:      part.Name,
 				Arguments: part.Arguments,

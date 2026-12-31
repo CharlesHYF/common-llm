@@ -23,8 +23,14 @@ func ValidateModelRequest(request *ModelRequest, provider string) error {
 
 	pending := map[string]bool{}
 	for messageIndex, message := range request.Messages {
+		if len(pending) > 0 && message.Role != RoleTool {
+			return NewError(CategoryConfigInvalid, "工具调用缺少结果", provider)
+		}
 		for _, part := range message.Content {
 			if part.Type == PartToolResult {
+				if message.Role != RoleTool || !pending[part.ToolCallID] {
+					return NewError(CategoryConfigInvalid, "工具调用与结果不匹配", provider)
+				}
 				delete(pending, part.ToolCallID)
 				continue
 			}
@@ -38,12 +44,19 @@ func ValidateModelRequest(request *ModelRequest, provider string) error {
 				return NewError(CategoryConfigInvalid, "工具调用标识或名称为空，或标识重复", provider)
 			}
 
+			if message.Role != RoleAssistant || !IsValidToolArguments(part.Arguments) {
+				return NewError(CategoryConfigInvalid, "工具调用角色或参数无效", provider)
+			}
 			pending[part.ID] = true
 		}
 
 		if err := validateMessage(message, messageIndex, provider); err != nil {
 			return err
 		}
+	}
+
+	if len(pending) > 0 {
+		return NewError(CategoryConfigInvalid, "工具调用缺少结果", provider)
 	}
 
 	for toolIndex, tool := range request.Tools {

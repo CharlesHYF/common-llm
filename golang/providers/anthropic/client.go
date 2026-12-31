@@ -190,6 +190,8 @@ func (c *Client) Stream(ctx context.Context, request *core.ModelRequest) iter.Se
 
 // streamBlock 流式累积中的一个内容块，thinking 块的文本与签名在 message_stop 时写入片段
 type streamBlock struct {
+	closed        bool
+	input         string
 	part          core.ContentPart
 	toolIndex     int
 	reasoningText string
@@ -204,6 +206,7 @@ func (c *Client) stream(ctx context.Context, request *core.ModelRequest, prepare
 	var model *string
 	var messageID *string
 	blocks := map[int64]*streamBlock{}
+	invalid := core.NewError(core.CategoryProviderError, "工具调用内容块不完整", c.config.Name)
 	blockOrder := []int64{}
 	toolCount := 0
 	stopReason := ""
@@ -229,6 +232,10 @@ func (c *Client) stream(ctx context.Context, request *core.ModelRequest, prepare
 				return
 			}
 		case "content_block_start":
+			if blocks[event.Index] != nil {
+				yield(builder.ErrorEvent(invalid))
+				return
+			}
 			block := event.ContentBlock
 
 			if block.Type == "text" {
@@ -265,8 +272,14 @@ func (c *Client) stream(ctx context.Context, request *core.ModelRequest, prepare
 			}
 
 			if block.Type == "tool_use" {
+				input, err := core.CompactJSON(block.Input)
+				if err != nil || !core.IsValidToolArguments(input) || toolCount >= 1024 {
+					yield(builder.ErrorEvent(invalid))
+					return
+				}
 				blocks[event.Index] = &streamBlock{
 					part:      core.ToolCallPart(block.ID, block.Name, ""),
+					input:     input,
 					toolIndex: toolCount,
 				}
 				blockOrder = append(blockOrder, event.Index)
@@ -308,11 +321,23 @@ func (c *Client) stream(ctx context.Context, request *core.ModelRequest, prepare
 			}
 
 			if event.Delta.Type == "input_json_delta" && event.Delta.PartialJSON != "" {
+				if block.closed || block.input != "{}" || len(block.part.Arguments)+len(event.Delta.PartialJSON) > 1048576 {
+					yield(builder.ErrorEvent(invalid))
+					return
+				}
 				block.part.Arguments += event.Delta.PartialJSON
 
 				if !yield(builder.ToolCallDelta(block.toolIndex, nil, nil, event.Delta.PartialJSON)) {
 					return
 				}
+			}
+		case "content_block_stop":
+			if block := blocks[event.Index]; block != nil {
+				if block.closed {
+					yield(builder.ErrorEvent(invalid))
+					return
+				}
+				block.closed = true
 			}
 		case "message_delta":
 			stopReason = string(event.Delta.StopReason)
@@ -329,8 +354,12 @@ func (c *Client) stream(ctx context.Context, request *core.ModelRequest, prepare
 
 			for _, index := range blockOrder {
 				part := blocks[index].part
+				if part.Type == core.PartToolCall && stopReason == "tool_use" && !blocks[index].closed {
+					yield(builder.ErrorEvent(invalid))
+					return
+				}
 				if part.Type == core.PartToolCall && part.Arguments == "" {
-					part.Arguments = "{}"
+					part.Arguments = blocks[index].input
 				}
 
 				if part.Type == core.PartReasoning && !part.Redacted {
