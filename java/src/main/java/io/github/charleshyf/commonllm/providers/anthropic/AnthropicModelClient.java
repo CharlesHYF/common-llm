@@ -178,6 +178,10 @@ public final class AnthropicModelClient implements ModelClient {
 		}
 
 		Map<String, Object> extraBody = ProviderOptionsMerger.merge(nativeOptions, request.getProviderOptions(), AnthropicMessagesApi.resolveMappedFields(request), provider);
+		if (request.getModelInfo() != null) {
+			request.getModelInfo().validateNativeTier(extraBody, config.getInstanceName());
+		}
+
 		return AnthropicMessagesApi.buildParams(request, model, maxTokens, extraBody, provider);
 	}
 

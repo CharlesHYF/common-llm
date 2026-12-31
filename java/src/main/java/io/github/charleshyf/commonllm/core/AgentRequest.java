@@ -62,6 +62,7 @@ public final class AgentRequest {
 	public void validateReasoning(Map<String, Object> options, Object client) {
 		if (modelInfo != null) {
 			modelInfo.validateSelection(agent, "cli", model, reasoning, client);
+			modelInfo.validateNativeTier(options, agent);
 		}
 
 		if (reasoning == null) {

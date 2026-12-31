@@ -175,6 +175,10 @@ public final class OpenAiModelClient implements ModelClient {
 	}
 
 	private void applyServiceTier(ModelRequest request, Map<String, Object> extraBody) {
+		if (request.getModelInfo() != null) {
+			request.getModelInfo().validateNativeTier(extraBody, config.getInstanceName());
+		}
+
 		String provider = config.getInstanceName();
 		if (request.getReasoning() == null) {
 			return;

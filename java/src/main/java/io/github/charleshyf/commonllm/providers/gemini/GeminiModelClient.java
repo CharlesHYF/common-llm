@@ -441,6 +441,10 @@ public final class GeminiModelClient implements ModelClient {
 		}
 
 		Map<String, Object> extraBody = ProviderOptionsMerger.merge(config.getNativeOptions(), request.getProviderOptions(), MAPPED_FIELDS, provider);
+		if (request.getModelInfo() != null) {
+			request.getModelInfo().validateNativeTier(extraBody, config.getInstanceName());
+		}
+
 
 		if (!extraBody.isEmpty() || request.getTimeoutSeconds() != null) {
 			HttpOptions.Builder httpOptions = HttpOptions.builder();
