@@ -372,6 +372,11 @@ export async function* executeRestricted(request: AgentRequest, config: AgentCon
 							yield factory.usage(usage);
 						}
 
+						if (!((packet.is_error === true && readString(packet, "subtype")?.startsWith("error_"))
+							|| (packet.is_error === false && packet.subtype === "success"))) {
+							invalid();
+						}
+
 						execution.vendorFinishReason = readString(packet, "subtype");
 						success = packet.subtype === "success" && packet.is_error === false;
 						text = readString(packet, "result") ?? "";
@@ -449,6 +454,16 @@ export async function* executeRestricted(request: AgentRequest, config: AgentCon
 					if (method === "turn/completed") {
 						const turn = readRecord(event, "turn");
 						if (turn.id !== turnId || !turn.status) {
+							invalid();
+						}
+
+						if (turn.status === "interrupted") {
+							execution.vendorFinishReason = "interrupted";
+							yield factory.cancelled();
+							return;
+						}
+
+						if (turn.status !== "failed" && turn.status !== "completed") {
 							invalid();
 						}
 
