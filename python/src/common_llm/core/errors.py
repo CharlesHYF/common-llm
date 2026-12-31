@@ -51,6 +51,36 @@ RETRIABLE_CATEGORIES = (
 )
 
 
+class ExecutionInfo(ContractModel):
+    """
+    记录本轮任务的派发证据、终态、用量和厂商实际服务等级
+    """
+
+    dispatch: str = "unknown"
+    failure_confirmed: bool | None = None
+    vendor_finish_reason: str | None = None
+    truncated: bool | None = None
+    filtered: bool | None = None
+    usage: Any = None
+    requested_service_tier: str | None = None
+    effective_service_tier: str | None = None
+    effective_fast: bool | None = None
+    has_output: bool = Field(default=False, exclude=True)
+
+    def to_contract_dict(self) -> dict[str, Any]:
+        result = super().to_contract_dict()
+        if self.usage is not None and hasattr(self.usage, "cache_write_tokens"):
+            result["usage"]["cacheWriteTokens"] = self.usage.cache_write_tokens
+
+        return result
+
+    def record_tier(self, tier: object) -> None:
+        if isinstance(tier, str) and tier in ("fast", "priority", "standard", "default", "auto", "flex", "scale"):
+            self.effective_service_tier = tier
+            if tier in ("fast", "priority", "standard", "default", "flex"):
+                self.effective_fast = tier in ("fast", "priority")
+
+
 class ErrorInfo(ContractModel):
     """
     脱敏后的错误详情，message 与 cause 不含密钥与 prompt 正文
@@ -66,6 +96,17 @@ class ErrorInfo(ContractModel):
     cause: str | None = None
     available_at: int | None = Field(default=None, exclude_if=lambda value: value is None)
     limit: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    execution: ExecutionInfo = Field(default_factory=ExecutionInfo, exclude=True)
+
+    def model_post_init(self, context: Any) -> None:
+        if self.status_code:
+            self.execution.dispatch = "sent"
+            self.execution.failure_confirmed = True
+        elif self.category in (ErrorCategory.CONFIG_INVALID, ErrorCategory.AUTH_MISSING, ErrorCategory.SDK_UNSUPPORTED_FEATURE,
+                               ErrorCategory.CLI_NOT_FOUND, ErrorCategory.CLI_VERSION_UNSUPPORTED):
+            self.execution.dispatch = "not_sent"
+            self.execution.failure_confirmed = True
 
     def get_recovery(self, has_output: bool = False) -> Recovery:
         return get_recovery(self, has_output)

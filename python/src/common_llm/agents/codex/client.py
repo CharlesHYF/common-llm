@@ -375,7 +375,9 @@ class CodexAgentClient(BaseAgentClient):
                 mapper.record_thread(started.thread.id, started.model, str(started.cwd.root))
 
             turn_params = self.build_turn_params(run, mapper.factory.session_id or "", native_options)
+            run.factory.execution.dispatch = "unknown"
             turn = await asyncio.to_thread(client.request, "turn/start", turn_params, response_model=TurnStartResponse)
+            run.factory.execution.dispatch = "sent"
             thread_id = mapper.factory.session_id or ""
             turn_id = turn.turn.id
 

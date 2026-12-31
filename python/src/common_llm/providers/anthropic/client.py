@@ -322,6 +322,7 @@ def map_anthropic_message(provider: str, message: dict[str, Any], trace_id: str,
         usage=map_anthropic_usage(message.get("usage")),
         trace_id=trace_id,
         request_id=request_id,
+        effective_tier=read_mapping(message, "usage").get("speed"),
         raw_response=raw_response,
     )
 
@@ -501,6 +502,8 @@ class AnthropicModelClient(BaseModelClient):
                     for key, value in read_mapping(message, "usage").items():
                         raw_usage[key] = value
 
+                    sequencer.execution.usage = map_anthropic_usage(raw_usage)
+
                     yield sequencer.started(message.get("model"), message.get("id"))
                 elif event_type == "content_block_start":
                     block = read_mapping(event, "content_block")
@@ -569,6 +572,8 @@ class AnthropicModelClient(BaseModelClient):
                     for key, value in read_mapping(event, "usage").items():
                         if value is not None:
                             raw_usage[key] = value
+
+                    sequencer.execution.usage = map_anthropic_usage(raw_usage)
                 elif event_type == "message_stop":
                     if stop_reason == "tool_use":
                         for index in tool_indexes:
@@ -587,6 +592,7 @@ class AnthropicModelClient(BaseModelClient):
                         usage=usage,
                         trace_id=context.trace_id,
                         request_id=request_id,
+                        effective_tier=raw_usage.get("speed"),
                         raw_response=None,
                     )
                     yield sequencer.completed(response)

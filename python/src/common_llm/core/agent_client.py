@@ -91,6 +91,10 @@ class AgentRunState:
         if isinstance(event, AgentUsageEvent):
             self.last_usage = event.usage
 
+        if event.type in ("message", "reasoning_delta", "tool_started", "file_changed"):
+            self.factory.execution.has_output = True
+            self.factory.execution.dispatch = "sent"
+
         if event.type in AGENT_TERMINAL_EVENT_TYPES:
             for ending in self.factory.finish_reasoning(event):
                 self.channel.put(ending)
@@ -318,6 +322,7 @@ class BaseAgentClient(AgentClient):
                     status="failed",
                     final_text=final_text,
                     usage=last_usage,
+                    execution=event.error.execution,
                     error=event.error,
                 )
             elif isinstance(event, AgentCancelledEvent):
@@ -325,6 +330,7 @@ class BaseAgentClient(AgentClient):
                     run_id=event.run_id,
                     session_id=event.session_id,
                     status="cancelled",
+                    execution=event.execution,
                     final_text=final_text,
                     usage=last_usage,
                 )
@@ -400,6 +406,13 @@ class BaseAgentClient(AgentClient):
         try:
             try:
                 self.validate_request(run.request)
+                reasoning = run.request.reasoning
+                if reasoning:
+                    tier = reasoning.resolve_tier(self.agent_name, run.request.model_info, self.agent_name)
+                    if self.agent_name == "claude_code" and reasoning.fast is not None:
+                        tier = "fast" if reasoning.fast else "standard"
+
+                    run.factory.execution.requested_service_tier = tier
                 run.working_directory = resolve_working_directory(run.request.working_directory, self.settings.working_directory, self.agent_name)
                 self._limiter.acquire(run.run_id)
                 is_acquired = True

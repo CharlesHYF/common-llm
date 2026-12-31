@@ -355,7 +355,16 @@ class OpenAiResponsesClient(OpenAiBaseClient):
                     yield sequencer.completed(mapped)
                     return
                 elif event_type in ("response.failed", "error"):
-                    raise self.build_stream_error(event, request_id)
+                    failed = read_mapping(event, "response")
+                    if failed.get("usage") is not None:
+                        sequencer.execution.usage = map_responses_usage(failed.get("usage"))
+
+                    failure = self.build_stream_error(event, request_id)
+                    failure.info.execution.dispatch = "sent"
+                    failure.info.execution.failure_confirmed = True
+                    failure.info.execution.vendor_finish_reason = failed.get("status")
+                    failure.info.execution.record_tier(failed.get("service_tier"))
+                    raise failure
         finally:
             await stream.close()
 
@@ -429,10 +438,12 @@ class OpenAiChatClient(OpenAiBaseClient):
         tool_calls: dict[int, dict[str, str]] = {}
         tool_ordinals: dict[int, int] = {}
         finish_reason: str | None = None
+        actual_tier = None
         raw_usage: dict[str, Any] | None = None
         try:
             async for raw_chunk in stream:
                 chunk = dump_sdk_object(raw_chunk)
+                actual_tier = chunk.get("service_tier") or actual_tier
                 validate_chat_header(chunk)
                 if not is_started:
                     is_started = True
@@ -442,6 +453,7 @@ class OpenAiChatClient(OpenAiBaseClient):
 
                 if chunk.get("usage") is not None:
                     raw_usage = chunk["usage"]
+                    sequencer.execution.usage = map_chat_usage(raw_usage)
 
                 choices = chunk.get("choices") or []
                 indexes: set[int] = set()
@@ -550,6 +562,7 @@ class OpenAiChatClient(OpenAiBaseClient):
             usage=usage,
             trace_id=context.trace_id,
             request_id=request_id,
+            effective_tier=actual_tier,
             raw_response=None,
         )
         yield sequencer.completed(response)

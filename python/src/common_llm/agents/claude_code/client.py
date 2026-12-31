@@ -389,7 +389,9 @@ class ClaudeCodeAgentClient(BaseAgentClient):
             if run.is_interrupt_requested:
                 await client.interrupt()
 
+            run.factory.execution.dispatch = "unknown"
             await client.query(run.request.prompt)
+            run.factory.execution.dispatch = "sent"
             async for message in client.receive_response():
                 output_bytes += estimate_message_bytes(message)
                 if output_bytes > self.settings.max_output_bytes:

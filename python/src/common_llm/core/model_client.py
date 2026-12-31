@@ -263,6 +263,11 @@ class BaseModelClient(ModelClient):
         if self._active_requests == 0:
             self._idle_event.set()
 
+    def _requested_tier(self, context: ModelCallContext) -> str | None:
+        key = {"anthropic": "speed", "gemini": "serviceTier"}.get(self.settings.provider_type, "service_tier")
+        value = context.extra_body.get(key)
+        return value if isinstance(value, str) else None
+
     async def generate(self, request: ModelRequest) -> ModelResponse:
         started_at = time.monotonic()
         context = self.build_context(request)
@@ -272,13 +277,16 @@ class BaseModelClient(ModelClient):
         try:
             response = await self.invoke_generate(context)
             self.bind_response(response)
+            response.execution.requested_service_tier = self._requested_tier(context)
             usage = response.usage.to_contract_dict()
             return response
         except CommonLlmError as error:
+            error.info.execution.requested_service_tier = self._requested_tier(context)
             category = error.category.value
             raise
         except Exception as error:
             mapped = self.map_exception(error)
+            mapped.info.execution.requested_service_tier = self._requested_tier(context)
             category = mapped.category.value
             raise mapped from error
         finally:
@@ -309,6 +317,7 @@ class BaseModelClient(ModelClient):
         self._enter_request()
         category: str | None = None
         try:
+            sequencer.execution.requested_service_tier = self._requested_tier(context)
             async with aclosing(self.invoke_stream(context, sequencer)) as events:
                 async for event in events:
                     if isinstance(event, ModelCompletedEvent):

@@ -10,7 +10,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from common_llm.core.errors import CommonLlmError, ErrorCategory, ErrorInfo, build_error
+from common_llm.core.errors import CommonLlmError, ErrorCategory, ErrorInfo, ExecutionInfo, build_error
 from common_llm.core.types import (
     CacheControl,
     FilePart,
@@ -351,6 +351,7 @@ def build_model_response(
     trace_id: str,
     request_id: str | None,
     raw_response: dict[str, Any] | None,
+    effective_tier: object = None,
 ) -> ModelResponse:
     """
     组装 ModelResponse，text 与 toolCalls 由内容片段计算
@@ -378,7 +379,17 @@ def build_model_response(
         raise build_error(ErrorCategory.PROVIDER_ERROR, "工具调用数量无效", provider=provider, request_id=request_id)
 
     content_parts = parts
+    execution = ExecutionInfo(
+        dispatch="sent",
+        failure_confirmed=False,
+        vendor_finish_reason=vendor_finish_reason,
+        truncated=finish_reason == "length",
+        filtered=finish_reason == "content_filter",
+        usage=usage,
+    )
+    execution.record_tier(effective_tier)
     return ModelResponse(
+        execution=execution,
         provider=provider,
         model=model,
         id=response_id,
@@ -428,6 +439,7 @@ class ModelEventSequencer:
         self.trace_id = trace_id
         self._next_sequence = 0
         self.is_terminated = False
+        self.execution = ExecutionInfo()
 
     def _take_sequence(self) -> int:
         sequence = self._next_sequence
@@ -442,6 +454,7 @@ class ModelEventSequencer:
         if not text:
             return None
 
+        self.execution.has_output = True
         return ModelTextDeltaEvent(trace_id=self.trace_id, sequence=self._take_sequence(), provider=self.provider, text=text)
 
     def reasoning(self, text: str | None) -> ModelReasoningDeltaEvent | None:
@@ -449,6 +462,7 @@ class ModelEventSequencer:
         if not text:
             return None
 
+        self.execution.has_output = True
         return ModelReasoningDeltaEvent(trace_id=self.trace_id, sequence=self._take_sequence(), provider=self.provider, text=text)
 
     def tool_delta(self, index: int, call_id: str | None, name: str | None, arguments_delta: str | None) -> ModelToolCallDeltaEvent | None:
@@ -456,6 +470,7 @@ class ModelEventSequencer:
         if call_id is None and name is None and not arguments_delta:
             return None
 
+        self.execution.has_output = True
         return ModelToolCallDeltaEvent(
             trace_id=self.trace_id,
             sequence=self._take_sequence(),
@@ -467,14 +482,22 @@ class ModelEventSequencer:
         )
 
     def usage(self, usage: Usage) -> ModelUsageEvent:
+        self.execution.usage = usage
         return ModelUsageEvent(trace_id=self.trace_id, sequence=self._take_sequence(), provider=self.provider, usage=usage)
 
     def completed(self, response: ModelResponse) -> ModelCompletedEvent:
         self.is_terminated = True
+        response.execution.requested_service_tier = self.execution.requested_service_tier
         return ModelCompletedEvent(trace_id=self.trace_id, sequence=self._take_sequence(), provider=self.provider, response=response)
 
     def error(self, info: ErrorInfo) -> ModelErrorEvent:
         self.is_terminated = True
+        if self._next_sequence or self.execution.has_output or self.execution.usage is not None:
+            info.execution.dispatch = "sent"
+
+        info.execution.usage = self.execution.usage
+        info.execution.has_output = self.execution.has_output
+        info.execution.requested_service_tier = self.execution.requested_service_tier
         return ModelErrorEvent(trace_id=self.trace_id, sequence=self._take_sequence(), provider=self.provider, error=info)
 
 

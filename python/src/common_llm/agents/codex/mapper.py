@@ -326,6 +326,8 @@ class CodexTurnMapper:
             events.append(self.factory.usage(usage))
 
         status = turn.get("status")
+        self.factory.execution.vendor_finish_reason = status
+        self.factory.execution.record_tier(turn.get("serviceTier"))
         if status == "completed":
             result = self.factory.build_result("completed", self.final_text, usage, None)
             events.append(self.factory.completed(result))
@@ -346,6 +348,6 @@ class CodexTurnMapper:
                         failure.limit = window.name
                         break
 
-            events.append(self.factory.failed(failure))
+            events.append(self.factory.failed(failure, is_terminal=True))
 
         return events

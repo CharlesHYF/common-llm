@@ -282,6 +282,8 @@ class ClaudeMessageMapper:
         if self.factory.session_id is None and message.session_id:
             self.factory.session_id = message.session_id
 
+        self.factory.execution.vendor_finish_reason = message.subtype
+        self.factory.execution.record_tier((message.usage or {}).get("speed"))
         usage = build_claude_usage(message)
         events: list[AgentEvent] = [self.factory.usage(usage)]
         if is_interrupted:
@@ -293,5 +295,5 @@ class ClaudeMessageMapper:
             events.append(self.factory.completed(result))
             return events
 
-        events.append(self.factory.failed(build_result_error(message, self._quota, self._model)))
+        events.append(self.factory.failed(build_result_error(message, self._quota, self._model), is_terminal=True))
         return events

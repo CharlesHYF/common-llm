@@ -13,7 +13,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
-from common_llm.core.errors import CommonLlmError, ErrorCategory, ErrorInfo, build_error
+from common_llm.core.errors import CommonLlmError, ErrorCategory, ErrorInfo, ExecutionInfo, build_error
 from common_llm.core.types import (
     AgentApprovalRequestedEvent,
     AgentCancelledEvent,
@@ -301,6 +301,7 @@ class AgentEventFactory:
         self.session_id: str | None = None
         self._next_sequence = 0
         self.include_reasoning = False
+        self.execution = ExecutionInfo(dispatch="not_sent")
         self._parts: dict[str, AgentReasoningPart] = {}
         self._completed: set[str] = set()
 
@@ -377,16 +378,28 @@ class AgentEventFactory:
         return AgentApprovalRequestedEvent(approval_id=approval_id, kind=kind, summary=summary, decision=decision, **self._common_fields())
 
     def usage(self, usage: AgentUsage) -> AgentUsageEvent:
+        self.execution.usage = usage
         return AgentUsageEvent(usage=usage, **self._common_fields())
 
     def completed(self, result: AgentResult) -> AgentCompletedEvent:
+        self.execution.dispatch = "sent"
+        self.execution.failure_confirmed = False
+        self.execution.usage = result.usage or self.execution.usage
+        result.execution = self.execution
         return AgentCompletedEvent(result=result, **self._common_fields())
 
-    def failed(self, error: ErrorInfo) -> AgentFailedEvent:
+    def failed(self, error: ErrorInfo, *, is_terminal: bool = False) -> AgentFailedEvent:
+        if is_terminal:
+            self.execution.dispatch = "sent"
+
+        if is_terminal or self.execution.dispatch == "not_sent":
+            self.execution.failure_confirmed = True
+
+        error.execution = self.execution
         return AgentFailedEvent(error=error, **self._common_fields())
 
     def cancelled(self) -> AgentCancelledEvent:
-        return AgentCancelledEvent(**self._common_fields())
+        return AgentCancelledEvent(execution=self.execution, **self._common_fields())
 
     def raw_vendor_event(self, vendor_type: str, payload: dict[str, Any]) -> AgentRawVendorEvent:
         return AgentRawVendorEvent(vendor_type=vendor_type, payload=payload, **self._common_fields())

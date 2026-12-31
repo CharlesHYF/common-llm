@@ -344,5 +344,6 @@ def map_responses_response(
         usage=map_responses_usage(response.get("usage")),
         trace_id=trace_id,
         request_id=request_id,
+        effective_tier=response.get("service_tier"),
         raw_response=raw_response,
     )

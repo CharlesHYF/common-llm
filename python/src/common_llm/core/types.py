@@ -17,7 +17,7 @@ from pydantic import Field, PrivateAttr, SerializeAsAny, field_serializer
 
 from common_llm.core.catalog import ModelInfo
 from common_llm.core.contract import ContractModel
-from common_llm.core.errors import ErrorCategory, ErrorInfo, build_error
+from common_llm.core.errors import ErrorCategory, ErrorInfo, ExecutionInfo, build_error
 
 MessageRole = Literal["system", "user", "assistant", "tool"]
 FinishReason = Literal["stop", "length", "tool_calls", "content_filter", "other"]
@@ -303,6 +303,7 @@ class ModelResponse(ContractModel):
     id: str | None = None
     _origin: str | None = PrivateAttr(default=None)
     _protocol: str | None = PrivateAttr(default=None)
+    execution: ExecutionInfo = Field(default_factory=ExecutionInfo, exclude=True)
     content_parts: list[ResponseContentPart]
     text: str
     tool_calls: list[ToolCall]
@@ -507,6 +508,7 @@ class AgentResult(ContractModel):
 
     run_id: str
     session_id: str | None = None
+    execution: ExecutionInfo = Field(default_factory=ExecutionInfo, exclude=True)
     status: AgentStatus
     final_text: str
     first_text_ms: int | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -610,12 +612,17 @@ class AgentFailedEvent(AgentEvent):
     type: Literal["failed"] = "failed"
     error: ErrorInfo
 
+    @property
+    def is_confirmed(self) -> bool | None:
+        return self.error.execution.failure_confirmed
+
 
 class AgentCancelledEvent(AgentEvent):
     """
     取消终止事件
     """
 
+    execution: ExecutionInfo = Field(default_factory=ExecutionInfo, exclude=True)
     type: Literal["cancelled"] = "cancelled"
 
 

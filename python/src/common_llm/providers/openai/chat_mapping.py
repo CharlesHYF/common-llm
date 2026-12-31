@@ -2,7 +2,7 @@
 """
 统一请求与 OpenAI Chat Completions 参数、响应之间的映射
 创建日期：2026-11-16
-修改日期：2026-12-17
+修改日期：2026-12-31
 """
 from typing import Any
 
@@ -297,5 +297,6 @@ def map_chat_completion(
         usage=map_chat_usage(completion.get("usage")),
         trace_id=trace_id,
         request_id=request_id,
+        effective_tier=completion.get("service_tier"),
         raw_response=raw_response,
     )

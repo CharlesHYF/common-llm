@@ -6,7 +6,7 @@ core 模块入口，导出契约类型、错误与客户端接口
 """
 from common_llm.core.agent_client import AgentClient
 from common_llm.core.embedding_client import EmbeddingClient
-from common_llm.core.errors import CommonLlmError, ErrorCategory, ErrorInfo
+from common_llm.core.errors import CommonLlmError, ErrorCategory, ErrorInfo, ExecutionInfo
 from common_llm.core.image_client import ImageClient
 from common_llm.core.model_client import ModelClient
 from common_llm.core.settings import AgentSettings, ProviderSettings
@@ -113,6 +113,7 @@ __all__ = [
     "EmbeddingUsage",
     "ErrorCategory",
     "ErrorInfo",
+    "ExecutionInfo",
     "FileChange",
     "FilePart",
     "GeneratedImage",

@@ -76,7 +76,7 @@ def get_recovery(info: "ErrorInfo", has_output: bool = False) -> Recovery:
 
     return Recovery(
         reason=reason, action=action, available_at=info.available_at,
-        auto_retry_allowed=not has_output and info.retriable and info.category.value == "RATE_LIMITED"
+        auto_retry_allowed=not has_output and not info.execution.has_output and info.execution.usage is None and info.retriable and info.category.value == "RATE_LIMITED"
         and (info.available_at is None or info.available_at <= time.time() + 60),
     )
 
