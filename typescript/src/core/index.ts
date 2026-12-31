@@ -1,7 +1,7 @@
 /**
  * 导出契约类型、错误、能力与脱敏工具等核心公开 API
  * 创建日期：2026-11-16
- * 修改日期：2026-11-30
+ * 修改日期：2026-12-31
  */
 
 export { AGENT_FEATURES, hasFeature, PROVIDER_FEATURES } from "./capabilities.js";
@@ -30,6 +30,8 @@ export type {
 	AgentImplementation,
 	AgentName,
 	AgentRequest,
+	AgentReasoningEvent,
+	AgentReasoningPart,
 	AgentResult,
 	AgentRunOptions,
 	AgentStatus,

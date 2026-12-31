@@ -1,7 +1,7 @@
 /**
  * 提供各 Agent Adapter 共用的事件组装、事件队列、并发限制与运行环境校验
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-12-31
  */
 
 import { realpath, stat } from "node:fs/promises";
@@ -20,6 +20,7 @@ import type {
 	AgentMessageEvent,
 	AgentName,
 	AgentRawVendorEvent,
+	AgentReasoningPart,
 	AgentResult,
 	AgentStartedEvent,
 	AgentStatus,
@@ -87,12 +88,70 @@ export const BASE_ENVIRONMENT_NAMES: readonly string[] = [
 export class AgentEventFactory {
 	sessionId: string | null = null;
 	private nextSequence = 0;
+	private readonly parts = new Map<string, AgentReasoningPart>();
+	private readonly completedParts = new Set<string>();
 
 	constructor(
 		readonly agent: AgentName,
 		readonly runId: string,
 		readonly traceId: string,
+		private readonly includeReasoning = false,
 	) {}
+
+	reasoning(messageId: string, index: number, parentToolUseId: string | null, text: string, isFinal: boolean, isSnapshot = isFinal): AgentEvent[] {
+		const segmentId = (parentToolUseId ?? "") + ":" + messageId + ":" + index;
+		const events: AgentEvent[] = [];
+
+		if (!this.includeReasoning || !messageId || this.completedParts.has(segmentId) || (!text && !this.parts.has(segmentId))) {
+			return events;
+		}
+
+		let part = this.parts.get(segmentId);
+
+		if (!part) {
+			part = {
+				segmentId,
+				parentToolUseId,
+				text: "",
+			};
+			this.parts.set(segmentId, part);
+			events.push({
+				...this.buildBase(),
+				type: "reasoning_started",
+				segmentId,
+				parentToolUseId,
+				delta: null,
+			});
+		}
+
+		if (isSnapshot) {
+			text = text.startsWith(part.text) ? text.slice(part.text.length) : "";
+		}
+
+		if (text) {
+			part.text += text;
+			events.push({
+				...this.buildBase(),
+				type: "reasoning_delta",
+				segmentId,
+				parentToolUseId,
+				delta: text,
+			});
+		}
+
+		if (isFinal) {
+			this.completedParts.add(segmentId);
+			events.push({
+				...this.buildBase(),
+				type: "reasoning_completed",
+				segmentId,
+				parentToolUseId,
+				delta: null,
+			});
+		}
+
+		return events;
+	}
 
 	started(model: string | null, workingDirectory: string): AgentStartedEvent {
 		return {
@@ -199,6 +258,7 @@ export class AgentEventFactory {
 			sessionId: this.sessionId,
 			status: fields.status,
 			finalText: fields.finalText,
+			...(this.parts.size ? { reasoningParts: [...this.parts.values()] } : {}),
 			usage: fields.usage,
 			exitCode: fields.exitCode,
 			error: fields.error,
@@ -422,6 +482,8 @@ export function selectList(requested: readonly string[] | null | undefined, conf
  */
 export async function collectAgentResult(events: AsyncIterable<AgentEvent>, collectEvents: boolean, exitCodeOf: () => number | null): Promise<AgentResult> {
 	const collected: AgentEvent[] = [];
+	const parts = new Map<string, AgentReasoningPart>();
+	let pendingText = "";
 	let finalText = "";
 	let usage: AgentUsage | null = null;
 	let runId = "";
@@ -429,12 +491,30 @@ export async function collectAgentResult(events: AsyncIterable<AgentEvent>, coll
 	let terminal: AgentEvent | null = null;
 
 	for await (const event of events) {
-		collected.push(event);
+		if (collectEvents) {
+			collected.push(event);
+		}
+
+		if (event.type === "reasoning_delta") {
+			const part = parts.get(event.segmentId) ?? {
+				segmentId: event.segmentId,
+				parentToolUseId: event.parentToolUseId,
+				text: "",
+			};
+			part.text += event.delta ?? "";
+			parts.set(event.segmentId, part);
+		}
+
+		if (event.type === "message" && event.isDelta) {
+			pendingText += event.text;
+		}
+
 		runId = event.runId;
 		sessionId = event.sessionId ?? sessionId;
 
 		if (event.type === "message" && event.role === "assistant" && !event.isDelta) {
 			finalText = event.text;
+			pendingText = "";
 		}
 
 		if (event.type === "usage") {
@@ -466,6 +546,14 @@ export async function collectAgentResult(events: AsyncIterable<AgentEvent>, coll
 		result.error = terminal.error;
 	} else {
 		result.error = createError("INTERNAL_ERROR", "run 结束时没有终止事件").info;
+	}
+
+	if (result.status !== "completed") {
+		result.finalText += pendingText;
+	}
+
+	if (parts.size) {
+		result.reasoningParts = [...parts.values()];
 	}
 
 	if (collectEvents) {

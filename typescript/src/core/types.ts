@@ -262,7 +262,21 @@ export interface AgentUsage extends Usage {
 
 export type AgentStatus = "completed" | "failed" | "cancelled";
 
+export interface AgentReasoningPart {
+	segmentId: string;
+	parentToolUseId: string | null;
+	text: string;
+}
+
+export interface AgentReasoningEvent extends AgentEventBase {
+	type: "reasoning_started" | "reasoning_delta" | "reasoning_completed";
+	segmentId: string;
+	parentToolUseId: string | null;
+	delta: string | null;
+}
+
 export interface AgentResult {
+	reasoningParts?: AgentReasoningPart[];
 	runId: string;
 	sessionId: string | null;
 	status: AgentStatus;
@@ -356,6 +370,7 @@ export interface AgentRawVendorEvent extends AgentEventBase {
 
 export type AgentEvent =
 	| AgentStartedEvent
+	| AgentReasoningEvent
 	| AgentMessageEvent
 	| AgentToolStartedEvent
 	| AgentToolCompletedEvent

@@ -1,7 +1,7 @@
 /**
  * 把 Claude Agent SDK 输出的 stream-json 消息转换为 AgentEvent
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-12-31
  */
 
 import { truncateToolOutput } from "../../core/agent-support.js";
@@ -24,6 +24,8 @@ import type { AgentEvent, AgentUsage } from "../../core/types.js";
  */
 export class ClaudeCodeEventConverter {
 	private readonly toolNames: Map<string, string> = new Map();
+
+	private readonly messageIds = new Map<string | null, string>();
 
 	constructor(
 		private readonly factory: AgentEventFactory,
@@ -93,6 +95,15 @@ export class ClaudeCodeEventConverter {
 	private convertStreamEvent(message: unknown): AgentEvent[] {
 		const event = readRecord(message, "event");
 		const delta = readRecord(event, "delta");
+		const parent = readString(message, "parent_tool_use_id");
+
+		if (readString(event, "type") === "message_start") {
+			this.messageIds.set(parent, readString(readRecord(event, "message"), "id") ?? "current");
+		}
+
+		if (readString(delta, "type") === "thinking_delta") {
+			return this.factory.reasoning(this.messageIds.get(parent) ?? "current", readNumber(event, "index") ?? 0, parent, readString(delta, "thinking") ?? "", false);
+		}
 
 		if (readString(event, "type") !== "content_block_delta" || readString(delta, "type") !== "text_delta") {
 			return [];
@@ -112,7 +123,16 @@ export class ClaudeCodeEventConverter {
 	private convertAssistant(message: unknown): AgentEvent[] {
 		const events: AgentEvent[] = [];
 
-		for (const block of readArray(readRecord(message, "message"), "content")) {
+		const parent = readString(message, "parent_tool_use_id");
+		const inner = readRecord(message, "message");
+		const id = readString(inner, "id") ?? this.messageIds.get(parent) ?? readString(message, "uuid") ?? "current";
+
+		for (const [index, block] of readArray(inner, "content").entries()) {
+			if (readString(block, "type") === "thinking") {
+				events.push(...this.factory.reasoning(id, index, parent, readString(block, "thinking") ?? "", true));
+				continue;
+			}
+
 			const blockType = readString(block, "type");
 
 			if (blockType === "text") {

@@ -1,7 +1,7 @@
 /**
  * 把 Codex SDK 输出的 codex exec 事件转换为 AgentEvent
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-12-31
  */
 
 import { truncateToolOutput } from "../../core/agent-support.js";
@@ -62,6 +62,12 @@ export class CodexExecEventConverter {
 			return [
 				this.factory.started(this.requestedModel, this.workingDirectory),
 			];
+		}
+
+		const part = readRecord(event, "item");
+
+		if (readString(part, "type") === "reasoning") {
+			return this.factory.reasoning(readString(part, "id") ?? "", 0, null, readString(part, "text") ?? "", eventType === "item.completed", true);
 		}
 
 		if (eventType === "item.started") {

@@ -230,7 +230,7 @@ export class ClaudeCodeAgentClient implements AgentClient {
 
 		return {
 			runId,
-			factory: new AgentEventFactory(AGENT_NAME, runId, traceId),
+			factory: new AgentEventFactory(AGENT_NAME, runId, traceId, request.reasoning?.includeContent === true),
 			channel: new AgentEventChannel(this.config.max_buffered_events),
 			abortController: new AbortController(),
 			query: null,
