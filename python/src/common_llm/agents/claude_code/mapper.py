@@ -2,7 +2,7 @@
 """
 把 Claude Agent SDK 消息映射为统一 AgentEvent
 创建日期：2026-11-16
-修改日期：2026-11-16
+修改日期：2026-12-31
 """
 from dataclasses import dataclass
 from typing import Any
@@ -14,6 +14,7 @@ from claude_agent_sdk import (
     StreamEvent,
     SystemMessage,
     TextBlock,
+    ThinkingBlock,
     ToolResultBlock,
     ToolUseBlock,
     UserMessage,
@@ -122,6 +123,7 @@ class ClaudeMessageMapper:
 
     def __init__(self, factory: AgentEventFactory, max_tool_output_chars: int) -> None:
         self.factory = factory
+        self._messages: dict[str | None, str] = {}
         self.max_tool_output_chars = max_tool_output_chars
         self.tool_names: dict[str, str] = {}
         self.started_tool_ids: set[str] = set()
@@ -196,9 +198,16 @@ class ClaudeMessageMapper:
 
     def _map_stream_event(self, message: StreamEvent) -> list[AgentEvent]:
         event = message.event
+        parent = message.parent_tool_use_id
+        if event.get("type") == "message_start":
+            self._messages[parent] = str((event.get("message") or {}).get("id") or message.uuid)
+
         delta = event.get("delta")
         if event.get("type") != "content_block_delta" or not isinstance(delta, dict):
             return []
+
+        if delta.get("type") == "thinking_delta":
+            return self.factory.reasoning(self._messages.get(parent, "current"), int(event.get("index", 0)), parent, str(delta.get("thinking") or ""), False)
 
         if delta.get("type") != "text_delta":
             return []
@@ -207,7 +216,13 @@ class ClaudeMessageMapper:
 
     def _map_assistant(self, message: AssistantMessage) -> list[AgentEvent]:
         events: list[AgentEvent] = []
-        for block in message.content:
+        parent = message.parent_tool_use_id
+        key = message.message_id or self._messages.get(parent) or message.uuid or "current"
+        for index, block in enumerate(message.content):
+            if isinstance(block, ThinkingBlock):
+                events.extend(self.factory.reasoning(key, index, parent, block.thinking, True))
+                continue
+
             if isinstance(block, TextBlock):
                 self.final_text = block.text
                 events.append(self.factory.message(block.text, False))

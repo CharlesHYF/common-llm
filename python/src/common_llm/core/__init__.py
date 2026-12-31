@@ -2,7 +2,7 @@
 """
 core 模块入口，导出契约类型、错误与客户端接口
 创建日期：2026-11-16
-修改日期：2026-11-30
+修改日期：2026-12-31
 """
 from common_llm.core.agent_client import AgentClient
 from common_llm.core.embedding_client import EmbeddingClient
@@ -20,6 +20,8 @@ from common_llm.core.types import (
     AgentFileChangedEvent,
     AgentMessageEvent,
     AgentRawVendorEvent,
+    AgentReasoningEvent,
+    AgentReasoningPart,
     AgentRequest,
     AgentResult,
     AgentStartedEvent,
@@ -88,6 +90,8 @@ __all__ = [
     "AgentMessageEvent",
     "AgentRawVendorEvent",
     "AgentRequest",
+    "AgentReasoningEvent",
+    "AgentReasoningPart",
     "AgentResult",
     "AgentSettings",
     "AgentStartedEvent",

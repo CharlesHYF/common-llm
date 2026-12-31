@@ -398,6 +398,27 @@ class AgentEvent(ContractModel):
     agent: AgentName
 
 
+class AgentReasoningPart(ContractModel):
+    """
+    厂商允许展示的思考片段，段标识只在当前运行内有效
+    """
+
+    segment_id: str
+    parent_tool_use_id: str | None = None
+    text: str = ""
+
+
+class AgentReasoningEvent(AgentEvent):
+    """
+    只在增量事件中传递公开文本
+    """
+
+    type: Literal["reasoning_started", "reasoning_delta", "reasoning_completed"]
+    segment_id: str
+    parent_tool_use_id: str | None = None
+    delta: str | None = None
+
+
 class AgentResult(ContractModel):
     """
     单次 Agent run 的结果
@@ -407,6 +428,7 @@ class AgentResult(ContractModel):
     session_id: str | None = None
     status: AgentStatus
     final_text: str
+    reasoning_parts: list[AgentReasoningPart] = Field(default_factory=list, exclude_if=lambda parts: not parts)
     events: list[SerializeAsAny[AgentEvent]] | None = None
     usage: AgentUsage | None = None
     exit_code: int | None = None

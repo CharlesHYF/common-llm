@@ -2,7 +2,7 @@
 """
 Agent 适配层共用的工作目录校验、环境变量组装、运行时探测、并发限制与事件缓冲工具
 创建日期：2026-11-16
-修改日期：2026-11-30
+修改日期：2026-12-31
 """
 import asyncio
 import os
@@ -24,6 +24,8 @@ from common_llm.core.types import (
     AgentMessageEvent,
     AgentName,
     AgentRawVendorEvent,
+    AgentReasoningEvent,
+    AgentReasoningPart,
     AgentResult,
     AgentStartedEvent,
     AgentStatus,
@@ -298,6 +300,36 @@ class AgentEventFactory:
         self.run_id = run_id
         self.session_id: str | None = None
         self._next_sequence = 0
+        self.include_reasoning = False
+        self._parts: dict[str, AgentReasoningPart] = {}
+        self._completed: set[str] = set()
+
+    def reasoning(self, message_id: str, index: int, parent: str | None, text: str, is_final: bool) -> list[AgentEvent]:
+        if not self.include_reasoning or not message_id:
+            return []
+
+        key = f"{parent or ''}:{message_id}:{index}"
+        if key in self._completed or (not text and key not in self._parts):
+            return []
+
+        events: list[AgentEvent] = []
+        if key not in self._parts:
+            self._parts[key] = AgentReasoningPart(segment_id=key, parent_tool_use_id=parent)
+            events.append(AgentReasoningEvent(type="reasoning_started", segment_id=key, parent_tool_use_id=parent, **self._common_fields()))
+
+        part = self._parts[key]
+        if is_final:
+            text = text[len(part.text):] if text.startswith(part.text) else ""
+
+        if text:
+            part.text += text
+            events.append(AgentReasoningEvent(type="reasoning_delta", segment_id=key, parent_tool_use_id=parent, delta=text, **self._common_fields()))
+
+        if is_final:
+            self._completed.add(key)
+            events.append(AgentReasoningEvent(type="reasoning_completed", segment_id=key, parent_tool_use_id=parent, **self._common_fields()))
+
+        return events
 
     def _common_fields(self) -> dict[str, Any]:
         sequence = self._next_sequence
@@ -349,6 +381,7 @@ class AgentEventFactory:
             session_id=self.session_id,
             status=status,
             final_text=final_text,
+            reasoning_parts=list(self._parts.values()),
             usage=usage,
             error=error,
         )

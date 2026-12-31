@@ -29,6 +29,8 @@ from common_llm.core.types import (
     AgentFailedEvent,
     AgentMessageEvent,
     AgentName,
+    AgentReasoningEvent,
+    AgentReasoningPart,
     AgentRequest,
     AgentResult,
     AgentUsage,
@@ -261,6 +263,8 @@ class BaseAgentClient(AgentClient):
 
     async def run(self, request: AgentRequest, *, approval_handler: ApprovalHandler | None = None) -> AgentResult:
         collected: list[AgentEvent] = []
+        parts: dict[str, AgentReasoningPart] = {}
+        pending_text = ""
         result: AgentResult | None = None
         last_usage: AgentUsage | None = None
         final_text = ""
@@ -270,8 +274,14 @@ class BaseAgentClient(AgentClient):
 
             if isinstance(event, AgentUsageEvent):
                 last_usage = event.usage
-            elif isinstance(event, AgentMessageEvent) and not event.is_delta:
+            elif isinstance(event, AgentReasoningEvent) and event.delta:
+                part = parts.setdefault(event.segment_id, AgentReasoningPart(segment_id=event.segment_id, parent_tool_use_id=event.parent_tool_use_id))
+                part.text += event.delta
+            elif isinstance(event, AgentMessageEvent) and event.is_delta:
+                pending_text += event.text
+            elif isinstance(event, AgentMessageEvent):
                 final_text = event.text
+                pending_text = ""
             elif isinstance(event, AgentCompletedEvent):
                 result = event.result
             elif isinstance(event, AgentFailedEvent):
@@ -295,6 +305,9 @@ class BaseAgentClient(AgentClient):
         if result is None:
             raise build_error(ErrorCategory.INTERNAL_ERROR, "run 结束时没有终止事件", provider=self.agent_name)
 
+        if result.status != "completed":
+            result = result.model_copy(update={"final_text": final_text + pending_text, "reasoning_parts": list(parts.values())})
+
         if self.settings.collect_events:
             result = result.model_copy(update={"events": collected})
 
@@ -308,6 +321,7 @@ class BaseAgentClient(AgentClient):
         run_id = self._run_id_factory()
         trace_id = resolve_trace_id(request.trace_id, self._trace_id_factory)
         factory = AgentEventFactory(self.agent_name, trace_id, run_id)
+        factory.include_reasoning = bool(request.reasoning and request.reasoning.include_content)
         channel = AgentEventChannel(self.settings.max_buffered_events)
         timeout_seconds = request.timeout_seconds or self.settings.timeout_seconds
         run = AgentRunState(

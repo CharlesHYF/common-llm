@@ -2,7 +2,7 @@
 """
 把 Codex App Server 的通知与审批请求映射为统一 AgentEvent
 创建日期：2026-11-16
-修改日期：2026-11-16
+修改日期：2026-12-31
 """
 import json
 from dataclasses import dataclass, field
@@ -196,6 +196,22 @@ class CodexTurnMapper:
         """
         method = notification.method
         params = notification.params
+
+        item = params.get("item")
+        if method.startswith("item/reasoning/") or (isinstance(item, dict) and item.get("type") == "reasoning"):
+            if self.turn_id is None or params.get("turnId", self.turn_id) != self.turn_id or params.get("threadId", self.factory.session_id) != self.factory.session_id:
+                return []
+
+            if method == "item/reasoning/summaryTextDelta":
+                return self.factory.reasoning(str(params.get("itemId") or ""), int(params.get("summaryIndex", 0)), None, str(params.get("delta") or ""), False)
+
+            events: list[AgentEvent] = []
+            if method == "item/completed" and isinstance(item, dict) and isinstance(item.get("summary"), list):
+                for index, summary in enumerate(item["summary"]):
+                    if isinstance(summary, str):
+                        events.extend(self.factory.reasoning(str(item.get("id") or ""), index, None, summary, True))
+
+            return events
 
         if method == "thread/tokenUsage/updated":
             self._record_token_usage(params)
