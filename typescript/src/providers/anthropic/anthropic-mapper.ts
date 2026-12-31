@@ -48,6 +48,8 @@ export interface AnthropicConversionContext {
 }
 
 interface StreamBlock {
+	closed?: boolean;
+	input?: JsonRecord;
 	part: ResponseContentPart;
 	toolIndex: number | null;
 }
@@ -598,6 +600,7 @@ export async function* convertAnthropicStream(
 	let message: JsonRecord = {};
 	const rawUsage: JsonRecord = {};
 	const blocks: Map<number, StreamBlock> = new Map();
+	const invalid = createError("PROVIDER_ERROR", "工具调用内容块不完整", context);
 	let toolCount = 0;
 	let stopReason: string | null = null;
 
@@ -615,6 +618,9 @@ export async function* convertAnthropicStream(
 			const block = readRecord(event, "content_block");
 			const blockIndex = readNumber(event, "index") ?? blocks.size;
 			const blockType = readString(block, "type");
+			if (blocks.has(blockIndex)) {
+				throw invalid;
+			}
 
 			if (blockType === "text") {
 				const text = readString(block, "text") ?? "";
@@ -630,6 +636,10 @@ export async function* convertAnthropicStream(
 					yield sequencer.textDelta(text);
 				}
 			} else if (blockType === "tool_use") {
+				if (!isRecord(block.input) || toolCount >= 1024) {
+					throw invalid;
+				}
+
 				const toolIndex = toolCount;
 				toolCount += 1;
 				const callId = readString(block, "id") ?? "";
@@ -641,6 +651,7 @@ export async function* convertAnthropicStream(
 						name,
 						arguments: "",
 					},
+					input: block.input,
 					toolIndex,
 				});
 				yield sequencer.toolCallDelta(toolIndex, callId, name, "");
@@ -685,6 +696,10 @@ export async function* convertAnthropicStream(
 				}
 			} else if (stored && stored.part.type === "tool_call" && deltaType === "input_json_delta") {
 				const partialJson = readString(delta, "partial_json") ?? "";
+				if (stored.closed || Object.keys(stored.input ?? {}).length || stored.part.arguments.length + partialJson.length > 1048576) {
+					throw invalid;
+				}
+
 				stored.part.arguments += partialJson;
 
 				if (partialJson !== "" && stored.toolIndex !== null) {
@@ -702,6 +717,17 @@ export async function* convertAnthropicStream(
 			}
 
 			continue;
+		}
+
+		if (eventType === "content_block_stop") {
+			const stored = blocks.get(readNumber(event, "index") ?? -1);
+			if (stored?.part.type === "tool_call") {
+				if (stored.closed) {
+					throw invalid;
+				}
+
+				stored.closed = true;
+			}
 		}
 
 		if (eventType === "message_delta") {
@@ -723,8 +749,12 @@ export async function* convertAnthropicStream(
 					continue;
 				}
 
+				if (stored.part.type === "tool_call" && stopReason === "tool_use" && !stored.closed) {
+					throw invalid;
+				}
+
 				if (stored.part.type === "tool_call" && stored.part.arguments === "") {
-					stored.part.arguments = "{}";
+					stored.part.arguments = compactJson(stored.input ?? {});
 				}
 
 				if (stored.part.type === "reasoning" && !stored.part.redacted) {

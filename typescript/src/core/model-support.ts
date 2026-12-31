@@ -108,12 +108,20 @@ export function validateModelRequest(request: ModelRequest, provider: string, pr
 		});
 	}
 
+	const invalid = createError("CONFIG_INVALID", "工具调用与结果不匹配", { provider });
 	const pending = new Set<string>();
 	for (const message of request.messages) {
 		validateMessage(message, provider);
+		if (pending.size && message.role !== "tool") {
+			throw invalid;
+		}
+
 		for (const part of message.content) {
 			if (part.type === "tool_result") {
-				pending.delete(part.toolCallId);
+				if (message.role !== "tool" || !pending.delete(part.toolCallId)) {
+					throw invalid;
+				}
+
 				continue;
 			}
 
@@ -128,8 +136,17 @@ export function validateModelRequest(request: ModelRequest, provider: string, pr
 				});
 			}
 
+			if (message.role !== "assistant") {
+				throw invalid;
+			}
+
+			parseToolArguments(part.arguments, provider);
 			pending.add(part.id);
 		}
+	}
+
+	if (pending.size) {
+		throw invalid;
 	}
 
 	if (request.tools) {
@@ -516,26 +533,11 @@ export function collectSystemText(messages: readonly Message[]): string | null {
  * 解析工具参数 JSON 字符串，Anthropic 与 Gemini 需要对象形式
  */
 export function parseToolArguments(argumentsText: string, provider: string): Record<string, unknown> {
-	if (argumentsText.trim() === "") {
-		return {};
-	}
-
 	try {
-		const parsed: unknown = JSON.parse(argumentsText);
-
-		if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
-			return parsed as Record<string, unknown>;
-		}
-	} catch (error) {
-		throw createError("CONFIG_INVALID", "tool_call.arguments 不是合法的 JSON 对象", {
-			provider,
-			cause: error,
-		});
+		return parseArgumentObject(argumentsText);
+	} catch {
+		throw createError("CONFIG_INVALID", "工具调用参数无效", { provider });
 	}
-
-	throw createError("CONFIG_INVALID", "tool_call.arguments 必须是 JSON 对象", {
-		provider,
-	});
 }
 
 export function createEmptyUsage(): Usage {
@@ -630,11 +632,11 @@ export function buildModelResponse(fields: ModelResponseFields): ModelResponse {
 		}
 
 		if (part.type === "tool_call") {
-			toolCalls.push({
+			toolCalls.push(Object.defineProperty({
 				id: part.id,
 				name: part.name,
 				arguments: part.arguments,
-			});
+			}, "idSource", { value: part.idSource ?? "vendor" }));
 		}
 	}
 

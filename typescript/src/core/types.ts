@@ -46,6 +46,8 @@ export interface FilePart {
 }
 
 export interface ToolCallPart {
+	readonly idSource?: "vendor" | "local";
+	readonly vendorId?: string;
 	type: "tool_call";
 	id: string;
 	name: string;
@@ -137,6 +139,7 @@ export interface ModelRequest {
 }
 
 export interface ToolCall {
+	readonly idSource?: "vendor" | "local";
 	id: string;
 	name: string;
 	arguments: string;

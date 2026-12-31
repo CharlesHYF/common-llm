@@ -351,7 +351,11 @@ function attachThoughtSignature(part: JsonRecord, signature: string | null): Jso
  * 本地生成的 gemini_call_<序号> 回传时为空，其余标识原样回传
  */
 function resolveVendorCallId(part: ToolCallPart): string | undefined {
-	return GENERATED_CALL_ID.test(part.id) ? undefined : part.id || undefined;
+	if (part.idSource === "vendor") {
+		return part.vendorId || part.id;
+	}
+
+	return part.idSource === "local" || GENERATED_CALL_ID.test(part.id) ? undefined : part.id || undefined;
 }
 
 function buildFunctionCall(part: ToolCallPart, provider: string): JsonRecord {
@@ -557,12 +561,15 @@ function convertGeminiPart(part: JsonRecord, usedIds: Set<string>): ResponseCont
 		}
 
 		usedIds.add(id);
-		contentParts.push({
+		const call: ToolCallPart = {
 			type: "tool_call",
 			id,
 			name: readString(functionCall, "name") ?? "",
 			arguments: encodeArguments(readRecord(functionCall, "args")),
-		});
+		};
+		Object.defineProperty(call, "idSource", { value: functionCall.id ? "vendor" : "local" });
+		Object.defineProperty(call, "vendorId", { value: functionCall.id });
+		contentParts.push(call);
 	}
 
 	return contentParts;

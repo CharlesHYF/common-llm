@@ -4,6 +4,8 @@
  * 修改日期：2026-12-31
  */
 
+import { isDeepStrictEqual } from "node:util";
+
 import { createError, isQuotaError } from "../../core/errors.js";
 import {
 	isRecord,
@@ -17,6 +19,7 @@ import {
 	buildModelResponse,
 	collectSystemText,
 	hasReasoningSettings,
+	parseArgumentObject,
 	resolveFileSource,
 } from "../../core/model-support.js";
 
@@ -495,6 +498,9 @@ export async function* convertResponsesStream(
 	context: ResponseConversionContext,
 ): AsyncGenerator<ModelEvent> {
 	const toolIndexes: Map<string, number> = new Map();
+	const pending = new Map<string, { callId: string | null; name: string | null; delta: string }>();
+	const snapshots = new Map<string, string>();
+	const invalid = createError("PROVIDER_ERROR", "工具参数增量与终态不一致", context);
 	const startedSummaries: Set<string> = new Set();
 
 	for await (const event of events) {
@@ -551,14 +557,31 @@ export async function* convertResponsesStream(
 			}
 
 			const toolIndex = toolIndexes.size;
-			toolIndexes.set(readString(item, "id") ?? String(toolIndex), toolIndex);
+			const identity = readString(item, "id");
+			if (!identity || pending.has(identity) || pending.size >= 1024) {
+				throw invalid;
+			}
+
+			toolIndexes.set(identity, toolIndex);
+			pending.set(identity, {
+				callId: readString(item, "call_id"),
+				name: readString(item, "name"),
+				delta: readString(item, "arguments") ?? "",
+			});
 			yield sequencer.toolCallDelta(toolIndex, readString(item, "call_id"), readString(item, "name"), readString(item, "arguments") ?? "");
 			continue;
 		}
 
 		if (eventType === "response.function_call_arguments.delta") {
 			const delta = readString(event, "delta") ?? "";
-			const toolIndex = toolIndexes.get(readString(event, "item_id") ?? "");
+			const identity = readString(event, "item_id") ?? "";
+			const toolIndex = toolIndexes.get(identity);
+			const call = pending.get(identity);
+			if (!call || snapshots.has(identity) || call.delta.length + delta.length > 1048576) {
+				throw invalid;
+			}
+
+			call.delta += delta;
 
 			if (delta !== "" && toolIndex !== undefined) {
 				yield sequencer.toolCallDelta(toolIndex, null, null, delta);
@@ -567,8 +590,59 @@ export async function* convertResponsesStream(
 			continue;
 		}
 
+		if (eventType === "response.function_call_arguments.done" || eventType === "response.output_item.done") {
+			const item = readRecord(event, "item");
+			if (eventType === "response.output_item.done" && item.type !== "function_call") {
+				continue;
+			}
+
+			const identity = readString(item, "id") ?? readString(event, "item_id");
+			const snapshot = readString(item, "arguments") ?? readString(event, "arguments");
+			if (!identity || !snapshot || (snapshots.has(identity) && snapshots.get(identity) !== snapshot)) {
+				throw invalid;
+			}
+
+			snapshots.set(identity, snapshot);
+		}
+
 		if (eventType === "response.completed" || eventType === "response.incomplete") {
 			const rawResponse = readRecord(event, "response");
+			if (eventType !== "response." + rawResponse.status) {
+				throw invalid;
+			}
+
+			if (eventType === "response.completed" && (pending.size || snapshots.size)) {
+				for (const row of readArray(rawResponse, "output")) {
+					if (!isRecord(row) || row.type !== "function_call") {
+						continue;
+					}
+
+					const identity = readString(row, "id") ?? "";
+					const call = pending.get(identity);
+					if ((call?.callId && call.callId !== row.call_id) || (call?.name && call.name !== row.name)) {
+						throw invalid;
+					}
+
+					try {
+						const actual = parseArgumentObject(readString(row, "arguments") ?? "");
+						for (const sample of [call?.delta, snapshots.get(identity)]) {
+							if (sample && !isDeepStrictEqual(parseArgumentObject(sample), actual)) {
+								throw invalid;
+							}
+						}
+					} catch {
+						throw invalid;
+					}
+
+					pending.delete(identity);
+					snapshots.delete(identity);
+				}
+
+				if (pending.size || snapshots.size) {
+					throw invalid;
+				}
+			}
+
 			const response = convertResponsesResponse(rawResponse, context);
 
 			if (isRecord(rawResponse.usage)) {
