@@ -372,10 +372,11 @@ async function* readPackets(stream: AsyncIterable<Buffer>, config: AgentConfig):
 	invalid();
 }
 
-async function buildArgs(request: AgentRequest, program: string, env: NodeJS.ProcessEnv, signal: AbortSignal): Promise<string[]> {
+async function buildArgs(request: AgentRequest, config: AgentConfig, program: string, env: NodeJS.ProcessEnv, signal: AbortSignal): Promise<string[]> {
 	if (request.agent === "codex") {
+		const storage = config.auth_mode === "api_key" ? 'cli_auth_credentials_store = "file"\n' : "";
 		const features = "[analytics]\nenabled = false\n[features]\napps = false\nplugins = false\ntool_suggest = false\nimage_generation = ";
-		await writeFile(join(env.HOME!, "config.toml"), features + String(request.executionMode === "ephemeral_image") + "\n");
+		await writeFile(join(env.HOME!, "config.toml"), storage + features + String(request.executionMode === "ephemeral_image") + "\n");
 		return ["app-server"];
 	}
 
@@ -480,12 +481,12 @@ export async function* executeRestricted(request: AgentRequest, config: AgentCon
 			}
 		} else {
 			env.CLAUDE_CONFIG_DIR = home;
-			if (config.auth_mode === "api_key" && config.api_key) {
-				env[isClaude ? "ANTHROPIC_API_KEY" : "CODEX_API_KEY"] = config.api_key;
+			if (isClaude && config.auth_mode === "api_key" && config.api_key) {
+				env.ANTHROPIC_API_KEY = config.api_key;
 			}
 		}
 
-		const args = await buildArgs(request, program, env, signal);
+		const args = await buildArgs(request, config, program, env, signal);
 		execution.requestedServiceTier = resolveTier(request.reasoning, request.modelInfo, request.agent, request.agent);
 		if (isClaude && request.reasoning?.fast != null) {
 			execution.requestedServiceTier = request.reasoning.fast ? "fast" : "standard";
@@ -519,6 +520,10 @@ export async function* executeRestricted(request: AgentRequest, config: AgentCon
 					denied();
 				}
 
+				if (config.auth_mode === "api_key" && next.value.method === "account/login/completed" && readRecord(next.value, "params").success !== true) {
+					throw createError("AUTH_FAILED", "Codex API 密钥登录失败", { provider: request.agent });
+				}
+
 				if (next.value.type === "rate_limit_event" || next.value.method === "account/rateLimits/updated") {
 					quota.observe(next.value, request.model ?? "");
 				}
@@ -547,6 +552,15 @@ export async function* executeRestricted(request: AgentRequest, config: AgentCon
 					}
 
 					if (reply.id === id) {
+						if (method === "account/login/start" && isRecord(reply.error)) {
+							const info = failure(reply);
+							if (info.category === "PROVIDER_ERROR") {
+								throw createError("AUTH_FAILED", "Codex 未接受 API 密钥登录", { provider: request.agent });
+							}
+
+							throw new CommonLlmError(info);
+						}
+
 						if (method === "turn/start" && isRecord(reply.error)) {
 							execution.failureConfirmed = true;
 							execution.vendorFinishReason = "error";
@@ -639,6 +653,14 @@ export async function* executeRestricted(request: AgentRequest, config: AgentCon
 					const account = await call(2, "account/read", { refreshToken: false });
 					if (account.requiresOpenaiAuth && !account.account) {
 						throw createError("AUTH_FAILED", "CLI 未登录");
+					}
+				} else if (config.auth_mode === "api_key") {
+					const login = await call(2, "account/login/start", {
+						type: "apiKey",
+						apiKey: config.api_key,
+					});
+					if (login.type !== "apiKey") {
+						invalid();
 					}
 				}
 
