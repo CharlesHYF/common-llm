@@ -14,9 +14,11 @@ import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from common_llm.core.errors import CommonLlmError, ErrorCategory, build_error, build_error_info
+from common_llm.core.errors import CommonLlmError, ErrorCategory, ErrorInfo, build_error, build_error_info
 from common_llm.core.login import build_environment, check_identity, read_probe, verify_program
 from common_llm.core.model_support import parse_tool_arguments
+from common_llm.core.quota import QuotaWatch
+from common_llm.core.recovery import is_login_error
 from common_llm.core.settings import AgentSettings
 from common_llm.core.types import AgentArtifact, AgentRequest, AgentUsage, ToolCall
 
@@ -194,6 +196,7 @@ class _Conversation:
         self.process = process
         self.factory = run.factory
         self.execution = run.factory.execution
+        self.quota = QuotaWatch(settings.name, lambda: True)
         self.remaining = settings.max_output_bytes
         self.invalid = build_error(ErrorCategory.CLI_PROTOCOL_ERROR, "受限 CLI 响应不完整", provider=settings.name)
         self.denied = build_error(ErrorCategory.SANDBOX_DENIED, "CLI 未满足受限执行要求", provider=settings.name)
@@ -225,12 +228,57 @@ class _Conversation:
         if packet.get("method") == "remoteControl/status/changed" and (packet.get("params") or {}).get("status") != "disabled":
             raise self.denied
 
+        if packet.get("type") == "rate_limit_event" or packet.get("method") == "account/rateLimits/updated":
+            self.quota.observe(packet, self.run.request.model or "")
+
         return packet
 
-    def finish(self, reason: str, success: bool, text: str, artifacts: list[AgentArtifact] | None = None, calls: list[ToolCall] | None = None) -> None:
+    def _failure(self, packet: dict[str, Any]) -> ErrorInfo:
+        detail = packet.get("error")
+        if not isinstance(detail, dict):
+            detail = packet
+
+        code = detail.get("codexErrorInfo") or detail.get("code") or detail.get("error")
+        if isinstance(code, dict):
+            code = next(iter(code), None)
+
+        model = self.run.request.model or ""
+        snapshot = self.quota.snapshot
+        availability = snapshot.get_availability(model)
+        message = str(detail.get("message") or packet.get("errors") or packet.get("result") or "")
+        category = ErrorCategory.PROVIDER_ERROR
+        has_window = False
+        if code in ("invalid_api_key", "authentication_error", "unauthorized", "authenticationFailed", 401) or is_login_error(message):
+            category = ErrorCategory.AUTH_FAILED
+        elif code in (
+            "insufficient_quota", "insufficient_balance", "credit_balance_exhausted", "billing_error",
+            "organization_spend_limit_exceeded", "organization_usage_limit_exceeded", "project_spend_limit_exceeded", "api_key_spend_limit_exceeded",
+        ):
+            category = ErrorCategory.QUOTA_EXCEEDED
+        elif availability.status == "blocked" or code in ("usageLimitExceeded", "usage_limit_reached"):
+            category = ErrorCategory.QUOTA_EXCEEDED
+            has_window = availability.status == "blocked"
+        elif code in ("rate_limit_exceeded", "rate_limit_error", "rateLimitExceeded", "rate_limit", 429):
+            category = ErrorCategory.RATE_LIMITED
+        else:
+            code = None
+
+        vendor = code if isinstance(code, str) and code.isidentifier() and len(code) <= 64 else None
+        info = build_error_info(category, "CLI 明确返回任务失败", provider=self.settings.name, vendor_code=vendor, retriable=False)
+        if has_window:
+            info.available_at = availability.available_at
+            for window in snapshot.windows:
+                matches = window.scope in ("account", "model:" + model) or window.scope in model.lower().replace(".", "-").split("-")
+                if matches and window.status == "blocked" and window.reset_at == availability.available_at:
+                    info.limit = window.name
+                    break
+
+        return info
+
+    def finish(self, reason: str, success: bool, text: str, packet: dict[str, Any], artifacts: list[AgentArtifact] | None = None, calls: list[ToolCall] | None = None) -> None:
         self.execution.vendor_finish_reason = reason
         if not success:
-            info = build_error_info(ErrorCategory.PROVIDER_ERROR, "CLI 明确返回任务失败", provider=self.settings.name)
+            info = self._failure(packet)
             self.run.emit(self.factory.failed(info, is_terminal=True))
             return
 
@@ -328,7 +376,7 @@ class _Conversation:
             if not ((is_error is True and reason.startswith("error_")) or (is_error is False and reason == "success")):
                 raise self.invalid
 
-            self.finish(reason, not is_error, str(packet.get("result") or ""))
+            self.finish(reason, not is_error, str(packet.get("result") or ""), packet)
             return
 
     async def call(self, index: int, method: str, params: dict[str, Any]) -> dict[str, Any]:
@@ -339,6 +387,11 @@ class _Conversation:
                 raise self.denied
 
             if packet.get("id") == index:
+                if method == "turn/start" and isinstance(packet.get("error"), dict):
+                    self.execution.failure_confirmed = True
+                    self.execution.vendor_finish_reason = "error"
+                    raise CommonLlmError(self._failure(packet))
+
                 if packet.get("error") or not isinstance(packet.get("result"), dict):
                     raise self.invalid
 
@@ -437,7 +490,7 @@ class _Conversation:
                 if final["status"] == "completed" and "outputSchema" in params:
                     text, calls = _parse_proposals(text, params, turn_id)
 
-                self.finish(final["status"], final["status"] == "completed", text, artifacts, calls)
+                self.finish(final["status"], final["status"] == "completed", text, final, artifacts, calls)
                 return
 
             if event.get("turnId") != turn_id:
