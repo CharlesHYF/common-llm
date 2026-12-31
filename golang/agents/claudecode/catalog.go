@@ -269,11 +269,14 @@ func parseCatalog(replies map[string]map[string]any, scope string) (*core.ModelC
 		if !exists || id == value {
 			model.DisplayName = catalogDisplayName(id, catalogText(row["displayName"]))
 			model.Description = core.NonEmptyStringPtr(catalogText(row["description"]))
-			model.DeclaredEfforts = catalogEfforts(row)
-			model.ContextWindowTokens = discovery.ReadContextWindow(row)
-			model.SupportsFastMode = catalogFlag(row["supportsFastMode"])
-			model.SupportsAutoMode = catalogFlag(row["supportsAutoMode"])
 		}
+
+		discovery.MergeClaudeLimits(model, core.ModelInfo{
+			DeclaredEfforts:     catalogEfforts(row),
+			ContextWindowTokens: discovery.ReadContextWindow(row),
+			SupportsFastMode:    catalogFlag(row["supportsFastMode"]),
+			SupportsAutoMode:    catalogFlag(row["supportsAutoMode"]),
+		})
 
 		if value != id && !slices.Contains(model.Aliases, value) {
 			model.Aliases = append(model.Aliases, value)

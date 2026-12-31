@@ -97,6 +97,19 @@ func minimum(first, second *int64) *int64 {
 	return first
 }
 
+// MergeClaudeLimits 合并具体型号及别名中的档位、窗口与开关。
+func MergeClaudeLimits(model *core.ModelInfo, other core.ModelInfo) {
+	model.DeclaredEfforts = intersect(model.DeclaredEfforts, other.DeclaredEfforts)
+	model.ContextWindowTokens = minimum(model.ContextWindowTokens, other.ContextWindowTokens)
+	if model.SupportsFastMode == nil || other.SupportsFastMode != nil && !*other.SupportsFastMode {
+		model.SupportsFastMode = other.SupportsFastMode
+	}
+
+	if model.SupportsAutoMode == nil || other.SupportsAutoMode != nil && !*other.SupportsAutoMode {
+		model.SupportsAutoMode = other.SupportsAutoMode
+	}
+}
+
 func mergeDeclarations(model *core.ModelInfo, other core.ModelInfo) {
 	for key, value := range other.Capabilities {
 		current, exists := model.Capabilities[key]
