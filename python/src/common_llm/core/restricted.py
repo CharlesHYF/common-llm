@@ -21,6 +21,7 @@ from common_llm.core.quota import QuotaWatch
 from common_llm.core.recovery import is_login_error
 from common_llm.core.settings import AgentSettings
 from common_llm.core.types import AgentArtifact, AgentRequest, AgentUsage, ToolCall
+from common_llm.version import __version__
 
 if TYPE_CHECKING:
     from common_llm.core.agent_client import AgentRunState
@@ -399,7 +400,7 @@ class _Conversation:
 
     async def codex(self, home: Path, output: Path | None, params: dict[str, Any]) -> None:
         request = self.run.request
-        await self.call(1, "initialize", {"clientInfo": {"name": "common-llm", "version": "1"}})
+        await self.call(1, "initialize", {"clientInfo": {"name": "common-llm", "version": __version__}})
         await self.send({"method": "initialized"})
         if request.scope == "current_account":
             account = await self.call(2, "account/read", {"refreshToken": False})

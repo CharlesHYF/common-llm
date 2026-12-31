@@ -3,7 +3,7 @@
 # 修改日期：2026-12-31
 [project]
 name = "common-llm"
-version = "1.0.1"
+version = "1.0.2"
 description = "跨模型 API 与 Coding Agent 的统一调用库"
 readme = "README.md"
 requires-python = ">=3.11"
