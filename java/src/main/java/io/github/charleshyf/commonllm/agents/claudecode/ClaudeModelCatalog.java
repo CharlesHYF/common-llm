@@ -9,6 +9,7 @@ import io.github.charleshyf.commonllm.core.ErrorInfo;
 import io.github.charleshyf.commonllm.core.JsonSupport;
 import io.github.charleshyf.commonllm.core.ModelCatalog;
 import io.github.charleshyf.commonllm.core.ModelInfo;
+import io.github.charleshyf.commonllm.core.process.CommandRunner;
 import io.github.charleshyf.commonllm.core.process.ExecutableResolver;
 import io.github.charleshyf.commonllm.core.process.ManagedProcess;
 import io.github.charleshyf.commonllm.core.process.ProcessLimits;
@@ -40,6 +41,7 @@ public final class ClaudeModelCatalog implements ProcessOutputHandler {
 	private final CountDownLatch finished = new CountDownLatch(1);
 	private final Map<String, JsonNode> replies = new HashMap<>();
 	private int exitCode;
+	private boolean isLegacy;
 	private ErrorInfo failure;
 
 	private ClaudeModelCatalog() {
@@ -74,13 +76,54 @@ public final class ClaudeModelCatalog implements ProcessOutputHandler {
 				}
 
 				ManagedProcess process = ManagedProcess.start(command, directory, child, limits, probe, AGENT);
-				return probe.queryModels(process, scope, config.getTimeoutSeconds());
+				try {
+					return probe.queryModels(process, scope, config.getTimeoutSeconds());
+				} catch (CommonLlmException failure) {
+					if (!probe.isLegacy || probe.replies.containsKey("list_models") || failure.getCategory() != ErrorCategory.CLI_PROTOCOL_ERROR) {
+						throw failure;
+					}
+
+					JsonNode settings = probe.replies.get("get_settings");
+					String configured = settings == null ? null : text(settings.path("applied"), "model");
+
+					if (configured != null && !"default".equals(configured)) {
+						ModelInfo model = new ModelInfo(configured, configured, null, List.of(), false, null, null, null);
+						return new ModelCatalog(AGENT, "cli", "get_settings", scope, "partial", List.of(model), configured, null, null, null, List.of("configured_only"));
+					}
+
+					return help(executable, directory, child, scope, failure);
+				}
 			} finally {
 				deleteDirectory(directory);
 			}
 		} catch (IOException exception) {
 			throw CommonLlmException.of(ErrorCategory.CLI_PROCESS_FAILED, "无法创建或清理模型查询临时目录", AGENT);
 		}
+	}
+
+	private static ModelCatalog help(Path executable, Path directory, Map<String, String> child, String scope, CommonLlmException failure) {
+		var output = CommandRunner.run(List.of(executable.toString(), "-p", "--help"), directory, child, Duration.ofSeconds(3), AGENT);
+		Map<String, ModelInfo> models = new LinkedHashMap<>();
+		Pattern pattern = Pattern.compile("['\"]([a-zA-Z0-9_.:-]+)['\"]");
+
+		for (String line : output.getStdout().split("\\n")) {
+			if (!line.trim().startsWith("--model ")) {
+				continue;
+			}
+
+			Matcher match = pattern.matcher(line);
+
+			while (match.find()) {
+				String id = match.group(1);
+				models.putIfAbsent(id, new ModelInfo(id, id, null, List.of(), false, null, null, null));
+			}
+		}
+
+		if (models.isEmpty() || output.getExitCode() != 0) {
+			throw failure;
+		}
+
+		return new ModelCatalog(AGENT, "cli", "help", scope, "partial", new ArrayList<>(models.values()), null, null, null, null, List.of("examples_only"));
 	}
 
 	private static void deleteDirectory(Path path) throws IOException {
@@ -145,6 +188,11 @@ public final class ClaudeModelCatalog implements ProcessOutputHandler {
 
 		JsonNode reply = event.path("response");
 		String name = text(reply, "request_id");
+
+		if ("list_models".equals(name) && "error".equals(text(reply, "subtype"))) {
+			String reason = reply.path("error").asText("").toLowerCase(java.util.Locale.ROOT);
+			isLegacy = reason.contains("unknown") || reason.contains("unsupported") || reason.contains("not supported");
+		}
 
 		if (name != null && REQUESTS.contains(name) && "success".equals(text(reply, "subtype")) && reply.path("response").isObject()) {
 			replies.put(name, reply.path("response"));

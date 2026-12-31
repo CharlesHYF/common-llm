@@ -896,7 +896,9 @@ OpenAI Responses 和 Chat Completions 会在 SDK 重试前检查错误体。`ins
 ## 查询 Claude Code 模型
 启用 `agents.claude_code` 后可调用 `llm.listModels("cli", "claude_code", "current_account")`。省略最后一个参数时使用隔离配置。只有显式指定 `current_account` 才读取本机 CLI 用户配置。探测在临时工作目录执行，仅发送模型列表、当前设置和初始化控制请求，不发送聊天消息。查询超时上限为 15 秒。
 
-结果按具体版本去重，包含 displayName、aliases、isDefault、declaredEfforts。档位未声明时返回空值，明确不支持时返回空列表。档位表示 CLI 声明，调用时仍需核验权限与适配器支持。设置不全时返回 `partial`，没有可用的结构化目录时返回 `CLI_PROTOCOL_ERROR`。当前仅支持 `cli` 来源的 `claude_code`，其他来源返回 `SDK_UNSUPPORTED_FEATURE`。
+结果按具体版本去重，包含 displayName、aliases、isDefault、declaredEfforts。档位未声明时返回空值，明确不支持时返回空列表。档位表示 CLI 声明，调用时仍需核验权限与适配器支持。旧版明确拒绝控制请求时优先读取当前设置，其次读取帮助示例。降级目录均标为 `partial`，示例不能证明调用权限。
+
+同一入口支持 CLI `codex` 和已启用的 API 实例。例如 `llm.listModels("api", "openai")`。API 按配置地址和协议分页读取，拒绝重定向。Codex 通过 `model/list` 读取版本、默认档位、档位描述和服务等级。`listModelsAll` 分来源报告失败，遇到重复游标或后页异常时保留已读结果和原因。重载会使旧查询结果失效，刷新不改当前选择。
 
 ## 依赖版本
 | 依赖 | 版本 |

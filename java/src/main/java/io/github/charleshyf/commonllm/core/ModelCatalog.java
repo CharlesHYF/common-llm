@@ -16,9 +16,26 @@ public record ModelCatalog(
 	List<ModelInfo> models,
 	String currentModel,
 	String currentEffort,
-	Boolean ultracode
+	Boolean ultracode,
+	String nextCursor,
+	List<String> warnings
 ) {
+	public ModelCatalog(String provider, String sourceType, String source, String scope, String status, List<ModelInfo> models, String currentModel, String currentEffort, Boolean ultracode) {
+		this(provider, sourceType, source, scope, status, models, currentModel, currentEffort, ultracode, null, List.of());
+	}
+
+	public ModelInfo getModel(String name) {
+		for (ModelInfo model : models) {
+			if (model.id().equals(name) || model.aliases().contains(name)) {
+				return model;
+			}
+		}
+
+		return null;
+	}
+
 	public ModelCatalog {
+		warnings = List.copyOf(warnings);
 		models = List.copyOf(models);
 	}
 }

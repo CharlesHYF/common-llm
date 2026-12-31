@@ -5,6 +5,8 @@ import com.openai.client.OpenAIClient;
 import io.github.charleshyf.commonllm.agents.claudecode.ClaudeCodeAgentClient;
 import io.github.charleshyf.commonllm.agents.claudecode.ClaudeModelCatalog;
 import io.github.charleshyf.commonllm.agents.codex.CodexAgentClient;
+import io.github.charleshyf.commonllm.agents.codex.CodexProbe;
+import io.github.charleshyf.commonllm.core.CatalogPages;
 import io.github.charleshyf.commonllm.config.AgentConfig;
 import io.github.charleshyf.commonllm.config.CommonLlmConfig;
 import io.github.charleshyf.commonllm.config.ConfigProvider;
@@ -299,15 +301,52 @@ public final class CommonLlm implements AutoCloseable {
 				throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "模型目录作用域无效", provider);
 			}
 
-			if (!"cli".equals(sourceType) || !AgentConfig.AGENT_CLAUDE_CODE.equals(provider)) {
+			ModelCatalog result;
+
+			if ("api".equals(sourceType)) {
+				generation.getModelClient(provider);
+				result = CatalogPages.listApiModels(generation.config.getProviders().get(provider), scope);
+			} else if ("cli".equals(sourceType) && (AgentConfig.AGENT_CLAUDE_CODE.equals(provider) || AgentConfig.AGENT_CODEX.equals(provider))) {
+				generation.getAgentClient(provider);
+				AgentConfig config = generation.config.getAgents().get(provider);
+				result = AgentConfig.AGENT_CLAUDE_CODE.equals(provider)
+					? ClaudeModelCatalog.listModels(config, options.getEnvironment(), scope)
+					: CodexProbe.listModels(config, options.getEnvironment(), scope);
+			} else {
 				throw CommonLlmException.of(ErrorCategory.SDK_UNSUPPORTED_FEATURE, "当前来源不支持模型目录查询", provider);
 			}
 
-			generation.getAgentClient(provider);
-			return ClaudeModelCatalog.listModels(generation.config.getAgents().get(provider), options.getEnvironment(), scope);
+			if (generation != currentGeneration()) {
+				throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "模型查询期间配置已失效", provider);
+			}
+
+			return result;
 		} finally {
 			generation.release();
 		}
+	}
+
+	public List<ModelCatalog> listModelsAll(String scope) {
+		ClientGeneration generation = currentGeneration();
+		List<ModelCatalog> results = new ArrayList<>();
+
+		for (String kind : List.of("api", "cli")) {
+			Set<String> providers = "api".equals(kind) ? generation.modelClients.keySet() : generation.agentClients.keySet();
+
+			for (String provider : providers) {
+				try {
+					results.add(listModels(kind, provider, scope));
+				} catch (CommonLlmException failure) {
+					results.add(new ModelCatalog(provider, kind, "unavailable", scope, "unavailable", List.of(), null, null, null, null, List.of(failure.getCategory().name())));
+				}
+			}
+		}
+
+		if (generation != currentGeneration()) {
+			throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "模型查询期间配置已失效", null);
+		}
+
+		return results;
 	}
 
 	public CommonLlmConfig getConfig() {
