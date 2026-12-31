@@ -297,8 +297,12 @@ class OpenAiResponsesClient(OpenAiBaseClient):
         snapshots: dict[str, str] = {}
         invalid = build_error(ErrorCategory.PROVIDER_ERROR, "工具参数增量与终态不一致", provider=self.name, request_id=request_id)
         summary_indexes: set[tuple[str, int]] = set()
+        terminal: ModelResponse | None = None
         try:
             async for raw_event in stream:
+                if terminal is not None:
+                    raise build_error(ErrorCategory.PROVIDER_ERROR, "终态之后仍有响应事件", provider=self.name, request_id=request_id)
+
                 event = dump_sdk_object(raw_event)
                 event_type = event.get("type")
                 if event_type == "response.created":
@@ -380,8 +384,7 @@ class OpenAiResponsesClient(OpenAiBaseClient):
                     if final.get("usage") is not None:
                         yield sequencer.usage(mapped.usage)
 
-                    yield sequencer.completed(mapped)
-                    return
+                    terminal = mapped
                 elif event_type in ("response.failed", "error"):
                     failed = read_mapping(event, "response")
                     if failed.get("usage") is not None:
@@ -393,6 +396,9 @@ class OpenAiResponsesClient(OpenAiBaseClient):
                     failure.info.execution.vendor_finish_reason = failed.get("status")
                     failure.info.execution.record_tier(failed.get("service_tier"))
                     raise failure
+
+            if terminal is not None:
+                yield sequencer.completed(terminal)
         finally:
             await stream.close()
 

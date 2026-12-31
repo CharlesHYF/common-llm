@@ -600,6 +600,9 @@ class GeminiModelClient(BaseModelClient):
                     yield sequencer.started(model, response_id)
 
                 fragments, chunk_finish = collect_response_parts(chunk, used_ids)
+                if (finish_reason or block_reason) and (fragments or chunk_finish or read_block_reason(chunk)):
+                    raise build_error(ErrorCategory.PROVIDER_ERROR, "终态之后仍有候选内容或结束原因", provider=self.name)
+
                 for fragment in fragments:
                     part = fragment.part
                     if isinstance(part, ReasoningPart):

@@ -493,8 +493,12 @@ class AnthropicModelClient(BaseModelClient):
         tool_indexes: dict[int, int] = {}
         invalid = build_error(ErrorCategory.PROVIDER_ERROR, "工具调用内容块不完整", provider=self.name, request_id=request_id)
         stop_reason: str | None = None
+        terminal: ModelResponse | None = None
         try:
             async for raw_event in stream:
+                if terminal is not None:
+                    raise build_error(ErrorCategory.PROVIDER_ERROR, "终态之后仍有响应事件", provider=self.name, request_id=request_id)
+
                 event = dump_sdk_object(raw_event)
                 event_type = event.get("type")
                 if event_type == "message_start":
@@ -595,8 +599,10 @@ class AnthropicModelClient(BaseModelClient):
                         effective_tier=raw_usage.get("speed"),
                         raw_response=None,
                     )
-                    yield sequencer.completed(response)
-                    return
+                    terminal = response
+
+            if terminal is not None:
+                yield sequencer.completed(terminal)
         finally:
             await stream.close()
 
