@@ -4,7 +4,7 @@
 
 <div align="center">
 
-![Java](https://img.shields.io/badge/Java-17%2B-orange) ![Go](https://img.shields.io/badge/Go-1.26%2B-00ADD8) ![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB) ![Node.js](https://img.shields.io/badge/Node.js-22%2B-339933) ![Version](https://img.shields.io/badge/version-1.0.1-blue) ![License](https://img.shields.io/badge/license-MIT-green)
+![Java](https://img.shields.io/badge/Java-17%2B-orange) ![Go](https://img.shields.io/badge/Go-1.26%2B-00ADD8) ![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB) ![Node.js](https://img.shields.io/badge/Node.js-22%2B-339933) ![Version](https://img.shields.io/badge/version-1.0.2-blue) ![License](https://img.shields.io/badge/license-MIT-green)
 
 </div>
 
@@ -13,7 +13,7 @@ common-llm wraps three model APIs (OpenAI, Anthropic and Google Gemini) and two 
 
 It is a library, not an HTTP gateway or an agent orchestration framework: callers choose the provider and model explicitly, and the library does no automatic routing, billing or retry orchestration.
 
-## Source changes after v1.0.1 (unreleased)
+## Upgrading to v1.0.2
 
 - Locate Claude Code or Codex without starting a process. Use `discover_cli` in Python, `discoverCli` in TypeScript, `CommonLlm.discoverCli` in Java or `DiscoverCLI` in Go. Verify the executable before configuring its absolute path. Login checks and model queries are separate operations.
 - The agent rows below describe `standard` mode. All four libraries use the CLI protocol directly for `ephemeral` runs. These runs use a temporary home and disable built-in tools. Only Codex accepts `ephemeral_image`, which requires a dedicated output directory.
@@ -23,7 +23,10 @@ It is a library, not an HTTP gateway or an agent orchestration framework: caller
 - A Codex `ephemeral` request can carry optional tool definitions and inline PNG or JPEG images. The model must explicitly support image input. Decoded images together may occupy up to 4 MiB. Tool proposals use local IDs and require host validation and approval. No proposed tool runs inside the CLI.
 - When a stream breaks, inspect the error for the provider request ID, any observed usage and the dispatch state. Closing one stream or interrupting one run does not require closing the shared client. See [Python integration](python/README.md#单轮请求与模型目录) for a complete example.
 
-## Upgrading to v1.0.1
+- Codex checks tool restrictions and the selected model before sending content. Provide the catalog entry when using an alias. Ephemeral runs report available rate-limit, quota window and billing details.
+- Tool call deltas, snapshots and final results must agree. Validation failures retain available usage and service tier information. In Go and TypeScript, `LoginAgentClient` extends `AgentClient` so existing implementations can keep their original methods.
+
+## Model selection and recovery
 
 - Populate model pickers from the catalog. Display each version once and keep aliases for users who want to follow a moving default. Choose `current_account` explicitly to query the local CLI profile.
 - Show the effort levels selectable for the chosen model. A missing declaration means unknown support. An empty list means no levels are available. Request public reasoning separately from the final answer.
@@ -81,10 +84,10 @@ Locked dependency versions for each language are listed in its README.
 ## Language Directories
 | Directory | Package / Coordinates | Version | Runtime |
 |---|---|---|---|
-| [java](java/README.md) | `io.github.charleshyf:common-llm` (Maven) | 1.0.1 | Java 17+ |
-| [golang](golang/README.md) | `github.com/CharlesHYF/common-llm/golang` | v1.0.1 | Go 1.26+ |
-| [python](python/README.md) | `common-llm` (import name `common_llm`) | 1.0.1 | Python 3.11+ |
-| [typescript](typescript/README.md) | `@charleshyf/common-llm` | 1.0.1 | Node.js 22+ |
+| [java](java/README.md) | `io.github.charleshyf:common-llm` (Maven) | 1.0.2 | Java 17+ |
+| [golang](golang/README.md) | `github.com/CharlesHYF/common-llm/golang` | v1.0.2 | Go 1.26+ |
+| [python](python/README.md) | `common-llm` (import name `common_llm`) | 1.0.2 | Python 3.11+ |
+| [typescript](typescript/README.md) | `@charleshyf/common-llm` | 1.0.2 | Node.js 22+ |
 
 The language READMEs are written in Simplified Chinese.
 

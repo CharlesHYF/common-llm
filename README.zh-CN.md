@@ -4,7 +4,7 @@
 
 <div align="center">
 
-![Java](https://img.shields.io/badge/Java-17%2B-orange) ![Go](https://img.shields.io/badge/Go-1.26%2B-00ADD8) ![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB) ![Node.js](https://img.shields.io/badge/Node.js-22%2B-339933) ![Version](https://img.shields.io/badge/version-1.0.1-blue) ![License](https://img.shields.io/badge/license-MIT-green)
+![Java](https://img.shields.io/badge/Java-17%2B-orange) ![Go](https://img.shields.io/badge/Go-1.26%2B-00ADD8) ![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB) ![Node.js](https://img.shields.io/badge/Node.js-22%2B-339933) ![Version](https://img.shields.io/badge/version-1.0.2-blue) ![License](https://img.shields.io/badge/license-MIT-green)
 
 </div>
 
@@ -13,7 +13,7 @@ common-llm 把 OpenAI、Anthropic、Google Gemini 三家模型 API，以及 Clau
 
 它是一个库，不是 HTTP 网关，也不是 Agent 编排框架：调用方显式指定 Provider 与模型，本库不做自动路由、计费或重试编排。
 
-## v1.0.1 之后的源码变更（未发布）
+## 升级至 v1.0.2
 
 - Python 的 `discover_cli`、TypeScript 的 `discoverCli`、Java 的 `CommonLlm.discoverCli` 和 Go 的 `DiscoverCLI` 只读查找 Claude Code 或 Codex。宿主核准程序后再配置绝对路径，按需检查登录、查询模型。
 - 下表的 Agent 实现对应 `standard` 模式。四语言的 `ephemeral` 模式直接使用 CLI 协议，以临时目录执行单轮任务并禁用内置工具。仅 Codex 支持 `ephemeral_image`，需要单独指定产物目录。
@@ -23,7 +23,10 @@ common-llm 把 OpenAI、Anthropic、Google Gemini 三家模型 API，以及 Clau
 - Codex 的 `ephemeral` 模式支持单轮工具提案和内嵌 PNG、JPEG。读图需模型明确支持，图片解码后合计不超过 4 MiB。提案 ID 仅用于本地关联，由宿主校验、审批和执行。
 - 断流时可从错误中提取厂商返回的请求标识、用量和派发证据。取消单个请求可关闭对应流或中断指定运行。接入示例见 [Python 单轮请求与模型目录](python/README.md#单轮请求与模型目录)。
 
-## 升级至 v1.0.1
+- Codex 在交付正文前核对工具限制和实际型号。使用别名时传入目录记录。临时任务保留可确认的限流、额度窗口与余额错误。
+- 工具调用的增量、快照和终态必须一致。校验失败时仍保留可用的厂商用量与服务等级。Go 和 TypeScript 的 `LoginAgentClient` 扩展了原有 `AgentClient` 接口，旧实现无需增加登录方法。
+
+## 模型选择与错误恢复
 
 - 用模型目录填充选择器。每个版本只展示一次，保留别名供用户跟随默认型号。读取本机 CLI 配置时显式选择 `current_account`。
 - 切换模型时重新读取可选思考档位。未声明表示能力未知，空列表表示没有可选档位。按需请求公开思考内容，并与回答正文分开展示。
@@ -81,10 +84,10 @@ flowchart LR
 ## 语言目录
 | 目录 | 包 / 坐标 | 版本 | 运行时 |
 |---|---|---|---|
-| [java](java/README.md) | `io.github.charleshyf:common-llm`（Maven） | 1.0.1 | Java 17+ |
-| [golang](golang/README.md) | `github.com/CharlesHYF/common-llm/golang` | v1.0.1 | Go 1.26+ |
-| [python](python/README.md) | `common-llm`（导入名 `common_llm`） | 1.0.1 | Python 3.11+ |
-| [typescript](typescript/README.md) | `@charleshyf/common-llm` | 1.0.1 | Node.js 22+ |
+| [java](java/README.md) | `io.github.charleshyf:common-llm`（Maven） | 1.0.2 | Java 17+ |
+| [golang](golang/README.md) | `github.com/CharlesHYF/common-llm/golang` | v1.0.2 | Go 1.26+ |
+| [python](python/README.md) | `common-llm`（导入名 `common_llm`） | 1.0.2 | Python 3.11+ |
+| [typescript](typescript/README.md) | `@charleshyf/common-llm` | 1.0.2 | Node.js 22+ |
 
 ## 快速开始
 在工作目录创建 `common-llm.yaml`，密钥通过环境变量注入：
