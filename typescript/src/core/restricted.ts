@@ -32,6 +32,39 @@ type Packet = Record<string, unknown>;
 const disabled = ["shell_tool", "unified_exec", "goals", "multi_agent", "multi_agent_v2", "view_image", "apps", "plugins", "tool_suggest", "apply_patch_freeform", "js_repl", "web_search_request", "request_rule", "memories"];
 const maxImage = 10 * 1024 * 1024;
 
+const authCodes = new Set(["invalid_api_key", "authentication_error", "authentication_failed", "unauthorized", "authenticationFailed"]);
+const billingCodes = new Set(["insufficient_balance", "credit_balance_exhausted", "billing_error"]);
+const quotaCodes = new Set(["insufficient_quota", "organization_spend_limit_exceeded", "organization_usage_limit_exceeded", "project_spend_limit_exceeded", "api_key_spend_limit_exceeded"]);
+const usageCodes = new Set(["usageLimitExceeded", "usage_limit_reached"]);
+const rateCodes = new Set(["rate_limit_exceeded", "rate_limit_error", "rateLimitExceeded", "rate_limit"]);
+const accountCodes = new Set([...authCodes, ...billingCodes, ...quotaCodes, ...usageCodes]);
+
+function readClaudeStatus(packet: Packet): number | null {
+	const status = packet.api_error_status;
+	return typeof status === "number" && Number.isInteger(status) && status >= 400 && status <= 599 ? status : null;
+}
+
+function parseClaudeError(code: string, message: string): string {
+	if (accountCodes.has(code)) {
+		return code;
+	}
+
+	const text = message.toLowerCase();
+	if (isLoginError(text) || text.includes("invalid api key") || text.includes("invalid x-api-key")) {
+		return "authentication_failed";
+	}
+
+	if (text.includes("credit balance is too low") || text.includes("insufficient balance")) {
+		return "insufficient_balance";
+	}
+
+	if (text.includes("hit your limit") || text.includes("hit your usage limit") || text.includes("usage limit reached")) {
+		return "usage_limit_reached";
+	}
+
+	return rateCodes.has(code) ? code : "";
+}
+
 function denied(): never {
 	throw createError("SANDBOX_DENIED", "CLI 未满足受限执行要求");
 }
@@ -379,30 +412,48 @@ export async function* executeRestricted(request: AgentRequest, config: AgentCon
 	const home = await realpath(await mkdtemp(join(tmpdir(), "common-llm-")));
 	const execution = factory.execution;
 	const quota = new QuotaWatch(request.agent, () => true);
+	const isClaude = request.agent === "claude_code";
+	let claudeError = "";
+	let claudeStatus: number | null = null;
 	const failure = (packet: Packet): ErrorInfo => {
 		const detail = isRecord(packet.error) ? packet.error : packet;
-		const raw = detail.codexErrorInfo ?? detail.code ?? detail.error;
-		const code = String(isRecord(raw) ? Object.keys(raw)[0] : raw ?? "");
+		const raw = detail.codexErrorInfo ?? detail.code ?? detail.error ?? (detail !== packet && isClaude ? detail.type : "");
+		let code = String(isRecord(raw) ? Object.keys(raw)[0] : raw ?? "");
 		const model = request.model ?? "";
 		const snapshot = quota.snapshot;
 		const availability = getAvailability(snapshot, model);
-		const message = String(detail.message || packet.errors || packet.result || "");
-		let category: ErrorCategory = "PROVIDER_ERROR";
-		let hasWindow = false;
-		if (["invalid_api_key", "authentication_error", "unauthorized", "authenticationFailed", "401"].includes(code) || isLoginError(message)) {
-			category = "AUTH_FAILED";
-		} else if (["insufficient_quota", "insufficient_balance", "credit_balance_exhausted", "billing_error", "organization_spend_limit_exceeded", "organization_usage_limit_exceeded", "project_spend_limit_exceeded", "api_key_spend_limit_exceeded"].includes(code)) {
-			category = "QUOTA_EXCEEDED";
-		} else if (availability.status === "blocked" || ["usageLimitExceeded", "usage_limit_reached"].includes(code)) {
-			category = "QUOTA_EXCEEDED";
-			hasWindow = availability.status === "blocked";
-		} else if (["rate_limit_exceeded", "rate_limit_error", "rateLimitExceeded", "rate_limit", "429"].includes(code)) {
-			category = "RATE_LIMITED";
+		const message = String(detail.message || String(packet.errors || "") || packet.result || "");
+		let status: number | null = null;
+		if (isClaude) {
+			status = readClaudeStatus(packet) ?? claudeStatus;
+			code = parseClaudeError(code, message) || claudeError;
 		}
 
-		const info = createError(category, "CLI 明确返回任务失败", {
+		let category: ErrorCategory = "PROVIDER_ERROR";
+		let description = "CLI 明确返回任务失败";
+		let hasWindow = false;
+		if (authCodes.has(code) || code === "401" || status === 401 || isLoginError(message)) {
+			category = "AUTH_FAILED";
+			description = "CLI 登录失效或 API 密钥无效";
+		} else if (billingCodes.has(code)) {
+			category = "QUOTA_EXCEEDED";
+			description = "CLI 账户余额不足或账单受限";
+		} else if (quotaCodes.has(code)) {
+			category = "QUOTA_EXCEEDED";
+			description = "CLI 账户额度或预算耗尽";
+		} else if (availability.status === "blocked" || usageCodes.has(code)) {
+			category = "QUOTA_EXCEEDED";
+			description = "CLI 使用额度已达上限";
+			hasWindow = availability.status === "blocked";
+		} else if (rateCodes.has(code) || code === "429" || status === 429) {
+			category = "RATE_LIMITED";
+			description = "CLI 请求受到限流";
+		}
+
+		const info = createError(category, description, {
 			provider: request.agent,
-			vendorCode: category !== "PROVIDER_ERROR" && /^[A-Za-z_]{1,64}$/.test(code) ? code : null,
+			vendorCode: accountCodes.has(code) || rateCodes.has(code) ? code : null,
+			statusCode: status,
 			retriable: false,
 		}).info;
 		if (hasWindow) {
@@ -420,7 +471,6 @@ export async function* executeRestricted(request: AgentRequest, config: AgentCon
 	try {
 		const task = buildTurn(request, config);
 		const output = await validateLimits(request, config);
-		const isClaude = request.agent === "claude_code";
 		const env = buildIsolatedEnvironment(home);
 		const program = await verifyProgram(request.agent, config, env, signal);
 		if (request.scope === "current_account") {
@@ -556,6 +606,12 @@ export async function* executeRestricted(request: AgentRequest, config: AgentCon
 						denied();
 					}
 
+					if (packet.type === "assistant") {
+						claudeError = parseClaudeError(readString(packet, "error") ?? "", "");
+						claudeStatus = readClaudeStatus(packet);
+						continue;
+					}
+
 					if (packet.type === "result") {
 						if (packet.usage) {
 							const counts = readRecord(packet, "usage");
@@ -564,14 +620,14 @@ export async function* executeRestricted(request: AgentRequest, config: AgentCon
 							yield factory.usage(usage);
 						}
 
-						if (!((packet.is_error === true && readString(packet, "subtype")?.startsWith("error_"))
-							|| (packet.is_error === false && packet.subtype === "success"))) {
+						if (typeof packet.is_error !== "boolean" || (packet.subtype !== "success"
+							&& !(packet.is_error && readString(packet, "subtype")?.startsWith("error_")))) {
 							invalid();
 						}
 
 						execution.vendorFinishReason = readString(packet, "subtype");
 						terminal = packet;
-						success = packet.subtype === "success" && packet.is_error === false;
+						success = !packet.is_error;
 						text = readString(packet, "result") ?? "";
 						break;
 					}
