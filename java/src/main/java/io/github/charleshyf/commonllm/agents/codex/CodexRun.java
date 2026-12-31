@@ -75,6 +75,7 @@ final class CodexRun {
 		this.scheduler = scheduler;
 		AgentEventBuffer buffer = new AgentEventBuffer(config.getMaxBufferedEvents());
 		this.emitter = new AgentEventEmitter(traceId, runId, CodexEventMapper.AGENT, buffer);
+		this.emitter.setReasoning(request.getReasoning());
 		this.mapper = new CodexEventMapper(emitter, config.getMaxToolOutputChars(), settings.workingDirectory.toString());
 		this.stream = new BufferedAgentStream(runId, buffer, this::cancel);
 		this.connection = new CodexRpcConnection(this);

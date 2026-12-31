@@ -22,7 +22,7 @@ import java.util.Set;
 /**
  * 把 Codex App Server 的线程结果与通知映射为统一 AgentEvent
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-12-31
  */
 final class CodexEventMapper {
 
@@ -90,6 +90,27 @@ final class CodexEventMapper {
 			turnId = JsonSupport.textOrNull(JsonSupport.fieldOrNull(params, "turn"), "id");
 			finalText = "";
 			emitter.emit(AgentEvent.builder(AgentEventType.STARTED).field("model", startedModel).field("workingDirectory", workingDirectory));
+			return;
+		}
+
+		JsonNode part = JsonSupport.fieldOrNull(params, "item");
+
+		if (method.startsWith("item/reasoning/") || "reasoning".equals(JsonSupport.textOrNull(part, "type"))) {
+			if (turnId == null || !turnId.equals(JsonSupport.textOrNull(params, "turnId"))
+				|| !java.util.Objects.equals(emitter.getSessionId(), JsonSupport.textOrNull(params, "threadId"))) {
+				return;
+			}
+
+			if ("item/reasoning/summaryTextDelta".equals(method)) {
+				emitter.reasoning(JsonSupport.textOrNull(params, "itemId"), params.path("summaryIndex").asInt(), null, JsonSupport.textOrNull(params, "delta"), false);
+			} else if ("item/completed".equals(method) && part != null) {
+				int index = 0;
+
+				for (JsonNode summary : part.path("summary")) {
+					emitter.reasoning(JsonSupport.textOrNull(part, "id"), index++, null, summary.textValue(), true);
+				}
+			}
+
 			return;
 		}
 
@@ -191,7 +212,7 @@ final class CodexEventMapper {
 		String status = JsonSupport.textOrNull(turn, "status");
 
 		if ("completed".equals(status)) {
-			AgentResult result = new AgentResult(emitter.getRunId(), emitter.getSessionId(), AgentStatus.COMPLETED, finalText, null, usage, null, null);
+			AgentResult result = new AgentResult(emitter.getRunId(), emitter.getSessionId(), AgentStatus.COMPLETED, finalText, null, usage, null, null, emitter.getReasoningParts());
 			emitter.emit(AgentEvent.builder(AgentEventType.COMPLETED).result(result));
 		} else if ("interrupted".equals(status)) {
 			emitter.emit(AgentEvent.builder(AgentEventType.CANCELLED));

@@ -448,6 +448,7 @@ public final class ClaudeCodeAgentClient implements AgentClient {
 			this.prompt = request.getPrompt();
 			AgentEventBuffer buffer = new AgentEventBuffer(config.getMaxBufferedEvents());
 			this.emitter = new AgentEventEmitter(traceId, runId, ClaudeStreamMapper.AGENT, buffer);
+			this.emitter.setReasoning(request.getReasoning());
 			this.mapper = new ClaudeStreamMapper(emitter, config.getMaxToolOutputChars());
 			this.stream = new BufferedAgentStream(runId, buffer, this::cancel);
 			double timeoutSeconds = request.getTimeoutSeconds() != null ? request.getTimeoutSeconds() : config.getTimeoutSeconds();

@@ -9,7 +9,7 @@ import java.util.Map;
 /**
  * Coding Agent 单次运行的结果
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-12-31
  */
 public final class AgentResult {
 
@@ -21,8 +21,18 @@ public final class AgentResult {
 	private final AgentUsage usage;
 	private final Integer exitCode;
 	private final ErrorInfo error;
+	private final List<AgentReasoningPart> reasoningParts;
 
 	public AgentResult(String runId, String sessionId, AgentStatus status, String finalText, List<AgentEvent> events, AgentUsage usage, Integer exitCode, ErrorInfo error) {
+		this(runId, sessionId, status, finalText, events, usage, exitCode, error, List.of());
+	}
+
+	public List<AgentReasoningPart> getReasoningParts() {
+		return reasoningParts;
+	}
+
+	public AgentResult(String runId, String sessionId, AgentStatus status, String finalText, List<AgentEvent> events, AgentUsage usage, Integer exitCode, ErrorInfo error, List<AgentReasoningPart> parts) {
+		this.reasoningParts = List.copyOf(parts);
 		this.runId = runId;
 		this.sessionId = sessionId;
 		this.status = status;
@@ -37,7 +47,7 @@ public final class AgentResult {
 	 * 返回附带事件列表与退出码的新结果
 	 */
 	public AgentResult withEventsAndExitCode(List<AgentEvent> collectedEvents, Integer processExitCode) {
-		return new AgentResult(runId, sessionId, status, finalText, collectedEvents, usage, processExitCode, error);
+		return new AgentResult(runId, sessionId, status, finalText, collectedEvents, usage, processExitCode, error, reasoningParts);
 	}
 
 	public String getRunId() {
@@ -79,6 +89,10 @@ public final class AgentResult {
 		Map<String, Object> contractMap = new LinkedHashMap<>();
 		contractMap.put("runId", runId);
 		contractMap.put("sessionId", sessionId);
+
+		if (!reasoningParts.isEmpty()) {
+			contractMap.put("reasoningParts", reasoningParts);
+		}
 		contractMap.put("status", status.getValue());
 		contractMap.put("finalText", finalText);
 

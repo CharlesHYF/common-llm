@@ -24,7 +24,7 @@ import java.util.Map;
 /**
  * 把 claude -p stream-json 输出逐行映射为统一 AgentEvent
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-12-31
  */
 final class ClaudeStreamMapper {
 
@@ -87,11 +87,22 @@ final class ClaudeStreamMapper {
 		}
 	}
 
+	private final Map<String, String> messageIds = new java.util.HashMap<>();
+
 	private void mapStreamEvent(JsonNode message) {
 		JsonNode event = JsonSupport.fieldOrNull(message, "event");
 		JsonNode delta = JsonSupport.fieldOrNull(event, "delta");
 
-		// 其余 stream_event 与随后的完整消息内容重复，不发出
+		String parent = JsonSupport.textOrNull(message, "parent_tool_use_id");
+
+		if ("message_start".equals(JsonSupport.textOrNull(event, "type"))) {
+			messageIds.put(parent, event.path("message").path("id").asText("current"));
+		}
+
+		if ("thinking_delta".equals(JsonSupport.textOrNull(delta, "type"))) {
+			emitter.reasoning(messageIds.getOrDefault(parent, "current"), event.path("index").asInt(), parent, delta.path("thinking").asText(""), false);
+		}
+
 		if ("content_block_delta".equals(JsonSupport.textOrNull(event, "type")) && "text_delta".equals(JsonSupport.textOrNull(delta, "type"))) {
 			String text = JsonSupport.textOrNull(delta, "text");
 			emitMessage(text == null ? "" : text, true);
@@ -105,7 +116,18 @@ final class ClaudeStreamMapper {
 			return;
 		}
 
+		String parent = JsonSupport.textOrNull(message, "parent_tool_use_id");
+		String key = message.path("message").path("id").asText(messageIds.getOrDefault(parent, message.path("uuid").asText("current")));
+		int index = -1;
+
 		for (JsonNode block : content) {
+			index++;
+
+			if ("thinking".equals(JsonSupport.textOrNull(block, "type"))) {
+				emitter.reasoning(key, index, parent, block.path("thinking").asText(""), true);
+				continue;
+			}
+
 			String blockType = JsonSupport.textOrNull(block, "type");
 
 			if ("text".equals(blockType)) {
@@ -152,7 +174,7 @@ final class ClaudeStreamMapper {
 
 		if ("success".equals(subtype) && !JsonSupport.isTrue(message, "is_error")) {
 			String finalText = JsonSupport.textOrNull(message, "result");
-			AgentResult result = new AgentResult(emitter.getRunId(), emitter.getSessionId(), AgentStatus.COMPLETED, finalText, null, usage, null, null);
+			AgentResult result = new AgentResult(emitter.getRunId(), emitter.getSessionId(), AgentStatus.COMPLETED, finalText, null, usage, null, null, emitter.getReasoningParts());
 			emitter.emit(AgentEvent.builder(AgentEventType.COMPLETED).result(result));
 			return;
 		}

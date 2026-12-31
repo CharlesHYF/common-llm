@@ -1,9 +1,15 @@
 package io.github.charleshyf.commonllm.core;
 
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
 /**
  * 为 Agent 事件填写公共字段与序号并写入缓存
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-12-31
  */
 public final class AgentEventEmitter {
 
@@ -14,6 +20,50 @@ public final class AgentEventEmitter {
 	private String sessionId;
 	private long nextSequence;
 	private boolean hasTerminalEvent;
+	private boolean includeReasoning;
+	private final Map<String, AgentReasoningPart> parts = new LinkedHashMap<>();
+	private final Set<String> completedParts = new HashSet<>();
+
+	public void setReasoning(Reasoning reasoning) {
+		includeReasoning = reasoning != null && reasoning.shouldIncludeContent();
+	}
+
+	public List<AgentReasoningPart> getReasoningParts() {
+		return List.copyOf(parts.values());
+	}
+
+	public void reasoning(String messageId, int index, String parent, String text, boolean isFinal) {
+		String key = (parent == null ? "" : parent) + ":" + messageId + ":" + index;
+
+		if (!includeReasoning || messageId == null || completedParts.contains(key) || text == null || (text.isEmpty() && !parts.containsKey(key))) {
+			return;
+		}
+
+		if (!parts.containsKey(key)) {
+			parts.put(key, new AgentReasoningPart(key, parent, ""));
+			emitPart(AgentEventType.REASONING_STARTED, key, parent, null);
+		}
+
+		String prefix = parts.get(key).text();
+
+		if (isFinal) {
+			text = text.startsWith(prefix) ? text.substring(prefix.length()) : "";
+		}
+
+		if (!text.isEmpty()) {
+			parts.put(key, new AgentReasoningPart(key, parent, prefix + text));
+			emitPart(AgentEventType.REASONING_DELTA, key, parent, text);
+		}
+
+		if (isFinal) {
+			completedParts.add(key);
+			emitPart(AgentEventType.REASONING_COMPLETED, key, parent, null);
+		}
+	}
+
+	private void emitPart(AgentEventType type, String key, String parent, String delta) {
+		emit(AgentEvent.builder(type).field("segmentId", key).field("parentToolUseId", parent).field("delta", delta));
+	}
 
 	public AgentEventEmitter(String traceId, String runId, String agent, AgentEventBuffer buffer) {
 		this.traceId = traceId;
