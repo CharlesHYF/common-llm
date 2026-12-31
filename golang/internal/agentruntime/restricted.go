@@ -25,8 +25,11 @@ import (
 	"github.com/CharlesHYF/common-llm/golang/core"
 )
 
+var vendorCodePattern = regexp.MustCompile("^[a-zA-Z_]+$")
+
 type restrictedRun struct {
 	ctx        context.Context
+	quota      *core.QuotaWatch
 	settings   config.AgentConfig
 	request    *core.AgentRequest
 	builder    *core.AgentEventBuilder
@@ -211,6 +214,12 @@ func (run *restrictedRun) read() (map[string]any, error) {
 		return nil, run.denied()
 	}
 
+	if packet["type"] == "rate_limit_event" || packet["method"] == "account/rateLimits/updated" {
+		if _, err := run.quota.Observe(packet, run.request.Model); err != nil {
+			return nil, run.invalid()
+		}
+	}
+
 	return packet, nil
 }
 
@@ -243,6 +252,10 @@ func (run *restrictedRun) call(index int, method string, params map[string]any) 
 			return nil, run.denied()
 		}
 		if packet["id"] == float64(index) {
+			if _, failed := packet["error"].(map[string]any); method == "turn/start" && failed {
+				return nil, run.finish("error", false, packet)
+			}
+
 			result, ok := packet["result"].(map[string]any)
 			if !ok || packet["error"] != nil {
 				return nil, run.invalid()
@@ -267,11 +280,74 @@ func (run *restrictedRun) recordUsage(counts core.AgentUsage) {
 	run.events.Push(event)
 }
 
-func (run *restrictedRun) finish(reason string, success bool) error {
+func (run *restrictedRun) failure(packet map[string]any) *core.Error {
+	detail, ok := packet["error"].(map[string]any)
+	if !ok {
+		detail = packet
+	}
+
+	code, _ := detail["codexErrorInfo"].(string)
+	if values, ok := detail["codexErrorInfo"].(map[string]any); ok && len(values) == 1 {
+		for name := range values {
+			code = name
+		}
+	}
+
+	if code == "" {
+		code, _ = detail["code"].(string)
+	}
+
+	if code == "" {
+		code, _ = detail["error"].(string)
+	}
+
+	model := run.request.Model
+	snapshot := run.quota.Snapshot()
+	availability := snapshot.GetAvailability(model)
+	message, _ := detail["message"].(string)
+	result, _ := packet["result"].(string)
+	messages, _ := json.Marshal(packet["errors"])
+	category := core.CategoryProviderError
+	hasWindow := false
+	switch {
+	case slices.Contains([]string{"invalid_api_key", "authentication_error", "unauthorized", "authenticationFailed"}, code), detail["code"] == float64(401), core.IsLoginError(message + result + string(messages)):
+		category = core.CategoryAuthFailed
+	case slices.Contains([]string{"insufficient_quota", "insufficient_balance", "credit_balance_exhausted", "billing_error", "organization_spend_limit_exceeded", "organization_usage_limit_exceeded", "project_spend_limit_exceeded", "api_key_spend_limit_exceeded"}, code):
+		category = core.CategoryQuotaExceeded
+	case availability.Status == "blocked", code == "usageLimitExceeded", code == "usage_limit_reached":
+		category = core.CategoryQuotaExceeded
+		hasWindow = availability.Status == "blocked"
+	case slices.Contains([]string{"rate_limit_exceeded", "rate_limit_error", "rateLimitExceeded", "rate_limit"}, code), detail["code"] == float64(429):
+		category = core.CategoryRateLimited
+	default:
+		code = ""
+	}
+
+	failure := core.NewError(category, "CLI 明确返回任务失败", run.settings.Name)
+	if len(code) <= 64 && vendorCodePattern.MatchString(code) {
+		failure.WithVendorCode(code)
+	}
+
+	failure.Info.Retriable = false
+	if hasWindow {
+		failure.Info.AvailableAt = availability.AvailableAt
+		for _, window := range snapshot.Windows {
+			if window.Status == "blocked" && reflect.DeepEqual(window.ResetAt, availability.AvailableAt) && (window.Scope == "account" || window.Scope == "model:"+model ||
+				slices.Contains(strings.Split(strings.ReplaceAll(strings.ToLower(model), ".", "-"), "-"), window.Scope)) {
+				failure.Info.Limit = core.StringPtr(window.Name)
+				break
+			}
+		}
+	}
+
+	return failure
+}
+
+func (run *restrictedRun) finish(reason string, success bool, packet map[string]any) error {
 	run.builder.Execution.VendorFinishReason = core.NonEmptyStringPtr(reason)
 	if !success {
 		run.builder.Execution.FailureConfirmed = core.BoolPtr(true)
-		return core.NewError(core.CategoryProviderError, "CLI 明确返回任务失败", run.settings.Name)
+		return run.failure(packet)
 	}
 	return nil
 }
@@ -392,13 +468,13 @@ func (run *restrictedRun) claude() error {
 		reason, _ := reply["subtype"].(string)
 		if reason == "success" && reply["is_error"] == false {
 			run.text, _ = reply["result"].(string)
-			return run.finish(reason, true)
+			return run.finish(reason, true, reply)
 		}
 		if reply["is_error"] != true || !strings.HasPrefix(reason, "error_") {
 			return run.invalid()
 		}
 
-		return run.finish(reason, false)
+		return run.finish(reason, false, reply)
 	}
 }
 
@@ -527,7 +603,7 @@ func (run *restrictedRun) readTurn(threadID, turnID string) error {
 					return err
 				}
 			}
-			return run.finish(status, status == "completed")
+			return run.finish(status, status == "completed", turn)
 		}
 		if event["turnId"] != turnID {
 			return run.denied()
@@ -626,6 +702,7 @@ func (run *restrictedRun) saveImage(threadID, turnID, imageID string, image map[
 // RunRestricted 复用普通任务的并发限制、取消登记和终态事件。
 func RunRestricted(ctx context.Context, settings config.AgentConfig, request *core.AgentRequest, builder *core.AgentEventBuilder, limiter *RunLimiter, registry *RunRegistry, origin *core.ModelOrigin) iter.Seq[core.AgentEvent] {
 	run := &restrictedRun{
+		quota:    core.NewQuotaWatch(settings.Name, func() bool { return true }),
 		settings: settings,
 		request:  request,
 		builder:  builder,
