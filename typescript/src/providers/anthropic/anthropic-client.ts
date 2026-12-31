@@ -4,6 +4,7 @@
  * 修改日期：2026-12-31
  */
 
+import { validateContinuation } from "../../core/continuation.js";
 import { validateSelection } from "../../core/catalog.js";
 import Anthropic from "@anthropic-ai/sdk";
 
@@ -88,6 +89,8 @@ export class AnthropicModelClient implements ModelClient {
 		const traceId = request.traceId ?? this.idGenerator.createTraceId();
 
 		return runModelCall({
+			client: this,
+			protocol: "anthropic",
 			provider: this.provider,
 			traceId,
 			model: request.model ?? this.config.default_model ?? null,
@@ -110,6 +113,8 @@ export class AnthropicModelClient implements ModelClient {
 		const traceId = request.traceId ?? this.idGenerator.createTraceId();
 
 		return runModelStream({
+			client: this,
+			protocol: "anthropic",
 			provider: this.provider,
 			traceId,
 			model: request.model ?? this.config.default_model ?? null,
@@ -161,6 +166,7 @@ export class AnthropicModelClient implements ModelClient {
 		}
 
 		validateModelRequest(request, this.provider, "anthropic");
+		validateContinuation(request.messages, this, this.provider);
 		validateSelection(request.modelInfo, this.provider, "api", request.model ?? this.config.default_model, request.reasoning?.effort, this);
 		assertRequestFeatures(request, ANTHROPIC_FEATURES, this.provider);
 

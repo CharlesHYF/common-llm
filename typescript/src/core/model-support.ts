@@ -4,6 +4,7 @@
  * 修改日期：2026-12-31
  */
 
+import { bindResponse } from "./continuation.js";
 import { createError, isCommonLlmError } from "./errors.js";
 
 import type { CommonLlmLogger } from "../observability/logger.js";
@@ -45,6 +46,8 @@ export interface ModelResponseFields {
 }
 
 export interface ModelStreamRun {
+	client?: object;
+	protocol?: string;
 	provider: string;
 	traceId: string;
 	model: string | null;
@@ -733,6 +736,10 @@ export async function* runModelStream(run: ModelStreamRun): AsyncGenerator<Model
 				break;
 			}
 
+			if (event.type === "completed" && run.client && run.protocol) {
+				bindResponse(event.response, run.client, run.protocol);
+			}
+
 			if (event.type === "completed" || event.type === "error") {
 				hasTerminal = true;
 				logModelCall(run, startedAt, event);
@@ -779,6 +786,8 @@ export async function* runModelStream(run: ModelStreamRun): AsyncGenerator<Model
 }
 
 export interface ModelCallRun {
+	client?: object;
+	protocol?: string;
 	provider: string;
 	traceId: string;
 	model: string | null;
@@ -797,6 +806,10 @@ export async function runModelCall(run: ModelCallRun): Promise<ModelResponse> {
 
 	try {
 		const response = await run.call(controller.signal);
+		if (run.client && run.protocol) {
+			bindResponse(response, run.client, run.protocol);
+		}
+
 		run.logger.info("模型调用完成", {
 			provider: run.provider,
 			model: response.model ?? run.model,

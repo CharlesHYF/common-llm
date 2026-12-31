@@ -4,6 +4,7 @@
  * 修改日期：2026-12-31
  */
 
+import { validateContinuation } from "../../core/continuation.js";
 import { validateSelection } from "../../core/catalog.js";
 import { GoogleGenAI } from "@google/genai";
 
@@ -90,6 +91,8 @@ export class GeminiModelClient implements ModelClient {
 		const traceId = request.traceId ?? this.idGenerator.createTraceId();
 
 		return runModelCall({
+			client: this,
+			protocol: "gemini",
 			provider: this.provider,
 			traceId,
 			model: request.model ?? this.config.default_model ?? null,
@@ -108,6 +111,8 @@ export class GeminiModelClient implements ModelClient {
 		const traceId = request.traceId ?? this.idGenerator.createTraceId();
 
 		return runModelStream({
+			client: this,
+			protocol: "gemini",
 			provider: this.provider,
 			traceId,
 			model: request.model ?? this.config.default_model ?? null,
@@ -167,6 +172,7 @@ export class GeminiModelClient implements ModelClient {
 		}
 
 		validateModelRequest(request, this.provider, "gemini");
+		validateContinuation(request.messages, this, this.provider);
 		validateSelection(request.modelInfo, this.provider, "api", request.model ?? this.config.default_model, request.reasoning?.effort, this);
 		assertRequestFeatures(request, GEMINI_FEATURES, this.provider);
 		const model = resolveModelName(request, this.config.default_model, this.provider);

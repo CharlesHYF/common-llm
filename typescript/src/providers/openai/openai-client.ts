@@ -4,6 +4,7 @@
  * 修改日期：2026-12-31
  */
 
+import { validateContinuation } from "../../core/continuation.js";
 import { validateSelection } from "../../core/catalog.js";
 import OpenAI from "openai";
 
@@ -112,6 +113,8 @@ export class OpenAiModelClient implements ModelClient {
 		const traceId = request.traceId ?? this.idGenerator.createTraceId();
 
 		return runModelCall({
+			client: this,
+			protocol: this.config.api,
 			provider: this.provider,
 			traceId,
 			model: request.model ?? this.config.default_model ?? null,
@@ -144,6 +147,8 @@ export class OpenAiModelClient implements ModelClient {
 		const traceId = request.traceId ?? this.idGenerator.createTraceId();
 
 		return runModelStream({
+			client: this,
+			protocol: this.config.api,
 			provider: this.provider,
 			traceId,
 			model: request.model ?? this.config.default_model ?? null,
@@ -214,6 +219,7 @@ export class OpenAiModelClient implements ModelClient {
 		}
 
 		validateModelRequest(request, this.provider, this.config.api);
+		validateContinuation(request.messages, this, this.provider);
 		validateSelection(request.modelInfo, this.provider, "api", request.model ?? this.config.default_model, request.reasoning?.effort, this);
 		assertRequestFeatures(request, this.features, this.provider);
 		const mappedKeys = this.selectMappedKeys(request);
