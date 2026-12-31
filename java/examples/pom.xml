@@ -6,7 +6,7 @@
 
 	<groupId>io.github.charleshyf</groupId>
 	<artifactId>common-llm-examples</artifactId>
-	<version>1.0.0</version>
+	<version>1.0.1</version>
 	<packaging>jar</packaging>
 
 	<name>common-llm-examples</name>
@@ -16,7 +16,7 @@
 		<java.version>17</java.version>
 		<maven.compiler.release>${java.version}</maven.compiler.release>
 		<project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-		<common-llm.version>1.0.0</common-llm.version>
+		<common-llm.version>1.0.1</common-llm.version>
 		<maven-compiler-plugin.version>3.16.0</maven-compiler-plugin.version>
 	</properties>
 

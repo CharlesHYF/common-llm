@@ -43,7 +43,7 @@ import java.util.concurrent.TimeoutException;
 final class CodexRun {
 
 	static final String CLIENT_NAME = "common_llm";
-	static final String CLIENT_VERSION = "1.0.0";
+	static final String CLIENT_VERSION = "1.0.1";
 
 	private final String runId;
 	private final AgentRequest request;

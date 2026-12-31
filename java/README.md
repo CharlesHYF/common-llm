@@ -3,7 +3,7 @@
 
 <div align="center">
 
-![Java](https://img.shields.io/badge/Java-17%2B-orange) ![version](https://img.shields.io/badge/version-1.0.0-blue) ![License](https://img.shields.io/badge/License-MIT-green) ![Maven](https://img.shields.io/badge/Maven-io.github.charleshyf%3Acommon--llm-red) ![build](https://img.shields.io/badge/build-Maven%203.9%2B-blue)
+![Java](https://img.shields.io/badge/Java-17%2B-orange) ![version](https://img.shields.io/badge/version-1.0.1-blue) ![License](https://img.shields.io/badge/License-MIT-green) ![Maven](https://img.shields.io/badge/Maven-io.github.charleshyf%3Acommon--llm-red) ![build](https://img.shields.io/badge/build-Maven%203.9%2B-blue)
 
 </div>
 
@@ -11,6 +11,9 @@
 common-llm for Java 把三家模型 API 与两种 Coding Agent 收敛到同一组请求、响应、事件与错误类型上，业务代码换厂商时只需要改配置里的 Provider 实例名。模型调用全部经过各厂商官方 Java SDK，Coding Agent 通过官方 CLI（`claude -p` 子进程、`codex app-server` JSON-RPC）接入。它是一个库，不是 HTTP 网关，也不做自动模型路由、成本优化或 Agent 编排。
 
 ## 特性
+- [查询模型与可选档位](#查询模型与可选档位) 使用 `listModels` 获取 CLI 和 API 的模型版本、别名和默认项。
+- [思考参数与内容](#思考参数与内容) 按型号选择思考档位，单独读取公开思考片段。
+- [额度与恢复](#额度与恢复) 区分 5 小时限额、周额度、余额不足与普通限流。
 - 模型 API：OpenAI（Responses API 与 Chat Completions）、Anthropic Messages、Gemini generateContent；统一的 `generate` / `stream`，支持工具调用、JSON Schema 结构化输出、图片输入、文件输入、思考（reasoning）配置与回传、Anthropic 缓存断点（prompt caching）、厂商原生参数透传。
 - 图片生成：OpenAI（Images API 与 Responses API `image_generation` 工具两条路径）与 Gemini（`generateContent` 原生出图）；统一的 `generateImage` / `streamImage`，支持文生图、图生图、蒙版、部分图片流式输出与多张生成。
 - Embeddings：OpenAI（`embeddings.create`）与 Gemini（`batchEmbedContents`）；统一的 `embed`，支持批量输入、输出维度与 Gemini 任务类型。
@@ -43,7 +46,7 @@ mvn -q install
 <dependency>
 	<groupId>io.github.charleshyf</groupId>
 	<artifactId>common-llm</artifactId>
-	<version>1.0.0</version>
+	<version>1.0.1</version>
 </dependency>
 ```
 
