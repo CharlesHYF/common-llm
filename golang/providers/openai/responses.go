@@ -331,11 +331,29 @@ func (c *Client) streamResponses(ctx context.Context, request *core.ModelRequest
 	toolIndexes := map[string]int{}
 	pending := map[string]core.ContentPart{}
 	snapshots := map[string]string{}
+	closed := map[string]responses.ResponseOutputItemUnion{}
+	positions := map[string]int64{}
 	invalid := core.NewError(core.CategoryProviderError, "工具参数增量与终态不一致", c.config.Name)
 	emittedSummaries := map[string]bool{}
 
 	for stream.Next() {
 		event := stream.Current()
+
+		if event.JSON.OutputIndex.Valid() {
+			identity := event.ItemID
+			if event.Item.Type == "function_call" {
+				identity = event.Item.ID
+			}
+
+			if identity != "" {
+				position, known := positions[identity]
+				if known && position != event.OutputIndex {
+					positions[identity] = -1
+				} else {
+					positions[identity] = event.OutputIndex
+				}
+			}
+		}
 
 		switch event.Type {
 		case "response.created":
@@ -387,7 +405,7 @@ func (c *Client) streamResponses(ctx context.Context, request *core.ModelRequest
 		case "response.function_call_arguments.delta":
 			toolIndex, exists := toolIndexes[event.ItemID]
 			call := pending[event.ItemID]
-			if !exists || snapshots[event.ItemID] != "" || len(call.Arguments)+len(event.Delta) > 1048576 {
+			if !exists || closed[event.ItemID].ID != "" || snapshots[event.ItemID] != "" || len(call.Arguments)+len(event.Delta) > 1048576 {
 				yield(builder.ErrorEvent(invalid))
 				return
 			}
@@ -408,27 +426,60 @@ func (c *Client) streamResponses(ctx context.Context, request *core.ModelRequest
 				}
 				identity, snapshot = event.Item.ID, event.Item.Arguments.OfString
 			}
-			if identity == "" || snapshot == "" || snapshots[identity] != "" && snapshots[identity] != snapshot {
+			if identity == "" || snapshot == "" || len(snapshot) > 1048576 {
 				yield(builder.ErrorEvent(invalid))
 				return
 			}
-			snapshots[identity] = snapshot
+
+			if event.Type == "response.output_item.done" {
+				if _, exists := closed[identity]; exists || len(closed) >= 1024 {
+					yield(builder.ErrorEvent(invalid))
+					return
+				}
+
+				closed[identity] = event.Item
+			} else {
+				if snapshots[identity] != "" || len(snapshots) >= 1024 {
+					yield(builder.ErrorEvent(invalid))
+					return
+				}
+
+				snapshots[identity] = snapshot
+			}
 		case "response.completed", "response.incomplete":
+			evidence := invalid.Info.Execution
+			evidence.Dispatch = "sent"
+			evidence.VendorFinishReason = core.NonEmptyStringPtr(string(event.Response.Status))
+			evidence.RecordTier(string(event.Response.ServiceTier))
+			if event.Response.JSON.Usage.Valid() {
+				evidence.Usage = mapResponsesUsage(&event.Response)
+			}
+
 			if event.Type != "response."+string(event.Response.Status) {
 				yield(builder.ErrorEvent(invalid))
 				return
 			}
-			if event.Type == "response.completed" && (len(pending) > 0 || len(snapshots) > 0) {
-				for _, row := range event.Response.Output {
+			if event.Type == "response.completed" && (len(pending) > 0 || len(snapshots) > 0 || len(closed) > 0) {
+				seen := map[string]bool{}
+				for index, row := range event.Response.Output {
 					if row.Type != "function_call" {
 						continue
 					}
+					position, known := positions[row.ID]
+					done, found := closed[row.ID]
+					if seen[row.ID] || known && position != int64(index) || found && (done.CallID != row.CallID || done.Name != row.Name || done.Status != "" && done.Status != "completed") {
+						yield(builder.ErrorEvent(invalid))
+						return
+					}
+
+					seen[row.ID] = true
+					delete(closed, row.ID)
 					call := pending[row.ID]
 					if call.ID != "" && call.ID != row.CallID || call.Name != "" && call.Name != row.Name {
 						yield(builder.ErrorEvent(invalid))
 						return
 					}
-					for _, sample := range []string{call.Arguments, snapshots[row.ID]} {
+					for _, sample := range []string{call.Arguments, snapshots[row.ID], done.Arguments.OfString} {
 						if sample == "" {
 							continue
 						}
@@ -441,7 +492,7 @@ func (c *Client) streamResponses(ctx context.Context, request *core.ModelRequest
 					delete(pending, row.ID)
 					delete(snapshots, row.ID)
 				}
-				if len(pending) > 0 || len(snapshots) > 0 {
+				if len(pending) > 0 || len(snapshots) > 0 || len(closed) > 0 {
 					yield(builder.ErrorEvent(invalid))
 					return
 				}
@@ -456,7 +507,8 @@ func (c *Client) streamResponses(ctx context.Context, request *core.ModelRequest
 			}
 
 			if stream.Next() || stream.Err() != nil {
-				yield(builder.ErrorEvent(core.NewError(core.CategoryProviderError, "终态之后仍有事件或流异常结束", c.config.Name)))
+				invalid.Info.Message = "终态之后仍有事件或流异常结束"
+				yield(builder.ErrorEvent(invalid))
 				return
 			}
 
