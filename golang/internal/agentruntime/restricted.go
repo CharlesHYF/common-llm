@@ -48,6 +48,7 @@ type restrictedRun struct {
 	usage        *core.AgentUsage
 	artifacts    []core.AgentArtifact
 	turnParams   map[string]any
+	isKeyLogin   bool
 	claudeError  string
 	claudeStatus int
 	names        []string
@@ -221,10 +222,13 @@ func (run *restrictedRun) read() (map[string]any, error) {
 		return nil, run.denied()
 	}
 
-	if run.settings.AuthMode == config.AuthModeAPIKey && packet["method"] == "account/login/completed" {
+	if run.isKeyLogin {
 		params, _ := packet["params"].(map[string]any)
-		if params["success"] != true {
+		if packet["method"] == "account/login/completed" && (params["success"] != true || params["error"] != nil) {
 			return nil, core.NewError(core.CategoryAuthFailed, "Codex API 密钥登录失败", run.settings.Name)
+		}
+		if mode, hasMode := params["authMode"]; packet["method"] == "account/updated" && hasMode && mode != "apikey" && mode != "apiKey" {
+			return nil, core.NewError(core.CategoryAuthFailed, "Codex 登录方式与指定密钥不一致", run.settings.Name)
 		}
 	}
 
@@ -265,7 +269,12 @@ func (run *restrictedRun) call(index int, method string, params map[string]any) 
 		if packet["method"] != nil && packet["id"] != nil {
 			return nil, run.denied()
 		}
-		if packet["id"] == float64(index) {
+		if id, hasID := packet["id"]; hasID {
+			// 受限调用串行等待单个回复，其他编号可能是重复或错配的回执。
+			if id != float64(index) {
+				return nil, run.invalid()
+			}
+
 			_, failed := packet["error"].(map[string]any)
 			if method == "account/login/start" && failed {
 				failure := run.failure(packet)
@@ -588,6 +597,7 @@ func (run *restrictedRun) codex() error {
 			return core.NewError(core.CategoryAuthFailed, "CLI 未登录", run.settings.Name)
 		}
 	} else if run.settings.AuthMode == config.AuthModeAPIKey {
+		run.isKeyLogin = true
 		login, err := run.call(2, "account/login/start", map[string]any{
 			"type":   "apiKey",
 			"apiKey": run.settings.APIKey,
