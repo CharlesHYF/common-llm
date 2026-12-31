@@ -50,17 +50,36 @@ class ModelCatalog(ContractModel):
 
     def get_model(self, name: str) -> ModelInfo | None:
         for model in self.models:
-            if model.id == name or name in model.aliases:
+            if model.id == name or name in model.aliases or (name == "default" and model.is_default):
                 return model
 
         return None
 
-    def resolve_efforts(self) -> "ModelCatalog":
+    def get_model_capabilities(self, name: str, allowed_efforts: list[str] | None = None) -> ModelInfo | None:
+        model = self.get_model(name)
+        if model is None:
+            return None
+
+        result = model.model_copy(deep=True)
+        if allowed_efforts is not None and model.selectable_efforts is not None:
+            result.selectable_efforts = []
+            for level in model.selectable_efforts:
+                if level in allowed_efforts:
+                    result.selectable_efforts.append(level)
+
+        return result
+
+    def resolve_efforts(self, protocol: str = "") -> "ModelCatalog":
         allowed = {"low", "medium", "high", "xhigh", "max"}
         if self.provider == "codex" and self.source_type == "cli":
             allowed.update(("none", "minimal", "ultra", "persistent"))
         elif self.source_type == "api":
-            allowed = {"none", "minimal", "low", "medium", "high"}
+            allowed.add("none")
+            if protocol != "anthropic":
+                allowed.add("minimal")
+
+            if protocol == "gemini":
+                allowed.difference_update(("xhigh", "max"))
 
         for model in self.models:
             if model.declared_efforts is None:

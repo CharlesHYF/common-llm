@@ -69,6 +69,8 @@ class CommonLlm:
         self._retired_providers: set[ImageClient | ModelClient | EmbeddingClient] = set()
         self._retired_agents: set[AgentClient] = set()
         self._close_lock = asyncio.Lock()
+        self._refreshes: dict[tuple[int, str, str, str], asyncio.Task[ModelCatalog]] = {}
+        self._waiters: dict[asyncio.Task[ModelCatalog], int] = {}
         self._released_clients: set[AgentClient | ModelClient | ImageClient | EmbeddingClient] = set()
         self._retry_agents: set[AgentClient] = set()
         self._retire_errors: list[Exception] = []
@@ -282,7 +284,37 @@ class CommonLlm:
         if config is not self._config or self._is_closed:
             raise build_error(ErrorCategory.CONFIG_INVALID, "模型查询期间配置已失效", provider=provider)
 
-        return result.resolve_efforts()
+        protocol = config.providers[provider].type if source_type == "api" else ""
+        return result.resolve_efforts(protocol or "")
+
+    async def refresh_models(self, source_type: str, provider: str, *, scope: str = "isolated") -> ModelCatalog:
+        """
+        同一配置下并发刷新共享一次查询，最后一位调用者取消时结束探测
+        """
+        config = self._config
+        key = (id(config), source_type, provider, scope)
+        task = self._refreshes.get(key)
+        if task is None or task.done():
+            task = asyncio.create_task(self.list_models(source_type, provider, scope=scope))
+            self._refreshes[key] = task
+
+        self._waiters[task] = self._waiters.get(task, 0) + 1
+        try:
+            result = await asyncio.shield(task)
+            if self._config is not config or self._is_closed:
+                raise build_error(ErrorCategory.CONFIG_INVALID, "模型刷新配置已失效", provider=provider)
+
+            return result.model_copy(deep=True)
+        finally:
+            self._waiters[task] -= 1
+            if not self._waiters[task]:
+                del self._waiters[task]
+                if self._refreshes.get(key) is task:
+                    del self._refreshes[key]
+
+                if not task.done():
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
 
     def watch_quota(self, provider: str) -> QuotaWatch:
         self.agent(provider)
