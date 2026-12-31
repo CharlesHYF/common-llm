@@ -1,0 +1,28 @@
+/**
+ * 描述模型目录的来源、版本、别名和厂商声明的能力
+ * 创建日期：2026-12-31
+ * 修改日期：2026-12-31
+ */
+
+export interface ModelInfo {
+	id: string;
+	displayName: string;
+	description: string | null;
+	aliases: string[];
+	isDefault: boolean;
+	declaredEfforts: string[] | null;
+	supportsFastMode: boolean | null;
+	supportsAutoMode: boolean | null;
+}
+
+export interface ModelCatalog {
+	provider: string;
+	sourceType: string;
+	source: string;
+	scope: "isolated" | "current_account";
+	status: "complete" | "partial";
+	models: ModelInfo[];
+	currentModel: string | null;
+	currentEffort: string | null;
+	ultracode: boolean | null;
+}

@@ -1,9 +1,10 @@
 /**
  * CommonLlm Facade：按配置装配 Provider 与 Agent 客户端并路由调用
  * 创建日期：2026-11-16
- * 修改日期：2026-12-17
+ * 修改日期：2026-12-31
  */
 
+import { listClaudeModels } from "./agents/claude-code/claude-code-catalog.js";
 import { ClaudeCodeAgentClient } from "./agents/claude-code/claude-code-client.js";
 import { CodexAgentClient } from "./agents/codex/codex-client.js";
 import { ConfigResolver } from "./config/resolver.js";
@@ -20,6 +21,7 @@ import { OpenAiImageClient } from "./providers/openai/openai-image-client.js";
 
 import type { ConfigProvider } from "./config/config-provider.js";
 import type { CommonLlmConfig, CommonLlmConfigInput } from "./config/types.js";
+import type { ModelCatalog } from "./core/catalog.js";
 import type { AgentClient, EmbeddingClient, ImageClient, ModelClient } from "./core/clients.js";
 import type {
 	AgentCapability,
@@ -193,6 +195,30 @@ export class CommonLlm {
 		}
 
 		return client;
+	}
+
+	/**
+	 * 查询指定来源的模型，只有显式选择 current_account 才读取用户配置
+	 */
+	async listModels(sourceType: string, provider: string, scope: ModelCatalog["scope"] = "isolated"): Promise<ModelCatalog> {
+		const generation = this.generation;
+
+		if (generation.isClosed || generation.isRetired || (scope !== "isolated" && scope !== "current_account")) {
+			throw createError("CONFIG_INVALID", "客户端已关闭或目录作用域无效", { provider });
+		}
+
+		if (sourceType !== "cli" || provider !== "claude_code") {
+			throw createError("SDK_UNSUPPORTED_FEATURE", "当前来源不支持模型目录查询", { provider });
+		}
+
+		this.agent(provider);
+		generation.activeCalls += 1;
+
+		try {
+			return await listClaudeModels(generation.config.agents.claude_code, this.options.environment ?? process.env, scope);
+		} finally {
+			this.finishCall(generation);
+		}
 	}
 
 	listProviders(): ProviderCapability[] {
