@@ -74,6 +74,18 @@ function minimum(first?: number | null, second?: number | null): number | null {
 	return first && second ? Math.min(first, second) : first ?? second ?? null;
 }
 
+export function mergeClaudeLimits(model: ModelInfo, other: ModelInfo): void {
+	model.declaredEfforts = intersect(model.declaredEfforts, other.declaredEfforts);
+	model.contextWindowTokens = minimum(model.contextWindowTokens, other.contextWindowTokens) ?? undefined;
+	if (model.supportsFastMode === null || other.supportsFastMode === false) {
+		model.supportsFastMode = other.supportsFastMode;
+	}
+
+	if (model.supportsAutoMode === null || other.supportsAutoMode === false) {
+		model.supportsAutoMode = other.supportsAutoMode;
+	}
+}
+
 function mergeDeclarations(model: ModelInfo, other: ModelInfo): void {
 	const flags = model.capabilities ??= Object.create(null);
 	for (const [key, enabled] of Object.entries(other.capabilities ?? {})) {

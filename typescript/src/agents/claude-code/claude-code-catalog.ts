@@ -9,7 +9,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { readContextWindow, readModel } from "../../core/discovery.js";
+import { mergeClaudeLimits, readContextWindow, readModel } from "../../core/discovery.js";
 import { createError } from "../../core/errors.js";
 import { isRecord, readString } from "../../core/json.js";
 import { resolveExecutable } from "../../core/process.js";
@@ -152,18 +152,25 @@ function parseCatalog(replies: Map<string, JsonRecord>, scope: ModelCatalog["sco
 			aliases.push(value);
 		}
 
-		if (!previous || value === id) {
-			models.set(id, {
-				id,
-				displayName: displayName(id, text(row, "displayName")),
-				description: text(row, "description"),
-				aliases,
-				isDefault: false,
-				declaredEfforts: readEfforts(row),
-				contextWindowTokens: readContextWindow(row),
-				supportsFastMode: flag(row.supportsFastMode),
-				supportsAutoMode: flag(row.supportsAutoMode),
-			});
+		const declaration: ModelInfo = {
+			id,
+			displayName: displayName(id, text(row, "displayName")),
+			description: text(row, "description"),
+			aliases,
+			isDefault: false,
+			declaredEfforts: readEfforts(row),
+			contextWindowTokens: readContextWindow(row),
+			supportsFastMode: flag(row.supportsFastMode),
+			supportsAutoMode: flag(row.supportsAutoMode),
+		};
+		if (!previous) {
+			models.set(id, declaration);
+		} else {
+			mergeClaudeLimits(previous, declaration);
+			if (value === id) {
+				previous.displayName = declaration.displayName;
+				previous.description = declaration.description;
+			}
 		}
 	}
 
