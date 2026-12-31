@@ -890,6 +890,29 @@ if model != nil && slices.Contains(model.SelectableEfforts, "xhigh") {
 }
 ```
 
+### 分页与配置重载
+下面的例子使用已启用的 Anthropic 实例。`Limit` 控制上游单页数量，范围为 1 至 1000。`MaxPages` 控制本次最多读取的页数，默认及上限均为 64。达到上限且还有下一页时，返回 `partial`、`page_limit` 和可续查的游标。仅在来源、实例和范围一致时复用游标。刷新合并时会区分所有查询选项。
+
+```go
+options := core.CatalogOptions{Source: "models", Limit: 50, MaxPages: 1, TimeoutSeconds: 8}
+page, err := llm.RefreshModels(ctx, "api", "anthropic", "isolated", options)
+if err != nil {
+    return err
+}
+if llm.IsCatalogCurrent(page) && page.NextCursor != nil {
+    options.Cursor = *page.NextCursor
+    second, err := llm.ListModels(ctx, "api", "anthropic", "isolated", options)
+    if err != nil {
+        return err
+    }
+    fmt.Println(len(second.Models))
+}
+```
+
+可用 `Source` 限定来源，API 用 `models`，Codex 用 `model/list`，Claude Code 用 `list_models`。指定来源时不接受其他来源的降级结果。`IncludeHidden` 默认关闭，开启后仍会过滤已退役型号。Claude Code 不支持游标、每页数量和隐藏项选项。超时单位为秒，CLI 保留 15 秒上限。
+
+目录的 `ObservedAt` 是本次查询结束时的 Unix 秒。`IsCatalogCurrent` 只检查本客户端配置是否仍有效，账号实时权限需另行核验。`ModelRequest` 和 `AgentRequest` 都可以携带 `ModelInfo`。即使厂商没有声明档位，查询能力时传入的宿主限制也会生效。传入目录返回的原始对象，重载后重新查询。目录绑定、观测时间和续传消息的本地关联不会随 JSON 传递。
+
 ### 思考参数与内容
 将 `ModelInfo` 和请求一起传入可校验模型、声明档位和宿主限制。更换账号、模型或地址后重新查询。手填 ID 且没有目录信息时只做适配器校验。缺省档位不发送。只有模型与适配器都支持时，才能用 `none` 显式关闭。Claude Code 的 `ultracode` 单独传布尔值，开启要求 `xhigh`，退出传 false。Codex 支持声明中的 `ultra` 和 `persistent`。Codex 与 OpenAI Responses 的 `SummaryMode` 可单独请求公开摘要。预算必须为正整数，不能和档位或同名原生参数同时传入。
 
@@ -897,12 +920,23 @@ Agent 默认不返回思考内容。打开 `IncludeContent` 后按顺序消费 `
 
 API 响应仍保留原始协议片段。同一对话的工具续传使用 `Continuation` 并传入原提供商实例名。展示只读 `response.GetReasoningParts(true)`，其中不含签名和脱敏块。关闭展示时不要渲染思考增量、协议片段或原始事件。不要跨账号、地址或会话复用上下文。
 
+`Reasoning` 的 `Fast` 与 `ServiceTier` 只能指定一项。Claude Code 的快速模式与 Ultracode 共同写入一次设置。Codex 优先使用目录声明的 `fast` 或 `priority`，关闭时使用 `default`。OpenAI 在未声明快速等级时使用 `priority`。未指定时不主动切换，启用前应核对服务价格和账号能力。Responses 不接受 `SummaryMode=none`，关闭摘要时省略该字段并关闭内容选项。
+
+续传辅助方法保留签名和片段顺序。Anthropic 与 Gemini 思考片段缺少签名，或 Responses 思考片段缺少条目标识时，返回 `CONFIG_INVALID`。旧配置创建的续传消息不能交给重载后的客户端。
+
+### 缓存写入与耗时
+Anthropic 和 Claude Code 的原生用量对象提供 `CacheWriteTokens`，默认契约 JSON 保留原字段。输入已包含缓存读取与写入。普通输入 10、读取 30、写入 20 时，输入为 60，输出 4 时总计 64。缺失值保持未知。
+
+Agent 汇总结果的 `FirstTextMs`、`ReasoningMs`、`ElapsedMs` 分别表示从开始收集到首段助手正文、可观察的思考段合计和本地收集总耗时，单位均为毫秒。重叠的思考段只计一次。未收到对应事件时，该指标保持未知。耗时包含本地等待，不能用于推算计费用量。
+
 ### 额度与恢复
 `llm.GetQuota(ctx, "cli", "codex", "current_account")` 只在 CLI 已有会话模式下读取当前 Codex 账户。`RefreshQuota` 重新查询，`ListQuotas` 保留各来源的成功结果和错误。无查询协议时返回 `unknown`。余额为字符串，`credits` 不能换算为货币。
 
 每次运行创建一个 `WatchQuota` 观察器。将 `rate_limit_event` 或 `account/rateLimits/updated` 原始事件的 payload 与当前模型传给 `Observe`。返回值是去重后的变更名列表，`quota_updated`、`quota_warning`、`quota_exhausted`、`availability_changed` 独立于运行终态。仅处理实际收到的事件。读取观察器的 `Snapshot` 后用 `GetAvailability` 判断对应型号。5 小时为 300 分钟，周额度为 10080 分钟。时间使用 Unix 秒。多个阻塞取最晚恢复时间，有缺失时保持未知。预警允许继续，超额状态只读。
 
 错误保留原有分类和厂商码。`failure.Info.GetRecovery(true)` 中的布尔参数表示已有输出或工具副作用，此时禁止自动重放。OpenAI 协议的普通 429 按 `max_retries` 有限重试，`Retry-After` 可用秒数或 HTTP 日期，超过 60 秒时直接交给调用方。登录失效、余额和预算问题分别按恢复动作处理。
+
+OpenAI 流内失败和目录失败会核对结构化额度错误码。收到用量耗尽信号后优先读取窗口和实际重置时间，只有错误文本时不推算时间。不同模型和限额标识的窗口分别保留。持续处于预警区间只更新用量，状态变化时才再次通知预警或耗尽。
 
 ## 依赖版本
 与本目录 `go.mod` 一致，间接依赖以 `go.sum` 为准：
