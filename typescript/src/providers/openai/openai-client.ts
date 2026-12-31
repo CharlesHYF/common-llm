@@ -5,7 +5,7 @@
  */
 
 import { validateContinuation } from "../../core/continuation.js";
-import { resolveTier, validateSelection } from "../../core/catalog.js";
+import { resolveTier, validateNativeTier, validateSelection } from "../../core/catalog.js";
 import OpenAI from "openai";
 
 import { createError } from "../../core/errors.js";
@@ -225,6 +225,7 @@ export class OpenAiModelClient implements ModelClient {
 		const mappedKeys = this.selectMappedKeys(request);
 		const tier = resolveTier(request.reasoning, request.modelInfo, "openai", this.provider);
 		const extraBody = mergeProviderOptions(this.config.native_options, request.providerOptions, mappedKeys, this.provider);
+		validateNativeTier(request.modelInfo, extraBody, this.provider);
 
 		if (tier) {
 			if ("service_tier" in extraBody || "serviceTier" in extraBody) {

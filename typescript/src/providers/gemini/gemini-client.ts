@@ -5,7 +5,7 @@
  */
 
 import { validateContinuation } from "../../core/continuation.js";
-import { resolveTier, validateSelection } from "../../core/catalog.js";
+import { resolveTier, validateNativeTier, validateSelection } from "../../core/catalog.js";
 import { GoogleGenAI } from "@google/genai";
 
 import { createError } from "../../core/errors.js";
@@ -178,6 +178,7 @@ export class GeminiModelClient implements ModelClient {
 		assertRequestFeatures(request, GEMINI_FEATURES, this.provider);
 		const model = resolveModelName(request, this.config.default_model, this.provider);
 		const extraBody = mergeProviderOptions(this.config.native_options, request.providerOptions, GEMINI_MAPPED_KEYS, this.provider);
+		validateNativeTier(request.modelInfo, extraBody, this.provider);
 		const geminiRequest = buildGeminiRequest(request, this.provider);
 		const httpOptions: Record<string, unknown> = {
 			timeout: resolveTimeoutMilliseconds(request, this.config.timeout_seconds),

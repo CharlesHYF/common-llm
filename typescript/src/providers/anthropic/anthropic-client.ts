@@ -5,7 +5,7 @@
  */
 
 import { validateContinuation } from "../../core/continuation.js";
-import { resolveTier, validateSelection } from "../../core/catalog.js";
+import { resolveTier, validateNativeTier, validateSelection } from "../../core/catalog.js";
 import Anthropic from "@anthropic-ai/sdk";
 
 import { hasFeature } from "../../core/capabilities.js";
@@ -199,6 +199,7 @@ export class AnthropicModelClient implements ModelClient {
 
 		const mappedKeys = hasReasoningSettings(request.reasoning) ? ANTHROPIC_REASONING_MAPPED_KEYS : ANTHROPIC_MAPPED_KEYS;
 		const extraBody = mergeProviderOptions(nativeOptions, request.providerOptions, mappedKeys, this.provider);
+		validateNativeTier(request.modelInfo, extraBody, this.provider);
 
 		return buildAnthropicBody(request, model, maxTokens, extraBody);
 	}

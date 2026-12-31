@@ -4,7 +4,7 @@
  * 修改日期：2026-12-31
  */
 
-import { resolveTier, validateSelection } from "./catalog.js";
+import { resolveTier, validateNativeTier, validateSelection } from "./catalog.js";
 import { createError } from "./errors.js";
 import { validateReasoning } from "./model-support.js";
 
@@ -13,6 +13,11 @@ import type { AgentRequest } from "./types.js";
 export function validateAgentReasoning(request: AgentRequest, config: Record<string, unknown>, client: object = request): void {
 	const reasoning = request.reasoning;
 	validateSelection(request.modelInfo, request.agent, "cli", request.model, reasoning?.effort, client);
+	const options = {
+		...config,
+		...request.nativeOptions,
+	};
+	validateNativeTier(request.modelInfo, options, request.agent);
 
 	if (!reasoning) {
 		return;
@@ -53,11 +58,6 @@ export function validateAgentReasoning(request: AgentRequest, config: Record<str
 	if (summaryMode || (reasoning.includeContent && !isClaude)) {
 		reserved.push("summary", "model_reasoning_summary");
 	}
-
-	const options = {
-		...config,
-		...request.nativeOptions,
-	};
 
 	for (const values of [options, options.turn, options.config, options.settings, options.extraArgs]) {
 		if (values && typeof values === "object" && reserved.some((key) => Object.hasOwn(values, key))) {

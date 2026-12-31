@@ -14,7 +14,9 @@ export function resolveTier(reasoning: Reasoning | null | undefined, model: Mode
 	}
 
 	const { fast, serviceTier } = reasoning;
-	if (fast != null && (typeof fast !== "boolean" || serviceTier != null || (fast && model?.supportsFastMode === false))) {
+	const isFast = fast || serviceTier === "fast" || serviceTier === "priority";
+
+	if ((fast != null && (typeof fast !== "boolean" || serviceTier != null)) || (isFast && model?.supportsFastMode === false)) {
 		throw createError("CONFIG_INVALID", "快速模式不可用或与服务等级冲突", { provider });
 	}
 
@@ -55,6 +57,26 @@ export function bindCatalog(catalog: ModelCatalog, client: object, observedAt = 
 	}
 
 	return catalog;
+}
+
+export function validateNativeTier(model: ModelInfo | null | undefined, options: Record<string, unknown>, provider: string): void {
+	if (!model) {
+		return;
+	}
+
+	for (const values of [options, options.turn, options.config, options.settings, options.extraArgs]) {
+		if (!values || typeof values !== "object") {
+			continue;
+		}
+
+		for (const key of ["service_tier", "serviceTier", "serviceTierForTurn", "fastMode", "fast_mode", "speed"]) {
+			const value = (values as Record<string, unknown>)[key];
+			const isTier = value === "priority" || value === "fast";
+			if ((isTier || value === true || value === "true") && (model.supportsFastMode === false || (isTier && model.serviceTiers?.length && !model.serviceTiers.includes(value)))) {
+				throw createError("CONFIG_INVALID", "模型不支持原生快速参数", { provider });
+			}
+		}
+	}
 }
 
 export function validateSelection(model: ModelInfo | null | undefined, provider: string, kind: string, name: string | null | undefined, effort: string | null | undefined, client: object): void {
