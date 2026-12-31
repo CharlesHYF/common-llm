@@ -421,7 +421,13 @@ public final class RestrictedRun {
 		message.put("type", "user");
 		message.put("session_id", "");
 		message.putNull("parent_tool_use_id");
-		message.putObject("message").put("role", "user").put("content", request.getPrompt());
+		ObjectNode user = message.putObject("message").put("role", "user");
+		if (request.getImages().isEmpty()) {
+			user.put("content", request.getPrompt());
+		} else {
+			user.set("content", task.get("input"));
+		}
+
 		send(message, true);
 		while (true) {
 			JsonNode reply = read();
@@ -463,20 +469,36 @@ public final class RestrictedRun {
 
 	private void buildTurn(CommonLlmException conflict) {
 		Map<String, Boolean> flags = request.getModelInfo() == null ? Map.of() : request.getModelInfo().capabilities();
-		if ((!request.getTools().isEmpty() || !request.getImages().isEmpty()) && (!"codex".equals(request.getAgent()) || !"ephemeral".equals(request.getExecutionMode()))
-			|| (!request.getTools().isEmpty() && Boolean.FALSE.equals(flags.get("tools")))
-			|| (!request.getImages().isEmpty() && !Boolean.TRUE.equals(flags.get("vision")))) {
+		boolean isClaude = AgentConfig.AGENT_CLAUDE_CODE.equals(request.getAgent());
+		boolean canReadImages = isClaude ? !Boolean.FALSE.equals(flags.get("vision")) : Boolean.TRUE.equals(flags.get("vision"));
+		if ((!request.getTools().isEmpty() || !request.getImages().isEmpty()) && !"ephemeral".equals(request.getExecutionMode())
+			|| (!request.getTools().isEmpty() && (isClaude || Boolean.FALSE.equals(flags.get("tools"))))
+			|| (!request.getImages().isEmpty() && !canReadImages)) {
 			throw CommonLlmException.of(ErrorCategory.SDK_UNSUPPORTED_FEATURE, "当前模式或模型未开放所选能力", config.getName());
 		}
 
+		if (config.getMaxInputImages() > 0 && request.getImages().size() > config.getMaxInputImages()) {
+			throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "输入图片最多 " + config.getMaxInputImages() + " 张", config.getName());
+		}
+
 		var inputs = task.putArray("input");
-		inputs.addObject().put("type", "text").put("text", request.getPrompt()).putArray("text_elements");
-		int remainingBytes = 4194304;
+		var prompt = inputs.addObject().put("type", "text").put("text", request.getPrompt());
+		if (!isClaude) {
+			prompt.putArray("text_elements");
+		}
+
+		long remainingBytes = config.getMaxInputImageBytes();
 		for (ContentPart image : request.getImages()) {
 			String encoded = image.getBase64();
 			String mime = image.getMimeType();
-			if (image.getType() != ContentPartType.IMAGE || image.getUrl() != null || (!"image/png".equals(mime) && !"image/jpeg".equals(mime))
-				|| encoded == null || encoded.isEmpty() || encoded.length() > 5592408) {
+			boolean isSupported = "image/png".equals(mime) || "image/jpeg".equals(mime) || (isClaude && "image/webp".equals(mime));
+			if (image.getType() != ContentPartType.IMAGE || image.getUrl() != null || !isSupported || encoded == null || encoded.isEmpty()) {
+				throw conflict;
+			}
+
+			// 每组 Base64 对应 3 字节，末组最多含两个填充符，解码后再核对实际字节数。
+			long minBytes = encoded.length() / 4 * 3L - 2;
+			if (encoded.length() % 4 != 0 || minBytes > remainingBytes) {
 				throw conflict;
 			}
 
@@ -490,7 +512,12 @@ public final class RestrictedRun {
 				throw conflict;
 			}
 
-			inputs.addObject().put("type", "image").put("url", "data:" + mime + ";base64," + encoded);
+			var block = inputs.addObject().put("type", "image");
+			if (isClaude) {
+				block.putObject("source").put("type", "base64").put("media_type", mime).put("data", encoded);
+			} else {
+				block.put("url", "data:" + mime + ";base64," + encoded);
+			}
 		}
 
 		if (request.getTools().isEmpty()) {

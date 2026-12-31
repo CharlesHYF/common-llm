@@ -14,7 +14,7 @@ import java.util.Set;
 /**
  * 按字段合并多个配置来源并补默认值、做校验
  * 创建日期：2026-11-16
- * 修改日期：2026-11-30
+ * 修改日期：2026-12-31
  */
 public final class ConfigResolver {
 
@@ -28,7 +28,7 @@ public final class ConfigResolver {
 	private static final Set<String> AGENT_NAMES = Set.of(AgentConfig.AGENT_CLAUDE_CODE, AgentConfig.AGENT_CODEX);
 	private static final Set<String> AUTH_MODES = Set.of(AgentConfig.AUTH_MODE_API_KEY, AgentConfig.AUTH_MODE_CLI_EXISTING_SESSION, AgentConfig.AUTH_MODE_VENDOR_SUPPORTED);
 	private static final Set<String> SANDBOX_MODES = Set.of("read-only", "workspace-write", "danger-full-access");
-	private static final Set<String> AGENT_KEYS = Set.of("enabled", "auth_mode", "api_key", "executable_path", "home_directory", "working_directory", "timeout_seconds", "permission_mode", "allowed_tools", "sandbox_mode", "env_allowlist", "max_concurrent_runs", "max_output_bytes", "max_line_bytes", "max_stderr_bytes", "max_buffered_events", "max_tool_output_chars", "kill_grace_seconds", "collect_events", "native_options");
+	private static final Set<String> AGENT_KEYS = Set.of("enabled", "auth_mode", "api_key", "executable_path", "home_directory", "working_directory", "timeout_seconds", "permission_mode", "allowed_tools", "sandbox_mode", "env_allowlist", "max_concurrent_runs", "max_output_bytes", "max_input_images", "max_input_image_bytes", "max_line_bytes", "max_stderr_bytes", "max_buffered_events", "max_tool_output_chars", "kill_grace_seconds", "collect_events", "native_options");
 
 	private ConfigResolver() {
 	}
@@ -169,6 +169,14 @@ public final class ConfigResolver {
 		builder.envAllowlist(reader.readStringList(agentTree, "env_allowlist", fieldPath));
 		builder.maxConcurrentRuns((int) reader.readPositiveInteger(agentTree, "max_concurrent_runs", fieldPath, AgentConfig.DEFAULT_MAX_CONCURRENT_RUNS));
 		builder.maxOutputBytes(reader.readPositiveInteger(agentTree, "max_output_bytes", fieldPath, AgentConfig.DEFAULT_MAX_OUTPUT_BYTES));
+		if (agentTree.get("max_input_images") != null) {
+			builder.maxInputImages(reader.readPositiveInteger(agentTree, "max_input_images", fieldPath, 0));
+		}
+
+		if (agentTree.get("max_input_image_bytes") != null) {
+			builder.maxInputImageBytes(reader.readPositiveInteger(agentTree, "max_input_image_bytes", fieldPath, 0));
+		}
+
 		builder.maxLineBytes((int) reader.readPositiveInteger(agentTree, "max_line_bytes", fieldPath, AgentConfig.DEFAULT_MAX_LINE_BYTES));
 		builder.maxStderrBytes((int) reader.readNonNegativeInteger(agentTree, "max_stderr_bytes", fieldPath, AgentConfig.DEFAULT_MAX_STDERR_BYTES));
 		builder.maxBufferedEvents((int) reader.readPositiveInteger(agentTree, "max_buffered_events", fieldPath, AgentConfig.DEFAULT_MAX_BUFFERED_EVENTS));

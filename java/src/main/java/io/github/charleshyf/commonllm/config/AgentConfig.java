@@ -11,7 +11,7 @@ import java.util.Map;
 /**
  * 单个 Coding Agent 的配置
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-12-31
  */
 public final class AgentConfig {
 
@@ -25,6 +25,9 @@ public final class AgentConfig {
 	public static final String DEFAULT_SANDBOX_MODE = "workspace-write";
 	public static final int DEFAULT_MAX_CONCURRENT_RUNS = 4;
 	public static final long DEFAULT_MAX_OUTPUT_BYTES = 10485760L;
+	public static final long DEFAULT_CLAUDE_MAX_INPUT_IMAGES = 90;
+	public static final long DEFAULT_CLAUDE_MAX_INPUT_IMAGE_BYTES = 20_000_000;
+	public static final long DEFAULT_CODEX_MAX_INPUT_IMAGE_BYTES = 4 * 1024 * 1024;
 	public static final int DEFAULT_MAX_LINE_BYTES = 8388608;
 	public static final int DEFAULT_MAX_STDERR_BYTES = 65536;
 	public static final int DEFAULT_MAX_BUFFERED_EVENTS = 10000;
@@ -45,6 +48,8 @@ public final class AgentConfig {
 	private final List<String> envAllowlist;
 	private final int maxConcurrentRuns;
 	private final long maxOutputBytes;
+	private final long maxInputImages;
+	private final long maxInputImageBytes;
 	private final int maxLineBytes;
 	private final int maxStderrBytes;
 	private final int maxBufferedEvents;
@@ -68,6 +73,8 @@ public final class AgentConfig {
 		this.envAllowlist = Collections.unmodifiableList(new ArrayList<>(builder.envAllowlist));
 		this.maxConcurrentRuns = builder.maxConcurrentRuns;
 		this.maxOutputBytes = builder.maxOutputBytes;
+		this.maxInputImages = builder.maxInputImages;
+		this.maxInputImageBytes = builder.maxInputImageBytes;
 		this.maxLineBytes = builder.maxLineBytes;
 		this.maxStderrBytes = builder.maxStderrBytes;
 		this.maxBufferedEvents = builder.maxBufferedEvents;
@@ -140,6 +147,14 @@ public final class AgentConfig {
 		return maxOutputBytes;
 	}
 
+	public long getMaxInputImages() {
+		return maxInputImages;
+	}
+
+	public long getMaxInputImageBytes() {
+		return maxInputImageBytes;
+	}
+
 	public int getMaxLineBytes() {
 		return maxLineBytes;
 	}
@@ -192,6 +207,8 @@ public final class AgentConfig {
 		private List<String> envAllowlist = new ArrayList<>();
 		private int maxConcurrentRuns = DEFAULT_MAX_CONCURRENT_RUNS;
 		private long maxOutputBytes = DEFAULT_MAX_OUTPUT_BYTES;
+		private long maxInputImages;
+		private long maxInputImageBytes;
 		private int maxLineBytes = DEFAULT_MAX_LINE_BYTES;
 		private int maxStderrBytes = DEFAULT_MAX_STDERR_BYTES;
 		private int maxBufferedEvents = DEFAULT_MAX_BUFFERED_EVENTS;
@@ -202,7 +219,10 @@ public final class AgentConfig {
 
 		private Builder(String name) {
 			this.name = name;
-			this.executablePath = AGENT_CLAUDE_CODE.equals(name) ? "claude" : "codex";
+			boolean isClaude = AGENT_CLAUDE_CODE.equals(name);
+			this.executablePath = isClaude ? "claude" : "codex";
+			this.maxInputImages = isClaude ? DEFAULT_CLAUDE_MAX_INPUT_IMAGES : 0;
+			this.maxInputImageBytes = isClaude ? DEFAULT_CLAUDE_MAX_INPUT_IMAGE_BYTES : DEFAULT_CODEX_MAX_INPUT_IMAGE_BYTES;
 		}
 
 		public Builder enabled(boolean isEnabled) {
@@ -267,6 +287,24 @@ public final class AgentConfig {
 
 		public Builder maxOutputBytes(long maxOutputBytes) {
 			this.maxOutputBytes = maxOutputBytes;
+			return this;
+		}
+
+		public Builder maxInputImages(long maxInputImages) {
+			if (maxInputImages < 1) {
+				throw new IllegalArgumentException("max_input_images 必须是正整数");
+			}
+
+			this.maxInputImages = maxInputImages;
+			return this;
+		}
+
+		public Builder maxInputImageBytes(long maxInputImageBytes) {
+			if (maxInputImageBytes < 1) {
+				throw new IllegalArgumentException("max_input_image_bytes 必须是正整数");
+			}
+
+			this.maxInputImageBytes = maxInputImageBytes;
 			return this;
 		}
 
