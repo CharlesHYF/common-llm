@@ -49,7 +49,7 @@ import java.util.TreeMap;
 /**
  * 基于官方 Anthropic Java SDK 的 Messages API 模型客户端
  * 创建日期：2026-11-16
- * 修改日期：2026-12-17
+ * 修改日期：2026-12-31
  */
 public final class AnthropicModelClient implements ModelClient {
 
@@ -203,7 +203,7 @@ public final class AnthropicModelClient implements ModelClient {
 			JsonNode errorNode = JsonSupport.fieldOrNull(AnthropicMessagesApi.toNode(serviceException.body()), "error");
 			String vendorCode = JsonSupport.textOrNull(errorNode, "type");
 			String vendorMessage = JsonSupport.textOrNull(errorNode, "message");
-			ErrorInfo error = HttpErrorClassifier.buildError(provider, serviceException.statusCode(), vendorCode, vendorMessage, readRequestId(serviceException.headers()), false, false, null);
+			ErrorInfo error = HttpErrorClassifier.buildError(provider, serviceException.statusCode(), vendorCode, vendorMessage, readRequestId(serviceException.headers()), "billing_error".equals(vendorCode), false, null);
 			return new CommonLlmException(error, exception);
 		}
 

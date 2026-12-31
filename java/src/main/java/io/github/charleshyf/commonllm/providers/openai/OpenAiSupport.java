@@ -11,21 +11,33 @@ import io.github.charleshyf.commonllm.core.ErrorCategory;
 import io.github.charleshyf.commonllm.core.ErrorInfo;
 import io.github.charleshyf.commonllm.core.HttpErrorClassifier;
 import io.github.charleshyf.commonllm.core.Usage;
+import okhttp3.Interceptor;
+import okhttp3.Response;
 
+import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * OpenAI 适配层共用的 JSON 转换与错误映射
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-12-31
  */
 final class OpenAiSupport {
 
 	static final String REQUEST_ID_HEADER = "x-request-id";
-	private static final String QUOTA_ERROR_CODE = "insufficient_quota";
+	private static final Set<String> QUOTA_CODES = Set.of(
+		"insufficient_quota",
+		"insufficient_balance",
+		"credit_balance_exhausted",
+		"organization_spend_limit_exceeded",
+		"organization_usage_limit_exceeded",
+		"project_spend_limit_exceeded",
+		"api_key_spend_limit_exceeded"
+	);
 
 	private OpenAiSupport() {
 	}
@@ -68,6 +80,58 @@ final class OpenAiSupport {
 	}
 
 	/**
+	 * 核对结构化额度错误，兼容服务仅在 HTTP 402 时匹配余额不足的固定文案
+	 */
+	private static boolean isQuotaError(int statusCode, JsonNode body) {
+		JsonNode error = body.has("error") ? body.path("error") : body;
+		String code = error.path("code").asText("");
+		String type = error.path("type").asText("");
+
+		if (QUOTA_CODES.contains(code) || QUOTA_CODES.contains(type)) {
+			return true;
+		}
+
+		if (statusCode != 402) {
+			return false;
+		}
+
+		String message = error.path("message").asText("");
+		return "Insufficient Balance".equalsIgnoreCase(code.trim())
+			|| "Insufficient Balance".equalsIgnoreCase(type.trim())
+			|| "Insufficient Balance".equalsIgnoreCase(message.trim());
+	}
+
+	/**
+	 * 在 SDK 决定是否重试前查看错误体，保留原始响应供异常映射使用
+	 */
+	static Response preventQuotaRetry(Interceptor.Chain chain) throws IOException {
+		Response response = chain.proceed(chain.request());
+
+		if (response.code() != 402 && response.code() != 429) {
+			return response;
+		}
+
+		try {
+			byte[] prefix = response.peekBody(65537).bytes();
+
+			// 超过检查范围时保留原响应并停止重发
+			if (prefix.length > 65536) {
+				return response.newBuilder().header("x-should-retry", "false").build();
+			}
+
+			JsonNode body = ObjectMappers.jsonMapper().readTree(prefix);
+
+			if (body != null && isQuotaError(response.code(), body)) {
+				return response.newBuilder().header("x-should-retry", "false").build();
+			}
+		} catch (IOException ignored) {
+			// 由 SDK 按原始响应处理无法解析的错误体
+		}
+
+		return response;
+	}
+
+	/**
 	 * 把 SDK 异常映射为统一错误分类
 	 */
 	static CommonLlmException mapException(RuntimeException exception, String provider) {
@@ -79,7 +143,7 @@ final class OpenAiSupport {
 			OpenAIServiceException serviceException = (OpenAIServiceException) exception;
 			String errorCode = serviceException.code().orElse(null);
 			String vendorCode = errorCode != null ? errorCode : serviceException.type().orElse(null);
-			boolean isQuota = QUOTA_ERROR_CODE.equals(errorCode);
+			boolean isQuota = isQuotaError(serviceException.statusCode(), toNode(serviceException.body()));
 			ErrorInfo error = HttpErrorClassifier.buildError(provider, serviceException.statusCode(), vendorCode, serviceException.getMessage(), readRequestId(serviceException.headers()), isQuota, false, null);
 			return new CommonLlmException(error, exception);
 		}

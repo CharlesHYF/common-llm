@@ -3,7 +3,7 @@ package io.github.charleshyf.commonllm.core;
 /**
  * 按 HTTP 状态码与厂商错误标记映射统一错误分类
  * 创建日期：2026-11-16
- * 修改日期：2026-11-16
+ * 修改日期：2026-12-31
  */
 public final class HttpErrorClassifier {
 
@@ -30,7 +30,7 @@ public final class HttpErrorClassifier {
 			return ErrorCategory.TIMEOUT;
 		}
 
-		if (statusCode == 429 && isQuota) {
+		if ((statusCode == 402 || statusCode == 429) && isQuota) {
 			return ErrorCategory.QUOTA_EXCEEDED;
 		}
 

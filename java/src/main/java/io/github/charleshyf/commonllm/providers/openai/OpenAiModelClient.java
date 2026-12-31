@@ -30,7 +30,7 @@ import java.util.Map;
 /**
  * 基于官方 OpenAI Java SDK 的模型客户端，支持 Responses 与 Chat Completions
  * 创建日期：2026-11-16
- * 修改日期：2026-12-17
+ * 修改日期：2026-12-31
  */
 public final class OpenAiModelClient implements ModelClient {
 
@@ -48,6 +48,7 @@ public final class OpenAiModelClient implements ModelClient {
 		OpenAIOkHttpClient.Builder builder = OpenAIOkHttpClient.builder()
 			.apiKey(config.getApiKey())
 			.maxRetries(config.getMaxRetries())
+			.addInterceptor(OpenAiSupport::preventQuotaRetry)
 			.timeout(Timeout.builder().connect(toDuration(config.getConnectTimeoutSeconds())).request(toDuration(config.getTimeoutSeconds())).build());
 
 		if (config.getBaseUrl() != null) {

@@ -875,7 +875,7 @@ public class ErrorHandling {
 | `PERMISSION_DENIED` | HTTP 403 | 否 |
 | `MODEL_UNAVAILABLE` | HTTP 404 | 否 |
 | `RATE_LIMITED` | HTTP 429（非额度类）、超过 `max_concurrent_runs` | 是 |
-| `QUOTA_EXCEEDED` | HTTP 429 且 OpenAI 错误码为 `insufficient_quota` | 否 |
+| `QUOTA_EXCEEDED` | HTTP 402 或 429，且厂商明确返回额度、余额、预算或账单错误 | 否 |
 | `TIMEOUT` | HTTP 408、请求或运行超时 | 是 |
 | `CANCELLED` | 调用方取消 | 否 |
 | `NETWORK_ERROR` | 连接失败、连接中断 | 是 |
@@ -888,6 +888,8 @@ public class ErrorHandling {
 | `AGENT_APPROVAL_REQUIRED` | 操作需要审批但被拒绝或无法审批，导致运行失败 | 否 |
 | `SANDBOX_DENIED` | 沙箱拒绝的操作导致运行失败 | 否 |
 | `INTERNAL_ERROR` | 本库自身缺陷 | 否 |
+
+OpenAI Responses 和 Chat Completions 会在 SDK 重试前检查错误体。`insufficient_quota`、`credit_balance_exhausted` 和组织、项目、密钥预算耗尽只请求一次，保留厂商错误码。普通 429 仍按 `max_retries` 处理。兼容端的 HTTP 402 与 `Insufficient Balance`、Anthropic 的 HTTP 402 与 `billing_error` 也会归入额度错误。仅凭 402 无法确定欠费原因，此时保留 `PROVIDER_ERROR`。
 
 重试交给各 SDK 的内置机制（`max_retries`），本库不再额外重试；流式请求收到首个事件后不重试。
 
