@@ -16,6 +16,7 @@ from typing import Any
 from common_llm.config.models import AgentConfig
 from common_llm.core.agent_support import resolve_executable
 from common_llm.core.catalog import ModelCatalog, ModelInfo
+from common_llm.core.discovery import help_catalog
 from common_llm.core.errors import CommonLlmError, ErrorCategory, build_error
 
 _AGENT = "claude_code"
@@ -183,6 +184,10 @@ async def _read_responses(process: asyncio.subprocess.Process, config: AgentConf
             continue
 
         reply = event.get("response")
+        if isinstance(reply, dict) and reply.get("request_id") == "list_models" and reply.get("subtype") == "error":
+            if re.search("unknown|unsupported|not supported", str(reply.get("error")), re.I):
+                replies["legacy"] = True
+
         if not isinstance(reply, dict) or reply.get("subtype") != "success":
             continue
 
@@ -192,6 +197,18 @@ async def _read_responses(process: asyncio.subprocess.Process, config: AgentConf
 
     if await process.wait() != 0:
         raise build_error(ErrorCategory.CLI_PROCESS_FAILED, "Claude Code 目录查询失败", provider=_AGENT)
+
+    if replies.get("legacy") and "list_models" not in replies:
+        applied = replies.get("get_settings", {}).get("applied")
+        configured = _text(applied.get("model")) if isinstance(applied, dict) else None
+        if configured and configured != "default":
+            return ModelCatalog(
+                provider=_AGENT, source_type="cli", source="get_settings", scope=scope, status="partial",
+                models=[ModelInfo(id=configured, display_name=configured)], current_model=configured,
+                warnings=["configured_only"],
+            )
+
+        return ModelCatalog(provider=_AGENT, source_type="cli", source="legacy", scope=scope, status="partial", models=[])
 
     return _parse_catalog(replies, scope)
 
@@ -230,7 +247,28 @@ async def list_claude_models(config: AgentConfig, scope: str) -> ModelCatalog:
 
         try:
             async with asyncio.timeout(min(config.timeout_seconds, 15)):
-                return await _read_responses(process, config, scope)
+                result = await _read_responses(process, config, scope)
+                if result.source != "legacy":
+                    return result
+
+                process = await asyncio.create_subprocess_exec(
+                    executable, "-p", "--help", cwd=directory, env=env,
+                    stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+                    start_new_session=os.name == "posix",
+                )
+                if process.stdout is None:
+                    raise _protocol_error()
+
+                output = bytearray()
+                async for line in process.stdout:
+                    output.extend(line)
+                    if len(output) > config.max_output_bytes:
+                        raise _protocol_error()
+
+                if await process.wait() != 0:
+                    raise _protocol_error()
+
+                return help_catalog(output.decode(), scope)
         except TimeoutError as error:
             raise build_error(ErrorCategory.TIMEOUT, "Claude Code 目录查询超时", provider=_AGENT) from error
         except (ValueError, OSError) as error:

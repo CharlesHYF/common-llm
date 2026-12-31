@@ -15,6 +15,7 @@ from common_llm.config.loader import ConfigProvider, ConfigResolver, build_agent
 from common_llm.config.models import CommonLlmConfig
 from common_llm.core.agent_client import AgentClient, BaseAgentClient
 from common_llm.core.catalog import ModelCatalog
+from common_llm.core.discovery import list_api_models, list_codex_models
 from common_llm.core.embedding_client import BaseEmbeddingClient, EmbeddingClient
 from common_llm.core.errors import CommonLlmError, ErrorCategory, build_error, build_error_info
 from common_llm.core.ids import IdFactory, resolve_trace_id
@@ -266,11 +267,38 @@ class CommonLlm:
         if self._is_closed or scope not in ("isolated", "current_account"):
             raise build_error(ErrorCategory.CONFIG_INVALID, "客户端已关闭或目录作用域无效", provider=provider)
 
-        if source_type != "cli" or provider != "claude_code":
+        config = self._config
+        if source_type == "api":
+            self.model(provider)
+            result = await list_api_models(build_provider_settings(config, provider), scope)
+        elif source_type == "cli" and provider in ("claude_code", "codex"):
+            self.agent(provider)
+            query = list_codex_models if provider == "codex" else list_claude_models
+            result = await query(config.agents[provider], scope)
+        else:
             raise build_error(ErrorCategory.SDK_UNSUPPORTED_FEATURE, "当前来源不支持模型目录查询", provider=provider)
 
-        self.agent(provider)
-        return await list_claude_models(self._config.agents[provider], scope)
+        if config is not self._config or self._is_closed:
+            raise build_error(ErrorCategory.CONFIG_INVALID, "模型查询期间配置已失效", provider=provider)
+
+        return result.resolve_efforts()
+
+    async def list_models_all(self, scope: str = "isolated") -> list[ModelCatalog]:
+        config = self._config
+        results: list[ModelCatalog] = []
+        for kind, clients in (("api", self._models), ("cli", self._agents)):
+            for name in clients:
+                try:
+                    results.append(await self.list_models(kind, name, scope=scope))
+                except CommonLlmError as error:
+                    results.append(ModelCatalog(
+                        provider=name, source_type=kind, source="unavailable", scope=scope, status="unavailable", models=[], warnings=[error.info.category.value],
+                    ))
+
+        if self._config is not config or self._is_closed:
+            raise build_error(ErrorCategory.CONFIG_INVALID, "模型查询期间配置已失效")
+
+        return results
 
     def list_providers(self) -> list[ProviderCapability]:
         """

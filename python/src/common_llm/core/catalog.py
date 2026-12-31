@@ -22,6 +22,13 @@ class ModelInfo(ContractModel):
     declared_efforts: list[str] | None = None
     supports_fast_mode: bool | None = None
     supports_auto_mode: bool | None = None
+    default_effort: str | None = None
+    effort_descriptions: dict[str, str] = Field(default_factory=dict)
+    service_tiers: list[str] = Field(default_factory=list)
+    methods: list[str] = Field(default_factory=list)
+    max_input_tokens: int | None = None
+    max_output_tokens: int | None = None
+    selectable_efforts: list[str] | None = None
 
 
 class ModelCatalog(ContractModel):
@@ -38,3 +45,30 @@ class ModelCatalog(ContractModel):
     current_model: str | None = None
     current_effort: str | None = None
     ultracode: bool | None = None
+    next_cursor: str | None = None
+    warnings: list[str] = Field(default_factory=list)
+
+    def get_model(self, name: str) -> ModelInfo | None:
+        for model in self.models:
+            if model.id == name or name in model.aliases:
+                return model
+
+        return None
+
+    def resolve_efforts(self) -> "ModelCatalog":
+        allowed = {"low", "medium", "high", "xhigh", "max"}
+        if self.provider == "codex" and self.source_type == "cli":
+            allowed.update(("none", "minimal", "ultra", "persistent"))
+        elif self.source_type == "api":
+            allowed = {"none", "minimal", "low", "medium", "high"}
+
+        for model in self.models:
+            if model.declared_efforts is None:
+                continue
+
+            model.selectable_efforts = []
+            for effort in model.declared_efforts:
+                if effort in allowed:
+                    model.selectable_efforts.append(effort)
+
+        return self
