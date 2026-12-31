@@ -1,6 +1,6 @@
 // CommonLlm 门面：按配置装配模型与 Agent 客户端，并按 provider 与 agent 名称路由调用
 // 创建日期：2026-11-16
-// 修改日期：2026-12-17
+// 修改日期：2026-12-31
 
 package commonllm
 
@@ -357,6 +357,32 @@ func (s *clientSet) embedding(provider string) (core.EmbeddingClient, error) {
 	}
 
 	return nil, core.NewError(core.CategoryConfigInvalid, "Provider 未启用或未配置："+provider, provider)
+}
+
+// ListModels 查询指定来源的模型，空作用域默认使用隔离配置。
+func (c *CommonLlm) ListModels(ctx context.Context, sourceType, provider, scope string) (*core.ModelCatalog, error) {
+	c.mutex.RLock()
+	isClosed := c.isClosed
+	settings, exists := c.current.config.Agents[provider]
+	c.mutex.RUnlock()
+
+	if scope == "" {
+		scope = "isolated"
+	}
+
+	if isClosed || (scope != "isolated" && scope != "current_account") {
+		return nil, core.NewError(core.CategoryConfigInvalid, "客户端已关闭或目录作用域无效", provider)
+	}
+
+	if sourceType != "cli" || provider != core.AgentClaudeCode {
+		return nil, core.NewError(core.CategorySDKUnsupportedFeature, "当前来源不支持模型目录查询", provider)
+	}
+
+	if !exists || !settings.Enabled {
+		return nil, core.NewError(core.CategoryConfigInvalid, "Agent 未启用或未配置", provider)
+	}
+
+	return claudecode.ListModels(ctx, settings, scope)
 }
 
 // ListProviders 返回已启用 Provider 的能力列表，按实例名排序。
