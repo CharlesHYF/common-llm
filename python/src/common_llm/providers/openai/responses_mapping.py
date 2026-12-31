@@ -303,12 +303,15 @@ def map_responses_response(
         elif item_type == "reasoning":
             content_parts.append(map_reasoning_item(output_item))
         elif item_type == "function_call":
+            if output_item.get("status") not in (None, "completed") and response.get("status") == "completed":
+                raise build_error(ErrorCategory.PROVIDER_ERROR, "工具调用未完成", provider=provider, request_id=request_id)
+
             has_tool_call = True
             content_parts.append(
                 ToolCallPart(
-                    id=str(output_item.get("call_id")),
-                    name=str(output_item.get("name")),
-                    arguments=output_item.get("arguments") or "",
+                    id=output_item["call_id"] if isinstance(output_item.get("call_id"), str) else "",
+                    name=output_item["name"] if isinstance(output_item.get("name"), str) else "",
+                    arguments=output_item["arguments"] if isinstance(output_item.get("arguments"), str) else "",
                 )
             )
 
@@ -316,7 +319,7 @@ def map_responses_response(
     incomplete_reason = read_mapping(response, "incomplete_details").get("reason")
     vendor_finish_reason = status
     finish_reason: FinishReason = "other"
-    if has_tool_call:
+    if has_tool_call and status == "completed" and not incomplete_reason and not response.get("error"):
         finish_reason = "tool_calls"
     elif status == "completed":
         finish_reason = "stop"

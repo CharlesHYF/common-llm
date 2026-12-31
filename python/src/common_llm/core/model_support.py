@@ -5,6 +5,7 @@
 修改日期：2026-12-31
 """
 import json
+import math
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -278,6 +279,36 @@ def merge_provider_options(
     return merged
 
 
+def _unique_keys(entries: list[tuple[str, Any]]) -> dict[str, Any]:
+    values: dict[str, Any] = {}
+    for key, value in entries:
+        if key in values:
+            raise ValueError("工具参数键重复")
+
+        values[key] = value
+
+    return values
+
+
+def _finite_number(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError("工具参数数值无效")
+
+    return value
+
+
+def parse_tool_arguments(arguments: str) -> dict[str, Any]:
+    if len(arguments) > 1048576:
+        raise ValueError("工具参数超过限制")
+
+    values = json.loads(arguments, object_pairs_hook=_unique_keys, parse_float=_finite_number, parse_constant=_finite_number)
+    if not isinstance(values, dict):
+        raise ValueError("工具参数必须为对象")
+
+    return values
+
+
 def build_tool_calls(content_parts: Iterable[ResponseContentPart]) -> list[ToolCall]:
     """
     从内容片段中提取工具调用列表
@@ -306,6 +337,29 @@ def build_model_response(
     """
     组装 ModelResponse，text 与 toolCalls 由内容片段计算
     """
+    parts: list[ResponseContentPart] = []
+    identifiers: set[str] = set()
+    for part in content_parts:
+        if isinstance(part, ToolCallPart):
+            if finish_reason in ("length", "content_filter"):
+                continue
+
+            if finish_reason != "tool_calls" or is_blank_tool_field(part.id) or is_blank_tool_field(part.name) or part.id in identifiers:
+                raise build_error(ErrorCategory.PROVIDER_ERROR, "工具调用标识、名称或终止状态无效", provider=provider, request_id=request_id)
+
+            try:
+                parse_tool_arguments(part.arguments)
+            except (ValueError, RecursionError) as error:
+                raise build_error(ErrorCategory.PROVIDER_ERROR, "工具调用参数无效", provider=provider, request_id=request_id) from error
+
+            identifiers.add(part.id)
+
+        parts.append(part)
+
+    if finish_reason == "tool_calls" and (not identifiers or len(identifiers) > 1024):
+        raise build_error(ErrorCategory.PROVIDER_ERROR, "工具调用数量无效", provider=provider, request_id=request_id)
+
+    content_parts = parts
     return ModelResponse(
         provider=provider,
         model=model,

@@ -82,9 +82,9 @@ NETWORK_ERROR_NAMES = ("ConnectError", "NetworkError", "RemoteProtocolError", "R
 
 def map_gemini_finish(finish_reason: str | None, has_tool_call: bool) -> FinishReason:
     """
-    含函数调用时为 tool_calls，其余按 finishReason 映射
+    仅在正常终止时交付函数调用
     """
-    if has_tool_call:
+    if has_tool_call and finish_reason == "STOP":
         return "tool_calls"
 
     if finish_reason == "STOP":

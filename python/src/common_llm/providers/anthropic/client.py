@@ -299,7 +299,11 @@ def map_anthropic_message(provider: str, message: dict[str, Any], trace_id: str,
         if block.get("type") == "text":
             content_parts.append(TextPart(text=block.get("text") or ""))
         elif block.get("type") == "tool_use":
-            content_parts.append(ToolCallPart(id=str(block.get("id")), name=str(block.get("name")), arguments=compact_json(block.get("input") or {})))
+            content_parts.append(ToolCallPart(
+                id=block["id"] if isinstance(block.get("id"), str) else "",
+                name=block["name"] if isinstance(block.get("name"), str) else "",
+                arguments=compact_json(block.get("input")),
+            ))
         elif block.get("type") in ("thinking", "redacted_thinking"):
             content_parts.append(map_thinking_block(block))
 
@@ -515,7 +519,7 @@ class AnthropicModelClient(BaseModelClient):
                     elif block.get("type") == "tool_use":
                         tool_index = len(tool_indexes)
                         tool_indexes[block_index] = tool_index
-                        blocks[block_index] = {"type": "tool_call", "id": str(block.get("id")), "name": str(block.get("name")), "arguments": ""}
+                        blocks[block_index] = {"type": "tool_call", "id": block.get("id") or "", "name": block.get("name") or "", "arguments": ""}
                         delta_event = sequencer.tool_delta(tool_index, block.get("id"), block.get("name"), "")
                         if delta_event is not None:
                             yield delta_event
