@@ -49,10 +49,27 @@ public final class ModelRequestValidator {
 			throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "messages 至少需要 1 条", provider);
 		}
 
+		ModelInfo model = request.getModelInfo();
+		if (model != null && !request.getTools().isEmpty() && !model.capabilities().getOrDefault("tools", true)) {
+			throw CommonLlmException.of(ErrorCategory.SDK_UNSUPPORTED_FEATURE, "所选模型不支持工具调用", provider);
+		}
+
 		Set<String> pending = new HashSet<>();
 		for (Message message : request.getMessages()) {
 			if (message.getContentParts().isEmpty()) {
 				throw CommonLlmException.of(ErrorCategory.CONFIG_INVALID, "消息内容不能为空", provider);
+			}
+
+			if (model != null) {
+				for (ContentPart part : message.getContentParts()) {
+					if (part.getType() == ContentPartType.IMAGE && !model.capabilities().getOrDefault("vision", true)) {
+						throw CommonLlmException.of(ErrorCategory.SDK_UNSUPPORTED_FEATURE, "所选模型不支持图片输入", provider);
+					}
+
+					if (part.getType() == ContentPartType.FILE && !model.capabilities().getOrDefault("file_input", true)) {
+						throw CommonLlmException.of(ErrorCategory.SDK_UNSUPPORTED_FEATURE, "所选模型不支持文件输入", provider);
+					}
+				}
 			}
 
 			validateToolIds(message, pending, provider);

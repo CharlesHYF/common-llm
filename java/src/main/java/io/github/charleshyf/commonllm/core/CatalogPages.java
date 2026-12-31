@@ -125,7 +125,7 @@ public final class CatalogPages {
 			return true;
 		}
 
-		for (String key : List.of("tools", "reasoning")) {
+		for (String key : List.of("tools", "reasoning", "vision", "file_input")) {
 			if (row.has("supports_" + key) && !row.path("supports_" + key).isBoolean()) {
 				return true;
 			}
@@ -458,7 +458,7 @@ public final class CatalogPages {
 			}
 		}
 
-		for (String key : List.of("tools", "reasoning")) {
+		for (String key : List.of("tools", "reasoning", "vision", "file_input")) {
 			for (JsonNode flag : List.of(features.path(key), row.path("supports_" + key))) {
 				if (flag.isBoolean()) {
 					capabilities.put(key, flag.booleanValue() && capabilities.getOrDefault(key, true));
