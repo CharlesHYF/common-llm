@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -427,11 +428,21 @@ func ListAPIModels(ctx context.Context, settings config.ProviderConfig, scope st
 			isQuota := core.IsQuotaError(response.StatusCode, code, kind, message) || (response.StatusCode == http.StatusPaymentRequired && vendor == "billing_error")
 			category, retry := core.ClassifyHTTPStatus(response.StatusCode, isQuota, false)
 			requestID := core.FirstNonEmpty(response.Header.Get("x-request-id"), response.Header.Get("request-id"))
-			return nil, core.NewError(category, "模型目录请求失败", settings.Name).WithStatusCode(response.StatusCode).WithRetriable(retry).WithVendorCode(vendor).WithRequestID(requestID).WithRetryAfter(response)
+			return nil, core.NewError(category, "模型目录请求失败", settings.Name).WithStatusCode(response.StatusCode).WithRetriable(retry).WithVendorCode(readIdentifier(vendor, settings.APIKey)).WithRequestID(readIdentifier(requestID, settings.APIKey)).WithRetryAfter(response)
 		}
 		if err != nil || len(body) > maxBytes || json.Unmarshal(body, &page) != nil {
 			return nil, core.NewError(core.CategoryProviderError, "无效的模型目录响应", settings.Name)
 		}
 		return page, nil
 	})
+}
+
+var identifierPattern = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
+
+func readIdentifier(value, key string) string {
+	if !identifierPattern.MatchString(value) || (key != "" && strings.Contains(value, key)) {
+		return ""
+	}
+
+	return value
 }
