@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -132,7 +133,7 @@ func readModel(row map[string]any, kind string) core.ModelInfo {
 }
 
 // ReadPages 仅使用返回的游标续页，重复或缺失时保留已有结果。
-func ReadPages(provider, kind, scope, current string, read func(string) (map[string]any, error)) (*core.ModelCatalog, error) {
+func ReadPages(provider, kind, scope, current string, options core.CatalogOptions, read func(string) (map[string]any, error)) (*core.ModelCatalog, error) {
 	catalog := &core.ModelCatalog{
 		Provider:     provider,
 		SourceType:   "api",
@@ -153,12 +154,15 @@ func ReadPages(provider, kind, scope, current string, read func(string) (map[str
 
 	seen := map[string]bool{}
 	ids := map[string]bool{}
-	cursor := ""
-	for {
+	cursor := options.Cursor
+	if cursor != "" {
+		seen[cursor] = true
+	}
+	for count := 1; ; count++ {
 		page, err := read(cursor)
 		rows, ok := page[listKey].([]any)
 		if err != nil || !ok {
-			if cursor != "" {
+			if count > 1 {
 				catalog.Warnings = append(catalog.Warnings, "page_failed")
 				catalog.NextCursor = &cursor
 				break
@@ -175,7 +179,7 @@ func ReadPages(provider, kind, scope, current string, read func(string) (map[str
 
 		for _, value := range rows {
 			row, _ := value.(map[string]any)
-			if row["hidden"] == true || row["lifecycle"] == "retired" {
+			if (row["hidden"] == true && !options.IncludeHidden) || row["lifecycle"] == "retired" {
 				continue
 			}
 			model := readModel(row, kind)
@@ -207,7 +211,8 @@ func ReadPages(provider, kind, scope, current string, read func(string) (map[str
 			catalog.Warnings = append(catalog.Warnings, "missing_cursor")
 		case seen[cursor]:
 			catalog.Warnings = append(catalog.Warnings, "repeated_cursor")
-		case len(seen) >= 63:
+		case count >= options.MaxPages:
+			catalog.NextCursor = &cursor
 			catalog.Warnings = append(catalog.Warnings, "page_limit")
 		default:
 			seen[cursor] = true
@@ -223,7 +228,7 @@ func ReadPages(provider, kind, scope, current string, read func(string) (map[str
 }
 
 // ListAPIModels 查询配置地址，不跟随重定向。
-func ListAPIModels(ctx context.Context, settings config.ProviderConfig, scope string) (*core.ModelCatalog, error) {
+func ListAPIModels(ctx context.Context, settings config.ProviderConfig, scope string, options core.CatalogOptions) (*core.ModelCatalog, error) {
 	base := strings.TrimRight(settings.BaseURL, "/")
 	kind := settings.Type
 	if base == "" {
@@ -243,7 +248,7 @@ func ListAPIModels(ctx context.Context, settings config.ProviderConfig, scope st
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(settings.TimeoutSeconds*float64(time.Second)))
 	defer cancel()
 	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return ReadPages(settings.Name, kind, scope, settings.DefaultModel, func(cursor string) (map[string]any, error) {
+	return ReadPages(settings.Name, kind, scope, settings.DefaultModel, options, func(cursor string) (map[string]any, error) {
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/models", nil)
 		if err != nil {
 			return nil, core.NewError(core.CategoryConfigInvalid, "模型目录地址无效", settings.Name)
@@ -260,9 +265,18 @@ func ListAPIModels(ctx context.Context, settings config.ProviderConfig, scope st
 		default:
 			request.Header.Set("Authorization", "Bearer "+settings.APIKey)
 		}
+		query := url.Values{}
 		if cursor != "" {
-			request.URL.RawQuery = param + "=" + url.QueryEscape(cursor)
+			query.Set(param, cursor)
 		}
+		if options.Limit > 0 {
+			key := "limit"
+			if kind == "gemini" {
+				key = "pageSize"
+			}
+			query.Set(key, strconv.Itoa(options.Limit))
+		}
+		request.URL.RawQuery = query.Encode()
 
 		response, err := client.Do(request)
 		if err != nil {

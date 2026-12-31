@@ -22,14 +22,21 @@ type modelRefresh struct {
 	failure    error
 }
 
-func (c *CommonLlm) RefreshModels(ctx context.Context, kind, provider, scope string) (*core.ModelCatalog, error) {
+func (c *CommonLlm) RefreshModels(ctx context.Context, kind, provider, scope string, values ...core.CatalogOptions) (*core.ModelCatalog, error) {
+	options, err := core.ResolveCatalogOptions(kind, provider, values)
+	if err != nil {
+		return nil, err
+	}
 	if scope == "" {
 		scope = "isolated"
 	}
 	c.mutex.RLock()
 	generation := c.current
 	c.mutex.RUnlock()
-	key := [3]string{kind, provider, scope}
+	key := struct {
+		kind, provider, scope string
+		options               core.CatalogOptions
+	}{kind, provider, scope, options}
 	candidate := &modelRefresh{done: make(chan struct{})}
 	candidate.mutex.Lock()
 	value, loaded := generation.refreshes.LoadOrStore(key, candidate)
@@ -44,7 +51,7 @@ func (c *CommonLlm) RefreshModels(ctx context.Context, kind, provider, scope str
 			defer close(query.done)
 			defer generation.refreshes.CompareAndDelete(key, query)
 			defer cancel()
-			result, err := c.ListModels(shared, kind, provider, scope)
+			result, err := c.ListModels(shared, kind, provider, scope, options)
 			if err != nil {
 				query.failure = err
 				return

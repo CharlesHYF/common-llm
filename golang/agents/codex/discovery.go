@@ -100,12 +100,19 @@ func withProbe(ctx context.Context, settings config.AgentConfig, scope string, q
 }
 
 // ListModels 读取可见模型和厂商声明，禁止创建会话。
-func ListModels(ctx context.Context, settings config.AgentConfig, scope string) (*core.ModelCatalog, error) {
+func ListModels(ctx context.Context, settings config.AgentConfig, scope string, values ...core.CatalogOptions) (*core.ModelCatalog, error) {
+	options, validation := core.ResolveCatalogOptions("cli", "codex", values)
+	if validation != nil {
+		return nil, validation
+	}
 	var catalog *core.ModelCatalog
 	failure := withProbe(ctx, settings, scope, func(call catalogCall) error {
 		var err error
-		catalog, err = discovery.ReadPages("codex", "codex", scope, "", func(cursor string) (map[string]any, error) {
-			params := map[string]any{"includeHidden": false}
+		catalog, err = discovery.ReadPages("codex", "codex", scope, "", options, func(cursor string) (map[string]any, error) {
+			params := map[string]any{"includeHidden": options.IncludeHidden}
+			if options.Limit > 0 {
+				params["limit"] = options.Limit
+			}
 			if cursor != "" {
 				params["cursor"] = cursor
 			}

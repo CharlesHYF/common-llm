@@ -362,13 +362,21 @@ func (s *clientSet) embedding(provider string) (core.EmbeddingClient, error) {
 }
 
 // ListModels 查询指定来源的模型，空作用域默认使用隔离配置。
-func (c *CommonLlm) ListModels(ctx context.Context, sourceType, provider, scope string) (*core.ModelCatalog, error) {
+func (c *CommonLlm) ListModels(ctx context.Context, sourceType, provider, scope string, values ...core.CatalogOptions) (*core.ModelCatalog, error) {
+	options, failure := core.ResolveCatalogOptions(sourceType, provider, values)
+	if failure != nil {
+		return nil, failure
+	}
 	c.mutex.RLock()
 	isClosed := c.isClosed
 	generation := c.current
 	settings, exists := generation.config.Agents[provider]
 	api, hasAPI := generation.config.Providers[provider]
 	c.mutex.RUnlock()
+	if options.TimeoutSeconds > 0 {
+		api.TimeoutSeconds = options.TimeoutSeconds
+		settings.TimeoutSeconds = options.TimeoutSeconds
+	}
 
 	if scope == "" {
 		scope = "isolated"
@@ -385,7 +393,7 @@ func (c *CommonLlm) ListModels(ctx context.Context, sourceType, provider, scope 
 		if !hasAPI || !api.Enabled {
 			return nil, core.NewError(core.CategoryConfigInvalid, "模型服务未启用", provider)
 		}
-		catalog, err = discovery.ListAPIModels(ctx, api, scope)
+		catalog, err = discovery.ListAPIModels(ctx, api, scope, options)
 	case sourceType == "cli" && (provider == core.AgentClaudeCode || provider == core.AgentCodex):
 		if !exists || !settings.Enabled {
 			return nil, core.NewError(core.CategoryConfigInvalid, "Agent 未启用或未配置", provider)
@@ -393,7 +401,7 @@ func (c *CommonLlm) ListModels(ctx context.Context, sourceType, provider, scope 
 		if provider == core.AgentClaudeCode {
 			catalog, err = claudecode.ListModels(ctx, settings, scope)
 		} else {
-			catalog, err = codex.ListModels(ctx, settings, scope)
+			catalog, err = codex.ListModels(ctx, settings, scope, options)
 		}
 	default:
 		return nil, core.NewError(core.CategorySDKUnsupportedFeature, "当前来源不支持模型目录查询", provider)
@@ -409,6 +417,9 @@ func (c *CommonLlm) ListModels(ctx context.Context, sourceType, provider, scope 
 	}
 	if err != nil {
 		return nil, err
+	}
+	if options.Source != "" && catalog.Source != options.Source {
+		return nil, core.NewError(core.CategoryConfigInvalid, "未取得指定目录来源", provider)
 	}
 	catalog.Bind(generation.catalogClient(sourceType, provider), 0)
 	catalog.ResolveEfforts(api.Type)

@@ -5,9 +5,44 @@
 package core
 
 import (
+	"math"
 	"slices"
+	"strings"
 	"time"
 )
+
+// CatalogOptions 限定目录来源、起始游标、单页数量与查询范围。
+type CatalogOptions struct {
+	Source         string
+	Cursor         string
+	Limit          int
+	MaxPages       int
+	IncludeHidden  bool
+	TimeoutSeconds float64
+}
+
+func ResolveCatalogOptions(kind, provider string, values []CatalogOptions) (CatalogOptions, error) {
+	var options CatalogOptions
+	if len(values) > 0 {
+		options = values[0]
+	}
+	if options.MaxPages == 0 {
+		options.MaxPages = 64
+	}
+	source := "models"
+	if kind == "cli" {
+		source = "list_models"
+		if provider == AgentCodex {
+			source = "model/list"
+		}
+	}
+	if len(values) > 1 || (options.Source != "" && source != options.Source) || options.Limit < 0 || options.Limit > 1000 || options.MaxPages < 1 || options.MaxPages > 64 ||
+		(options.Cursor != "" && strings.TrimSpace(options.Cursor) == "") || math.IsNaN(options.TimeoutSeconds) || options.TimeoutSeconds < 0 || options.TimeoutSeconds > 86400 ||
+		(source == "list_models" && (options.Cursor != "" || options.Limit != 0 || options.IncludeHidden)) {
+		return options, NewError(CategoryConfigInvalid, "目录来源或分页选项无效", provider)
+	}
+	return options, nil
+}
 
 // ModelOrigin 用独立标识关联当前客户端，不保存客户端配置。
 type ModelOrigin struct {
