@@ -105,7 +105,7 @@ public final class CatalogPages {
 				String code = failure.path("code").asText(failure.path("type").asText(failure.path("status").asText(null)));
 				boolean isQuota = HttpErrorClassifier.isQuotaError(response.code(), failure) || (response.code() == 402 && "billing_error".equals(code));
 				String requestId = response.header("x-request-id", response.header("request-id"));
-				throw new CommonLlmException(HttpErrorClassifier.buildError(provider, response.code(), code, "模型目录请求失败", requestId, isQuota, false, null).withRetryAfter(response.headers("retry-after")));
+				throw new CommonLlmException(HttpErrorClassifier.buildError(provider, response.code(), readIdentifier(code, config.getApiKey()), "模型目录请求失败", readIdentifier(requestId, config.getApiKey()), isQuota, false, null).withRetryAfter(response.headers("retry-after")));
 			}
 
 			if (body.length > MAX_BYTES) {
@@ -204,6 +204,14 @@ public final class CatalogPages {
 
 		return new ModelCatalog(provider, isCodex ? "cli" : "api", isCodex ? "model/list" : "models", scope,
 			warnings.isEmpty() ? "complete" : "partial", new ArrayList<>(models.values()), current, null, null, cursor, warnings);
+	}
+
+	private static String readIdentifier(String value, String key) {
+		if (value == null || !value.matches("[A-Za-z0-9._:-]{1,128}") || (key != null && !key.isEmpty() && value.contains(key))) {
+			return null;
+		}
+
+		return value;
 	}
 
 	private static String text(JsonNode row, String key) {
