@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import io.github.charleshyf.commonllm.core.AgentEvent;
 import io.github.charleshyf.commonllm.core.AgentEventEmitter;
 import io.github.charleshyf.commonllm.core.Recovery;
+import io.github.charleshyf.commonllm.core.QuotaWatch;
 import io.github.charleshyf.commonllm.core.AgentEventType;
 import io.github.charleshyf.commonllm.core.AgentResult;
 import io.github.charleshyf.commonllm.core.AgentStatus;
@@ -32,6 +33,7 @@ final class CodexEventMapper {
 	private static final Set<String> TOOL_ITEM_TYPES = Set.of("commandExecution", "mcpToolCall", "webSearch");
 	private static final Set<String> FAILED_ITEM_STATUSES = Set.of("failed", "declined");
 
+	private final QuotaWatch quota = new QuotaWatch(AGENT, () -> true);
 	private final AgentEventEmitter emitter;
 	private final int maxToolOutputChars;
 	private String startedModel;
@@ -74,6 +76,10 @@ final class CodexEventMapper {
 	 * 映射服务端通知，无法映射的通知转为 raw_vendor_event
 	 */
 	void mapNotification(String method, JsonNode params, JsonNode rawMessage) {
+		if ("account/rateLimits/updated".equals(method) && params != null && params.isObject()) {
+			quota.observe(JsonSupport.toMap(params), startedModel);
+		}
+
 		if ("thread/tokenUsage/updated".equals(method)) {
 			JsonNode total = JsonSupport.fieldOrNull(JsonSupport.fieldOrNull(params, "tokenUsage"), "total");
 
@@ -252,21 +258,39 @@ final class CodexEventMapper {
 		return baselineValue == null ? currentValue : currentValue - baselineValue;
 	}
 
-	private static ErrorInfo buildTurnError(JsonNode turnError) {
+	private ErrorInfo buildTurnError(JsonNode turnError) {
 		String message = JsonSupport.textOrNull(turnError, "message");
 		JsonNode errorInfo = JsonSupport.fieldOrNull(turnError, "codexErrorInfo");
 		ErrorCategory category = ErrorCategory.PROVIDER_ERROR;
 
 		if (Recovery.isLoginError(message)) {
 			category = ErrorCategory.AUTH_FAILED;
-		} else if (errorInfo != null && errorInfo.toString().toLowerCase(java.util.Locale.ROOT).contains("usagelimitexceeded")) {
+		} else if ((errorInfo != null && errorInfo.toString().toLowerCase(java.util.Locale.ROOT).contains("usagelimitexceeded"))
+			|| (message != null && message.toLowerCase(java.util.Locale.ROOT).contains("you've hit your usage limit"))) {
 			category = ErrorCategory.QUOTA_EXCEEDED;
 		}
 
-		return ErrorInfo.builder(category, message == null ? "Codex turn 执行失败" : message)
+		var failure = ErrorInfo.builder(category, message == null ? "Codex turn 执行失败" : message)
 			.provider(AGENT)
-			.vendorCode(errorInfo == null ? null : JsonSupport.toJson(errorInfo))
-			.build();
+			.vendorCode(errorInfo == null ? null : JsonSupport.toJson(errorInfo));
+
+		if (category == ErrorCategory.QUOTA_EXCEEDED) {
+			var snapshot = quota.snapshot();
+			var reset = snapshot.getAvailability(startedModel).availableAt();
+			failure.limit("usage_limit_reached", reset);
+			for (var window : snapshot.windows()) {
+				if (!window.scope().equals("account") && !window.scope().equals("model:" + startedModel)) {
+					continue;
+				}
+
+				if (window.status().equals("blocked") && java.util.Objects.equals(window.resetAt(), reset)) {
+					failure.limit(window.name(), reset);
+					break;
+				}
+			}
+		}
+
+		return failure.build();
 	}
 
 	private static String buildToolName(JsonNode item) {
