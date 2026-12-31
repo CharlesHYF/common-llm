@@ -6,6 +6,7 @@
 
 export { ClaudeCodeAgentClient, MIN_CLAUDE_CODE_VERSION } from "./agents/claude-code/index.js";
 export { CodexAgentClient, MIN_CODEX_VERSION } from "./agents/codex/index.js";
+export { continuation, getReasoningParts } from "./core/continuation.js";
 export { CommonLlm } from "./common-llm.js";
 export {
 	applyConfigDefaults,

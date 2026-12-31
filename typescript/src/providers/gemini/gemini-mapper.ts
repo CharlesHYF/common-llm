@@ -1,7 +1,7 @@
 /**
  * 在统一契约与 Gemini generateContent 的请求、响应、流式分片之间转换
  * 创建日期：2026-11-16
- * 修改日期：2026-12-17
+ * 修改日期：2026-12-31
  */
 
 import { validateNumbers } from "./gemini-response.js";
@@ -310,6 +310,10 @@ function buildGeminiContents(messages: readonly Message[], provider: string): Js
  */
 function appendReasoningPart(part: ReasoningPart, pendingSignature: string | null, parts: JsonRecord[]): string | null {
 	const signature = part.signature === "" ? null : part.signature ?? null;
+
+	if (signature && Buffer.from(signature, "base64").toString("base64") !== signature) {
+		throw createError("CONFIG_INVALID", "Gemini 思考签名不是有效的 base64");
+	}
 
 	if (part.text !== null && part.text !== undefined) {
 		parts.push(attachThoughtSignature({
