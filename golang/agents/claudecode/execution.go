@@ -1,6 +1,6 @@
 // 单次 Claude Code run 的子进程驱动与 stream-json 消息映射
 // 创建日期：2026-11-16
-// 修改日期：2026-11-16
+// 修改日期：2026-12-31
 
 package claudecode
 
@@ -30,6 +30,8 @@ const (
 
 // claudeMessage stream-json 一行消息中适配器关心的字段
 type claudeMessage struct {
+	Parent       string             `json:"parent_tool_use_id"`
+	UUID         string             `json:"uuid"`
 	Type         string             `json:"type"`
 	Subtype      string             `json:"subtype"`
 	SessionID    string             `json:"session_id"`
@@ -49,11 +51,13 @@ type claudeMessage struct {
 
 // claudeInnerMessage assistant 与 user 消息的 message 字段
 type claudeInnerMessage struct {
+	ID      string          `json:"id"`
 	Content json.RawMessage `json:"content"`
 }
 
 // claudeContentBlock 消息内容块
 type claudeContentBlock struct {
+	Thinking  string          `json:"thinking"`
 	Type      string          `json:"type"`
 	Text      string          `json:"text"`
 	ID        string          `json:"id"`
@@ -66,10 +70,13 @@ type claudeContentBlock struct {
 
 // claudeStreamEvent partial 模式下的流式事件
 type claudeStreamEvent struct {
-	Type  string `json:"type"`
-	Delta *struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
+	Index   int                `json:"index"`
+	Message claudeInnerMessage `json:"message"`
+	Type    string             `json:"type"`
+	Delta   *struct {
+		Thinking string `json:"thinking"`
+		Type     string `json:"type"`
+		Text     string `json:"text"`
 	} `json:"delta"`
 }
 
@@ -86,6 +93,9 @@ type claudeUsage struct {
 
 // runExecution 单次 run 的状态，只在执行协程内修改
 type runExecution struct {
+	messageIDs    map[string]string
+	pendingText   string
+	lastText      string
 	client        *Client
 	plan          *runPlan
 	builder       *core.AgentEventBuilder
@@ -204,9 +214,9 @@ func (r *runExecution) stop(process *agentruntime.Process, reason string, fatalE
 // buildTerminalEvent 按结束原因、result 消息与退出码组装终止事件
 func (r *runExecution) buildTerminalEvent(process *agentruntime.Process, exitCode int) core.AgentEvent {
 	exitCodePtr := core.IntPtr(exitCode)
-	finalText := ""
+	finalText := r.lastText + r.pendingText
 
-	if r.result != nil && r.result.Result != nil {
+	if r.result != nil && r.result.Result != nil && *r.result.Result != "" && (r.result.IsError == nil || !*r.result.IsError) {
 		finalText = *r.result.Result
 	}
 
@@ -289,9 +299,24 @@ func (r *runExecution) handleSystem(message *claudeMessage, line []byte) {
 	}
 }
 
-// handleStreamEvent 只把文本增量映射为 message，其余流式事件与完整消息重复，不发出
+// handleStreamEvent 按消息记录正文与公开思考增量
 func (r *runExecution) handleStreamEvent(message *claudeMessage) {
+	if message.Event != nil && message.Event.Type == "message_start" {
+		if r.messageIDs == nil {
+			r.messageIDs = map[string]string{}
+		}
+		r.messageIDs[message.Parent] = message.Event.Message.ID
+	}
+
 	if message.Event == nil || message.Event.Type != "content_block_delta" {
+		return
+	}
+
+	if message.Event.Delta != nil && message.Event.Delta.Type == "thinking_delta" {
+		key := core.FirstNonEmpty(r.messageIDs[message.Parent], "current")
+		for _, event := range r.builder.Reasoning(key, message.Event.Index, message.Parent, message.Event.Delta.Thinking, false) {
+			r.queue.Push(event)
+		}
 		return
 	}
 
@@ -302,14 +327,26 @@ func (r *runExecution) handleStreamEvent(message *claudeMessage) {
 	event := r.builder.NewEvent(core.AgentEventMessage)
 	event.Role = roleAssistant
 	event.Text = message.Event.Delta.Text
+	r.pendingText += event.Text
 	event.IsDelta = true
 	r.queue.Push(event)
 }
 
 // handleAssistant 把 text 块映射为 message，tool_use 块映射为 tool_started
 func (r *runExecution) handleAssistant(message *claudeMessage) {
-	for _, block := range decodeBlocks(message.Message) {
+	var inner claudeInnerMessage
+	_ = json.Unmarshal(message.Message, &inner)
+	key := core.FirstNonEmpty(inner.ID, r.messageIDs[message.Parent], message.UUID, "current")
+	for index, block := range decodeBlocks(message.Message) {
+		if block.Type == "thinking" {
+			for _, event := range r.builder.Reasoning(key, index, message.Parent, block.Thinking, true) {
+				r.queue.Push(event)
+			}
+			continue
+		}
 		if block.Type == blockTypeText {
+			r.lastText = block.Text
+			r.pendingText = ""
 			event := r.builder.NewEvent(core.AgentEventMessage)
 			event.Role = roleAssistant
 			event.Text = block.Text

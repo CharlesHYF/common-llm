@@ -87,11 +87,14 @@ type tokenCounts struct {
 
 // itemNotification item/started 与 item/completed 的参数
 type itemNotification struct {
-	Item codexItem `json:"item"`
+	TurnID   string    `json:"turnId"`
+	ThreadID string    `json:"threadId"`
+	Item     codexItem `json:"item"`
 }
 
 // codexItem 条目中适配器关心的字段
 type codexItem struct {
+	Summary          []string          `json:"summary"`
 	Type             string            `json:"type"`
 	ID               string            `json:"id"`
 	Text             *string           `json:"text"`
@@ -115,7 +118,11 @@ type codexFileChange struct {
 
 // deltaNotification item/agentMessage/delta 的参数
 type deltaNotification struct {
-	Delta string `json:"delta"`
+	TurnID   string `json:"turnId"`
+	ThreadID string `json:"threadId"`
+	ItemID   string `json:"itemId"`
+	Index    int    `json:"summaryIndex"`
+	Delta    string `json:"delta"`
 }
 
 // approvalParams 审批请求参数
@@ -571,6 +578,16 @@ func (r *runExecution) handleNotification(message *rpcMessage) {
 	}
 
 	switch message.Method {
+	case "item/reasoning/summaryTextDelta":
+		var delta deltaNotification
+		if json.Unmarshal(message.Params, &delta) != nil || delta.TurnID != r.turnID || delta.ThreadID != r.threadID {
+			return
+		}
+		for _, event := range r.builder.Reasoning(delta.ItemID, delta.Index, "", delta.Delta, false) {
+			r.queue.Push(event)
+		}
+	case "item/reasoning/textDelta", "item/reasoning/summaryPartAdded":
+		return
 	case "item/agentMessage/delta":
 		var delta deltaNotification
 		if json.Unmarshal(message.Params, &delta) != nil || delta.Delta == "" {
@@ -580,6 +597,7 @@ func (r *runExecution) handleNotification(message *rpcMessage) {
 		event := r.builder.NewEvent(core.AgentEventMessage)
 		event.Role = roleAssistant
 		event.Text = delta.Delta
+		r.finalText += event.Text
 		event.IsDelta = true
 		r.queue.Push(event)
 	case "item/started":
@@ -641,6 +659,9 @@ func (r *runExecution) handleItemStarted(message *rpcMessage) {
 	}
 
 	item := notification.Item
+	if item.Type == "reasoning" {
+		return
+	}
 	if isToolItem(item.Type) {
 		toolName, toolInput := buildToolInput(item)
 		event := r.builder.NewEvent(core.AgentEventToolStarted)
@@ -668,6 +689,15 @@ func (r *runExecution) handleItemCompleted(message *rpcMessage) {
 	item := notification.Item
 
 	switch {
+	case item.Type == "reasoning":
+		if notification.TurnID != r.turnID || notification.ThreadID != r.threadID {
+			return
+		}
+		for index, text := range item.Summary {
+			for _, event := range r.builder.Reasoning(item.ID, index, "", text, true) {
+				r.queue.Push(event)
+			}
+		}
 	case item.Type == "agentMessage":
 		text := ""
 		if item.Text != nil {

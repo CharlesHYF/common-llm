@@ -185,6 +185,7 @@ func (c *Client) RunStream(ctx context.Context, request *core.AgentRequest) iter
 		return agentruntime.FailedBeforeStart(builder, core.NewError(core.CategoryConfigInvalid, "客户端已关闭", core.AgentCodex), core.AgentCodex)
 	}
 
+	builder.IncludeReasoning = request != nil && request.Reasoning != nil && request.Reasoning.IncludeContent
 	plan, err := c.prepareRun(ctx, request)
 	if err != nil {
 		return agentruntime.FailedBeforeStart(builder, err, core.AgentCodex)

@@ -28,17 +28,20 @@ const (
 type AgentEventType string
 
 const (
-	AgentEventStarted           AgentEventType = "started"
-	AgentEventMessage           AgentEventType = "message"
-	AgentEventToolStarted       AgentEventType = "tool_started"
-	AgentEventToolCompleted     AgentEventType = "tool_completed"
-	AgentEventFileChanged       AgentEventType = "file_changed"
-	AgentEventApprovalRequested AgentEventType = "approval_requested"
-	AgentEventUsage             AgentEventType = "usage"
-	AgentEventCompleted         AgentEventType = "completed"
-	AgentEventFailed            AgentEventType = "failed"
-	AgentEventCancelled         AgentEventType = "cancelled"
-	AgentEventRawVendor         AgentEventType = "raw_vendor_event"
+	AgentEventStarted            AgentEventType = "started"
+	AgentEventReasoningStarted   AgentEventType = "reasoning_started"
+	AgentEventReasoningDelta     AgentEventType = "reasoning_delta"
+	AgentEventReasoningCompleted AgentEventType = "reasoning_completed"
+	AgentEventMessage            AgentEventType = "message"
+	AgentEventToolStarted        AgentEventType = "tool_started"
+	AgentEventToolCompleted      AgentEventType = "tool_completed"
+	AgentEventFileChanged        AgentEventType = "file_changed"
+	AgentEventApprovalRequested  AgentEventType = "approval_requested"
+	AgentEventUsage              AgentEventType = "usage"
+	AgentEventCompleted          AgentEventType = "completed"
+	AgentEventFailed             AgentEventType = "failed"
+	AgentEventCancelled          AgentEventType = "cancelled"
+	AgentEventRawVendor          AgentEventType = "raw_vendor_event"
 )
 
 // ApprovalKind 审批请求类别。
@@ -106,14 +109,15 @@ type AgentUsage struct {
 
 // AgentResult 一次 run 的结果。
 type AgentResult struct {
-	RunID     string       `json:"runId"`
-	SessionID *string      `json:"sessionId"`
-	Status    AgentStatus  `json:"status"`
-	FinalText string       `json:"finalText"`
-	Events    []AgentEvent `json:"events,omitempty"`
-	Usage     *AgentUsage  `json:"usage"`
-	ExitCode  *int         `json:"exitCode"`
-	Error     *ErrorInfo   `json:"error"`
+	ReasoningParts []AgentReasoningPart `json:"reasoningParts,omitempty"`
+	RunID          string               `json:"runId"`
+	SessionID      *string              `json:"sessionId"`
+	Status         AgentStatus          `json:"status"`
+	FinalText      string               `json:"finalText"`
+	Events         []AgentEvent         `json:"events,omitempty"`
+	Usage          *AgentUsage          `json:"usage"`
+	ExitCode       *int                 `json:"exitCode"`
+	Error          *ErrorInfo           `json:"error"`
 }
 
 // FileChange 一处文件变更。
@@ -124,6 +128,9 @@ type FileChange struct {
 
 // AgentEvent Agent 流式事件，按 Type 决定哪些字段有效。
 type AgentEvent struct {
+	SegmentID        string
+	ParentToolUseID  *string
+	Delta            *string
 	Type             AgentEventType
 	TraceID          string
 	RunID            string
@@ -172,6 +179,10 @@ func (e AgentEvent) MarshalJSON() ([]byte, error) {
 	case AgentEventStarted:
 		fields["model"] = e.Model
 		fields["workingDirectory"] = e.WorkingDirectory
+	case AgentEventReasoningStarted, AgentEventReasoningDelta, AgentEventReasoningCompleted:
+		fields["segmentId"] = e.SegmentID
+		fields["parentToolUseId"] = e.ParentToolUseID
+		fields["delta"] = e.Delta
 	case AgentEventMessage:
 		fields["role"] = e.Role
 		fields["text"] = e.Text
@@ -208,11 +219,15 @@ func (e AgentEvent) MarshalJSON() ([]byte, error) {
 
 // AgentEventBuilder 为同一个 run 组装事件，统一填写公共字段与递增序号。
 type AgentEventBuilder struct {
-	agent        string
-	traceID      string
-	runID        string
-	sessionID    *string
-	nextSequence int
+	IncludeReasoning bool
+	parts            []AgentReasoningPart
+	positions        map[string]int
+	completedParts   map[string]bool
+	agent            string
+	traceID          string
+	runID            string
+	sessionID        *string
+	nextSequence     int
 }
 
 // NewAgentEventBuilder 创建事件组装器，序号从 0 开始。
@@ -257,12 +272,13 @@ func (b *AgentEventBuilder) NewEvent(eventType AgentEventType) AgentEvent {
 // BuildResult 组装 AgentResult，携带当前会话 ID。
 func (b *AgentEventBuilder) BuildResult(status AgentStatus, finalText string, usage *AgentUsage, exitCode *int, errorInfo *ErrorInfo) *AgentResult {
 	return &AgentResult{
-		RunID:     b.runID,
-		SessionID: b.sessionID,
-		Status:    status,
-		FinalText: finalText,
-		Usage:     usage,
-		ExitCode:  exitCode,
-		Error:     errorInfo,
+		ReasoningParts: b.parts,
+		RunID:          b.runID,
+		SessionID:      b.sessionID,
+		Status:         status,
+		FinalText:      finalText,
+		Usage:          usage,
+		ExitCode:       exitCode,
+		Error:          errorInfo,
 	}
 }
