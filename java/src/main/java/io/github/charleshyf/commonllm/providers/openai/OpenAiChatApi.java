@@ -441,6 +441,7 @@ final class OpenAiChatApi {
 				if (vendorChunks == null) {
 					rawResponse = client.chat().completions().withRawResponse().createStreaming(params, requestOptions);
 					requestId = OpenAiSupport.readRequestId(rawResponse.headers());
+					emitter.recordRequestId(requestId);
 					streamResponse = rawResponse.parse();
 					// SDK 流式响应只提供 Stream 接口，这里仅取迭代器逐个读取 chunk
 					vendorChunks = streamResponse.stream().iterator(); // check-ignore

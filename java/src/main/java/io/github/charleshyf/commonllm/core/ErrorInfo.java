@@ -103,6 +103,23 @@ public final class ErrorInfo {
 		return retriable;
 	}
 
+	ErrorInfo withRequestId(String id) {
+		if (id == null || requestId != null) {
+			return this;
+		}
+
+		return builder(category, message)
+			.provider(provider)
+			.requestId(id)
+			.statusCode(statusCode)
+			.vendorCode(vendorCode)
+			.retriable(retriable)
+			.limit(limit, availableAt)
+			.causeText(cause)
+			.build()
+			.withExecution(execution);
+	}
+
 	public String getRequestId() {
 		return requestId;
 	}

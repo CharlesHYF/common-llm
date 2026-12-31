@@ -17,6 +17,11 @@ public final class ModelEventEmitter {
 
 
 	private ExecutionInfo execution = new ExecutionInfo();
+	private String requestId;
+
+	public void recordRequestId(String value) {
+		requestId = value;
+	}
 
 	@com.fasterxml.jackson.annotation.JsonIgnore
 	public ExecutionInfo getExecution() {
@@ -105,7 +110,7 @@ public final class ModelEventEmitter {
 
 	public void emitError(ErrorInfo error) {
 		ExecutionInfo failure = error.getExecution();
-		if (nextSequence > 0 || execution.usage != null) {
+		if (requestId != null || nextSequence > 0 || execution.usage != null) {
 			failure.dispatch = "sent";
 		}
 
@@ -115,7 +120,7 @@ public final class ModelEventEmitter {
 			failure.usage = execution.usage;
 		}
 
-		add(newBuilder(ModelEventType.ERROR).error(error));
+		add(newBuilder(ModelEventType.ERROR).error(error.withRequestId(requestId)));
 	}
 
 	public boolean hasTerminalEvent() {
