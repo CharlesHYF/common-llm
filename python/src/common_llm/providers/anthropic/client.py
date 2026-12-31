@@ -487,6 +487,7 @@ class AnthropicModelClient(BaseModelClient):
         params["stream"] = True
         stream = await create_message(**params)
         request_id = stream.response.headers.get("request-id")
+        sequencer.request_id = request_id
         message: dict[str, Any] = {}
         raw_usage: dict[str, Any] = {}
         blocks: dict[int, dict[str, Any]] = {}

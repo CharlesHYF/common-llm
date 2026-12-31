@@ -291,6 +291,7 @@ class OpenAiResponsesClient(OpenAiBaseClient):
         params["stream"] = True
         stream = await create_response(**params)
         request_id = read_stream_request_id(stream)
+        sequencer.request_id = request_id
         include_raw = context.request.include_raw_response is True
         tool_indexes: dict[str, int] = {}
         pending: dict[str, tuple[str, str, str]] = {}
@@ -463,6 +464,7 @@ class OpenAiChatClient(OpenAiBaseClient):
         # 保留原始 JSON 类型，在发出开始事件后校验增量，避免 SDK 把布尔索引转换为整数。
         stream = raw.parse(to=openai.AsyncStream[object])
         request_id = read_stream_request_id(stream)
+        sequencer.request_id = request_id
         model: str | None = None
         response_id: str | None = None
         is_started = False

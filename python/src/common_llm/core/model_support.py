@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from common_llm.core.errors import CommonLlmError, ErrorCategory, ErrorInfo, ExecutionInfo, build_error
+from common_llm.core.redaction import redact_text
 from common_llm.core.types import (
     CacheControl,
     FilePart,
@@ -447,6 +448,7 @@ class ModelEventSequencer:
         self._next_sequence = 0
         self.is_terminated = False
         self.execution = ExecutionInfo()
+        self.request_id: str | None = None
 
     def _take_sequence(self) -> int:
         sequence = self._next_sequence
@@ -499,7 +501,10 @@ class ModelEventSequencer:
 
     def error(self, info: ErrorInfo) -> ModelErrorEvent:
         self.is_terminated = True
-        if self._next_sequence or self.execution.has_output or self.execution.usage is not None:
+        if not info.request_id and self.request_id:
+            info.request_id = redact_text(self.request_id)
+
+        if info.request_id or self._next_sequence or self.execution.has_output or self.execution.usage is not None:
             info.execution.dispatch = "sent"
 
         if info.execution.usage is None:
