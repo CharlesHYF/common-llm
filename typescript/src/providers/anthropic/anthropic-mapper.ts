@@ -605,7 +605,12 @@ export async function* convertAnthropicStream(
 	let toolCount = 0;
 	let stopReason: string | null = null;
 
+	let terminal: ModelResponse | undefined;
 	for await (const event of events) {
+		if (terminal) {
+			throw createError("PROVIDER_ERROR", "终态之后仍有响应事件", context);
+		}
+
 		const eventType = readString(event, "type");
 
 		if (eventType === "message_start") {
@@ -774,7 +779,7 @@ export async function* convertAnthropicStream(
 				yield sequencer.usage(usage);
 			}
 
-			yield sequencer.completed(buildModelResponse({
+			terminal = buildModelResponse({
 				provider: context.provider,
 				model: readString(message, "model"),
 				id: readString(message, "id"),
@@ -785,9 +790,12 @@ export async function* convertAnthropicStream(
 				usage,
 				traceId: context.traceId,
 				requestId: context.requestId,
-			}));
-			return;
+			});
 		}
+	}
+
+	if (terminal) {
+		yield sequencer.completed(terminal);
 	}
 }
 

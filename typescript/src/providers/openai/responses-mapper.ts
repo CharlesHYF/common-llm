@@ -504,7 +504,12 @@ export async function* convertResponsesStream(
 	const invalid = createError("PROVIDER_ERROR", "工具参数增量与终态不一致", context);
 	const startedSummaries: Set<string> = new Set();
 
+	let terminal: ModelResponse | undefined;
 	for await (const event of events) {
+		if (terminal) {
+			throw createError("PROVIDER_ERROR", "终态之后仍有响应事件", context);
+		}
+
 		const eventType = readString(event, "type");
 
 		if (eventType === "response.created") {
@@ -650,8 +655,8 @@ export async function* convertResponsesStream(
 				yield sequencer.usage(response.usage);
 			}
 
-			yield sequencer.completed(response);
-			return;
+			terminal = response;
+			continue;
 		}
 
 		if (eventType === "response.failed" || eventType === "error") {
@@ -668,6 +673,10 @@ export async function* convertResponsesStream(
 
 			throw failure;
 		}
+	}
+
+	if (terminal) {
+		yield sequencer.completed(terminal);
 	}
 }
 

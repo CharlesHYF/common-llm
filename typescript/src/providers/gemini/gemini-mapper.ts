@@ -667,6 +667,9 @@ export async function* convertGeminiStream(
 		}
 
 		const candidateParts = readCandidateParts(chunk);
+		if ((finishReason || blockReason) && (candidateParts.vendorParts.length || candidateParts.finishReason || readBlockReason(chunk))) {
+			throw createError("PROVIDER_ERROR", "终态之后仍有候选内容或结束原因", { provider: context.provider });
+		}
 
 		for (const vendorPart of candidateParts.vendorParts) {
 			if ((vendorPart.thought === true || vendorPart.text === "") && !vendorPart.text && readThoughtSignature(vendorPart) === null) {
